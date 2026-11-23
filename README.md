@@ -55,6 +55,7 @@ then trim it, crop it, mute a track, squeeze it under a size. use `←` and `→
 - **group or ungroup** — press `g` to switch between linked editing and editing individual audio pieces.
 - **quiet part of one track** — choose **ungroup tracks** in a track's `…` menu, click its waveform, then press `s` at each cut. click the piece and scroll over it to change volume, or press `delete` / `backspace` to silence it. right-click a piece to silence or restore it, or right-click a split to merge pieces with matching audio settings. **group tracks** goes back to linked editing without losing your audio changes.
 - **start with your mix** — set the whole track's volume, then choose **remember track volume** in its `…` menu. future clips with that track name use the remembered volume without changing what gets recorded. remember `100%` to clear the default.
+- **style clicks and keys** — right-click the label on either timeline lane for its style controls. left-click still hides or shows the overlay.
 
 glint and afterglow collect waveforms and an overview while recording. for other videos, the editor draws waveforms as the audio comes in. previews are cached on your pc, not in the video.
 
@@ -63,6 +64,7 @@ glint and afterglow collect waveforms and an overview while recording. for other
 <details>
 <summary>save it, send it, keep the original (or don't)</summary>
 
+- pick **original**, **compress**, or **size limit** under **output**. codec and manual bitrate are under **advanced encoding**.
 - if nothing needs re-encoding, glint says so and exports losslessly. when sound is combined, tracks that end early go quiet while the clip keeps playing.
 - drag the saved thumbnail or filename into a chat, or click it and paste with `ctrl+v`. after eight seconds idle, the card shrinks beside **save**, but still works the same way. hover for size or click the folder to show it in explorer.
 - in **settings → recording → after trimming**, keep both files (the default), keep only the trimmed copy, or ask each time. glint only recycles the original on editor close if the edited copy saved successfully and still exists. unsaved edits or a later failed or cancelled export keep the original.

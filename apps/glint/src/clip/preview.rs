@@ -304,11 +304,14 @@ impl ClipApp {
             let c = c.even(size);
             format!("{}×{}", c.w, c.h)
         });
-        let seg_w = (w - 12.0 - 8.0 * 2.0 - 84.0 - 64.0).max(120.0);
+        let resettable = self.edit.crop.is_some_and(|c| !c.is_full(size));
+        let reserve = if resettable { 54.0 } else { 0.0 };
+        let seg_w = (w - 12.0 - 8.0 * 2.0 - 84.0 - 64.0 - reserve).max(120.0);
         let mut picked = aspect;
         let changed = widgets::segmented(&mut child, look, &mut picked, &Aspect::ALL, Some(seg_w)).changed();
         let (r, _) = child.allocate_exact_size(vec2(84.0, 28.0), Sense::hover());
         child.painter().text(r.center(), Align2::CENTER_CENTER, label, mono(12.0), Color32::WHITE.gamma_multiply(0.8));
+        let reset = resettable && widgets::link(&mut child, look, "reset").clicked();
         let done = widgets::button(&mut child, look, "done", Kind::Primary, 32.0, true).on_hover_text("enter or esc").clicked();
         if changed {
             if let Some(c) = &mut self.cropping {
@@ -321,7 +324,10 @@ impl ClipApp {
                 });
             }
         }
-        if done {
+        if reset {
+            self.cropping = None;
+            self.change(|e| e.crop.take().is_some());
+        } else if done {
             self.toggle_crop();
         }
     }

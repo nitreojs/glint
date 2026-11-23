@@ -97,8 +97,15 @@ impl ClipApp {
         let h = (lane.height() - 4.0).min(20.0);
         let chip = Rect::from_min_size(pos2(lane.left() + 8.0, lane.center().y - h / 2.0), vec2(h + 4.0 + label + extra + 8.0, h));
         let tip = if keys.shown { "click to hide them: hidden keys aren't in the file" } else { "hidden: not in the file · click to show them" };
-        let toggle = ui.interact(chip, Id::unique("clip-keys-toggle"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
+        let toggle = ui.interact(chip, Id::unique("clip-keys-toggle"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(format!("{tip} · right-click for style"));
         toggle.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, keys.shown, "show keys"));
+        egui::Popup::context_menu(&toggle)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(216.0);
+                self.keys_style(ui, look);
+            });
 
         let add = ui.input(|i| i.modifiers.shift);
         if toggle.clicked() {

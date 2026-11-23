@@ -199,12 +199,12 @@ impl Harness {
 #[test]
 fn the_export_panel_shows_only_the_rows_that_apply() {
     let mut h = Harness::new(3);
-    for row in ["export", "as", "size", "resolution", "original", "≤ 10 MB", "≤ 25 MB", "≤ 50 MB", "1080p (original)", "save"] {
+    for row in ["export", "output", "size", "picture", "resolution", "original", "size limit", "1080p (original)", "save"] {
         assert!(h.has(row), "{row}");
     }
-    assert!(h.has("combine sound into one track"));
+    assert!(h.has("separate") && h.has("mix down") && !h.has("≤ 10 MB"));
     assert!(h.has("frame rate") && h.has("60 fps (original)") && !h.has("reset"));
-    assert!(h.has("more options") && !h.has("bitrate") && !h.has("codec"));
+    assert!(h.has("advanced encoding") && !h.has("bitrate") && !h.has("codec"));
     assert!(h.has("1920×1080 · 60 fps · 0:42 · 3 sound tracks"));
     assert!(h.has("drag the red edges to trim · ") && h.has("all keys"));
     assert_eq!(h.starts("0:42 of").as_deref(), Some("0:42 of 0:42 · 3 sound tracks"));
@@ -214,10 +214,10 @@ fn the_export_panel_shows_only_the_rows_that_apply() {
     h.app.set_muted(1, true);
     h.settle();
     assert!(h.has("· muted, not exported"));
-    assert!(h.has("combine sound into one track"));
+    assert!(h.has("mix down"));
     h.app.set_muted(2, true);
     h.settle();
-    assert!(!h.has("combine sound into one track"));
+    assert!(!h.has("mix down"));
     assert_eq!(h.starts("0:42 of").as_deref(), Some("0:42 of 0:42 · 1 sound track"));
     assert_eq!(h.muted(), [false, true, true]);
     h.click(h.at("mute all"));
@@ -229,17 +229,20 @@ fn the_export_panel_shows_only_the_rows_that_apply() {
     h.click(h.at("gif"));
     assert_eq!(h.app.saved.export.format, Format::Gif);
     assert!(h.has("frame rate") && h.has("15 fps") && h.has("save gif"));
-    assert!(!h.has("more options") && !h.has("60 fps (original)"));
-    assert!(!h.has("combine sound into one track"));
+    assert!(!h.has("advanced encoding") && !h.has("60 fps (original)"));
+    assert!(!h.has("mix down"));
     assert_eq!(h.starts("0:42 of").as_deref(), Some("0:42 of 0:42 · no sound (gif)"));
 
     h.app.edit.crop = Some(Crop { x: 0, y: 0, w: 1280, h: 720 });
     h.settle();
-    assert!(h.has("1280×720") && h.has("reset") && h.has("1280×720 (original)"));
+    assert!(!h.has("reset") && h.has("1280×720 (original)"));
+    h.key(Key::C, true);
+    h.settle();
     h.click(h.at("reset"));
     assert_eq!(h.app.edit.crop, None);
     assert!(!h.has("reset") && h.has("1080p (original)"));
 
+    h.click(h.at("size limit"));
     h.click(h.at("≤ 25 MB"));
     assert_eq!(h.app.saved.export.target_mb, Some(25));
 }
@@ -249,6 +252,7 @@ fn switching_from_quality_to_a_size_budget_restores_the_numeric_estimate() {
     let mut h = Harness::new(2);
     h.click(h.at("compress"));
     assert!(h.has("size varies") && h.starts("≈ ").is_none());
+    h.click(h.at("size limit"));
     h.click(h.at("≤ 10 MB"));
     assert!(h.starts("≈ ").is_some() && !h.has("size varies"));
 }
@@ -256,10 +260,11 @@ fn switching_from_quality_to_a_size_budget_restores_the_numeric_estimate() {
 #[test]
 fn more_options_hold_bitrate_and_codec_and_a_bitrate_replaces_the_size_limit() {
     let mut h = Harness::new(2);
-    h.click(h.at("more options"));
+    h.click(h.at("advanced encoding"));
     assert!(h.app.saved.more);
     assert!(h.has("bitrate") && h.has("auto") && h.has("codec") && h.has("same as source (h.264)"));
 
+    h.click(h.at("size limit"));
     h.click(h.at("≤ 10 MB"));
     assert_eq!(h.app.saved.export.target_mb, Some(10));
     assert!(h.starts("· ").is_some_and(|t| t.ends_with(" Mbps")), "the size limit's bitrate shows next to auto");
@@ -271,6 +276,7 @@ fn more_options_hold_bitrate_and_codec_and_a_bitrate_replaces_the_size_limit() {
     assert!(h.starts("· ").is_none());
     assert_eq!(h.starts("≈ ").as_deref(), Some("≈ 18 MB"));
 
+    h.click(h.at("size limit"));
     h.click(h.at("≤ 25 MB"));
     assert_eq!((h.app.saved.export.kbps, h.app.saved.export.target_mb), (None, Some(25)));
     assert!(h.app.custom_mbps.is_empty());
@@ -280,11 +286,14 @@ fn more_options_hold_bitrate_and_codec_and_a_bitrate_replaces_the_size_limit() {
     h.settle();
     assert_eq!((h.app.saved.export.kbps, h.app.saved.export.target_mb), (None, Some(25)), "out of range stays auto");
 
+    // The advanced options can extend below the pinned save footer.
+    h.wheel(h.at("advanced encoding"), -4.0);
+    h.settle();
     h.click(h.at("same as source (h.264)"));
     h.click(h.at("hevc"));
     assert_eq!(h.app.saved.export.codec, export::CodecChoice::Hevc);
 
-    h.click(h.at("more options"));
+    h.click(h.at("advanced encoding"));
     assert!(!h.app.saved.more);
     assert!(!h.has("bitrate"));
 }
@@ -344,7 +353,7 @@ fn crop_mode_opens_with_c_and_leaves_with_enter() {
     h.key(Key::Enter, true);
     h.settle();
     assert!(h.app.cropping.is_none());
-    assert!(h.has("1080×1080 (original)") && h.has("reset"));
+    assert!(h.has("1080×1080 (original)") && !h.has("reset"));
     assert!(h.app.undo.undo(&mut h.app.edit));
     h.key(Key::C, true);
     h.key(Key::Escape, true);
@@ -982,11 +991,14 @@ fn the_clicks_lane_selects_moves_deletes_relabels_and_hides_with_undo() {
     h.settle();
     assert!(burning(&h) && h.app.edit.clicks.as_ref().unwrap().shown);
 
-    assert!(h.has("show clicks") && h.has("large"));
+    assert!(!h.has("large"));
+    h.right_click(h.at("3 clicks"));
+    assert!(h.has("click style") && h.has("large"));
     h.click(h.at("large"));
     let Some(Job::Video(v)) = h.app.job() else { panic!() };
     assert_eq!(v.burn.unwrap().style.radius, 42.0);
-    h.click(h.at("show clicks"));
+    h.click(pos2(10.0, 50.0));
+    h.click(h.at("3 clicks"));
     assert!(!h.app.edit.clicks.as_ref().unwrap().shown && !burning(&h));
 }
 
@@ -1090,11 +1102,14 @@ fn the_keys_lane_selects_moves_deletes_realigns_and_hides_with_undo() {
     h.settle();
     assert!(burning(&h) && h.app.edit.keys.as_ref().unwrap().shown);
 
-    assert!(h.has("show keys") && h.has("large"));
+    assert!(!h.has("large"));
+    h.right_click(h.at("3 keys"));
+    assert!(h.has("keystroke style") && h.has("large"));
     h.click(h.at("large"));
     let Some(Job::Video(v)) = h.app.job() else { panic!() };
     assert!((v.keys.unwrap().style.radius - 6.0 * KeySize::Large.factor()).abs() < 0.001, "the size reaches the burn");
-    h.click(h.at("show keys"));
+    h.click(pos2(10.0, 50.0));
+    h.click(h.at("3 keys"));
     assert!(!h.app.edit.keys.as_ref().unwrap().shown && !burning(&h));
 }
 
