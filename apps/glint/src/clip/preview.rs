@@ -71,6 +71,10 @@ fn grip_name(g: Grip) -> &'static str {
 
 impl ClipApp {
     fn image_size(&self) -> Option<Vec2> {
+        if let Some(e) = &self.engine {
+            let (w, h) = e.canvas_size();
+            return Some(vec2(w as f32, h as f32));
+        }
         self.info().map(|i| vec2(i.size.0 as f32, i.size.1 as f32))
     }
 
@@ -102,7 +106,7 @@ impl ClipApp {
         let at = rect.min + place.offset;
         let at = if one_to_one(place.scale * ppp) { pos2((at.x * ppp).round() / ppp, (at.y * ppp).round() / ppp) } else { at };
         let frame = Rect::from_min_size(at, img * place.scale);
-        let playing = self.play != Play::Paused;
+        let playing = self.play != Play::Paused || self.engine.is_some();
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, if playing { "pause" } else { "play" }));
 
         let blocked = self.sheet || self.menu || self.confirm_delete || self.confirm_cleanup.is_some();
@@ -200,7 +204,7 @@ impl ClipApp {
             self.toggle_play();
         }
 
-        let t = ease(anim(ui, Id::unique("clip-playing"), self.play != Play::Paused, 0.25));
+        let t = ease(anim(ui, Id::unique("clip-playing"), self.play != Play::Paused || self.engine.is_some(), 0.25));
         if t < 1.0 && !cropping {
             let (c, r, a) = (rect.center(), 32.0 * (1.0 + 0.3 * t), 1.0 - t);
             painter.circle_filled(c, r, Color32::from_black_alpha((140.0 * a) as u8));
@@ -357,8 +361,9 @@ impl ClipApp {
 
     fn transport(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
         let p = look.p;
-        let time = ui.painter().layout_no_wrap(fmt_clock(self.pos), mono(12.0), p.t2);
-        let total = ui.painter().layout_no_wrap(format!("/ {}", fmt_clock(self.duration())), mono(12.0), p.t3);
+        let (now, length) = self.transport_times();
+        let time = ui.painter().layout_no_wrap(fmt_clock(now), mono(12.0), p.t2);
+        let total = ui.painter().layout_no_wrap(format!("/ {}", fmt_clock(length)), mono(12.0), p.t3);
         let sound = self.audio.is_some() || self.info().is_some_and(|i| !i.tracks.is_empty());
         let vol_w = if sound { 10.0 + 14.0 + 10.0 + 70.0 } else { 0.0 };
         let w = 12.0 + time.size().x + 10.0 + total.size().x + vol_w + 12.0;

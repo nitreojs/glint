@@ -189,7 +189,7 @@ struct Mixdown {
 // the aac encoder only takes 12000, 16000, 20000 or 24000 bytes per second.
 const SILENCE_AAC_BYTES_PER_SECOND: u64 = 12_000;
 
-unsafe fn aac_stream(writer: &IMFSinkWriter, rate: u32, channels: u32, bytes_per_second: u64) -> Result<u32, String> {
+pub(super) unsafe fn aac_stream(writer: &IMFSinkWriter, rate: u32, channels: u32, bytes_per_second: u64) -> Result<u32, String> {
     unsafe {
         let out_t = MFCreateMediaType().ctx("MFCreateMediaType")?;
         out_t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).ctx("mt")?;
@@ -213,7 +213,7 @@ unsafe fn aac_stream(writer: &IMFSinkWriter, rate: u32, channels: u32, bytes_per
     }
 }
 
-unsafe fn write_pcm(writer: &IMFSinkWriter, stream: u32, rate: u32, from: i64, to: i64, bytes: &[u8]) -> Result<(), String> {
+pub(super) unsafe fn write_pcm(writer: &IMFSinkWriter, stream: u32, rate: u32, from: i64, to: i64, bytes: &[u8]) -> Result<(), String> {
     unsafe {
         let buf = MFCreateMemoryBuffer(bytes.len() as u32).ctx("MFCreateMemoryBuffer")?;
         let mut ptr = std::ptr::null_mut();
@@ -720,7 +720,7 @@ fn run(
 }
 
 /// A new sample over the same pixels, so one decoded frame can sit on several ticks with its own time.
-fn copy_of(s: &IMFSample) -> Result<IMFSample, String> {
+pub(super) fn copy_of(s: &IMFSample) -> Result<IMFSample, String> {
     unsafe {
         let out = MFCreateSample().ctx("MFCreateSample")?;
         out.AddBuffer(&s.GetBufferByIndex(0).ctx("GetBufferByIndex")?).ctx("AddBuffer")?;
@@ -731,7 +731,7 @@ fn copy_of(s: &IMFSample) -> Result<IMFSample, String> {
 /// The encoder's rate control: `qp` held at the best quality for the time (compressing), or `bitrate` with
 /// short peaks allowed at `effort`. No b-frames: windows' software h.264 encoder would add them, and the mp4 then
 /// shows every frame at the next one's time (one frame late, and off its own time when the frames come unevenly).
-unsafe fn encoder_settings(bitrate: u32, qp: Option<u32>, effort: u32, fps: f64) -> Result<IMFAttributes, String> {
+pub(super) unsafe fn encoder_settings(bitrate: u32, qp: Option<u32>, effort: u32, fps: f64) -> Result<IMFAttributes, String> {
     unsafe {
         let enc = attributes(6)?;
         if let Some(qp) = qp {
@@ -754,20 +754,20 @@ unsafe fn encoder_settings(bitrate: u32, qp: Option<u32>, effort: u32, fps: f64)
 
 /// The frame rate in thousandths, as the media types carry it. The mp4 sink also counts the track's time in that many
 /// ticks per second (measured).
-fn milli(fps: f64) -> u32 {
+pub(super) fn milli(fps: f64) -> u32 {
     (fps * 1000.0).round() as u32
 }
 
 /// `t` moved up onto the next of `per_second` ticks. Off a tick the sink can round a frame up to a tick early (seen
 /// on the gpu: 27.774 ms for a frame at 27.778), and a frame a hair early stands in for the one before it to anything
 /// matching frames by time.
-fn up_to_tick(t: i64, per_second: u32) -> i64 {
+pub(super) fn up_to_tick(t: i64, per_second: u32) -> i64 {
     let (s, n) = (SECOND as i128, per_second.max(1) as i128);
     let k = (t as i128 * n + s - 1).div_euclid(s);
     (k * s + n - 1).div_euclid(n) as i64
 }
 
-unsafe fn video_stream(
+pub(super) unsafe fn video_stream(
     writer: &IMFSinkWriter,
     codec: Codec,
     input: GUID,

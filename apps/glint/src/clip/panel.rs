@@ -253,7 +253,9 @@ impl ClipApp {
                 plan
             }).inner;
         let mut lines = None;
-        if let (Some((job, why)), Some(src)) = (&planned, self.source()) {
+        if self.composed() {
+            self.project_estimate(ui, look, est);
+        } else if let (Some((job, why)), Some(src)) = (&planned, self.source()) {
             let painter = ui.painter();
             if matches!(job, Job::Video(VideoJob { video: Video::Encode { qp: Some(_), .. }, .. })) {
                 let r = painter.text(est.left_top(), Align2::LEFT_TOP, "size varies", semibold(26.0), p.t1);
@@ -421,7 +423,15 @@ impl ClipApp {
 
     fn rows(&mut self, ui: &mut Ui, look: &Look) {
         let p = look.p;
-        let Some((size, src_fps)) = self.info().map(|i| (i.size, i.fps)) else { return };
+        let Some(info) = self.info() else { return };
+        let project = self.project.as_ref().filter(|_| self.multi());
+        let (info, crop) = project.map_or((info, self.edit.crop), |state| state.output_picture(&self.edit));
+        let (size, src_fps) = (info.size, info.fps);
+        let unmuted = project.map_or_else(
+            || self.edit.lanes.iter().filter(|lane| !lane.muted && lane.source.is_some()).count(),
+            |state| state.output_sound_choices(&self.edit),
+        );
+        let show_sound = unmuted > 0 || (project.is_none() && self.edit.lanes.iter().any(|lane| !lane.muted));
         let width = ui.available_width();
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         ui.label(RichText::new("export").font(semibold(15.0)).color(p.t1));
@@ -494,7 +504,7 @@ impl ClipApp {
         section_divider(ui, look);
         section(ui, look, Section::Picture);
 
-        let crop = self.edit.crop.filter(|c| !c.is_full(size)).map(|c| c.even(size));
+        let crop = crop.filter(|c| !c.is_full(size)).map(|c| c.even(size));
         let base = export::base_size(size, crop);
         let labels = |h: Option<u32>| {
             let (w, h) = export::scaled(base, h);
@@ -538,8 +548,7 @@ impl ClipApp {
                 }
             }
         }
-        let unmuted = self.edit.lanes.iter().filter(|l| !l.muted && l.source.is_some()).count();
-        if video && self.edit.lanes.iter().any(|lane| !lane.muted) {
+        if video && show_sound {
             gap(ui);
             section_divider(ui, look);
             section(ui, look, Section::Sound);

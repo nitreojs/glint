@@ -55,7 +55,7 @@ impl Waveform {
         Self::new(ctx, look, id, WAVES[source % WAVES.len()], volume, muted)
     }
 
-    fn new(
+    pub(super) fn new(
         ctx: &Context,
         look: &Look,
         id: Id,

@@ -26,7 +26,7 @@ const RECENT: usize = 5;
 const CARD_MIN_W: f32 = 150.0;
 const CARD_GAP: f32 = 12.0;
 const ZONE_MAX_W: f32 = 720.0;
-const ONLY_VIDEOS: &str = "opens mp4, mov, m4v and mkv";
+pub(super) const ONLY_VIDEOS: &str = "opens mp4, mov, m4v and mkv";
 
 /// The start screen's newest recordings, read off the UI thread.
 #[derive(Default)]
@@ -104,6 +104,8 @@ pub(super) struct Opening {
 pub(super) struct Held {
     path: PathBuf,
     video: bool,
+    /// Over the timeline: dropping it adds it to the others instead of opening it.
+    timeline: bool,
 }
 
 fn name_of(path: &Path) -> String {
@@ -111,7 +113,7 @@ fn name_of(path: &Path) -> String {
 }
 
 /// A rounded rectangle's outline, closed.
-fn outline(r: Rect, radius: f32) -> Vec<Pos2> {
+pub(super) fn outline(r: Rect, radius: f32) -> Vec<Pos2> {
     let corners = [
         (pos2(r.right() - radius, r.top() + radius), -90.0_f32),
         (pos2(r.right() - radius, r.bottom() - radius), 0.0),
@@ -154,14 +156,35 @@ impl ClipApp {
                 i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect(),
             )
         });
+        // dropped on the timeline, a video joins the others; anywhere else it opens instead
+        let on_timeline = self.start.is_none() && self.drag_cursor(ctx).is_some_and(|at| self.line_rect.contains(at));
         if !dropped.is_empty() {
             match dropped.into_iter().find(|p| is_video(p)) {
+                Some(path) if on_timeline => self.add_video(path),
                 Some(path) => self.open(path, None),
                 None => self.toast(Note::Info(ONLY_VIDEOS.into())),
             }
         }
         let path = held.iter().find(|p| is_video(p)).or(held.first()).cloned()?;
-        Some(Held { video: is_video(&path), path })
+        Some(Held { video: is_video(&path), timeline: on_timeline, path })
+    }
+
+    /// Where the cursor is in the window. Windows sends no mouse moves while a file is dragged in
+    /// from Explorer, so it's asked directly; egui's last pointer position otherwise (tests).
+    fn drag_cursor(&self, ctx: &egui::Context) -> Option<Pos2> {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::ScreenToClient;
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let Some(hwnd) = self.hwnd else { return ctx.input(|i| i.pointer.hover_pos()) };
+        let mut pt = POINT::default();
+        unsafe {
+            GetCursorPos(&mut pt).ok()?;
+            if !ScreenToClient(hwnd, &mut pt).as_bool() {
+                return None;
+            }
+        }
+        let scale = ctx.pixels_per_point();
+        Some(pos2(pt.x as f32 / scale, pt.y as f32 / scale))
     }
 
     /// Asks for a video and opens it.
@@ -215,9 +238,11 @@ impl ClipApp {
     /// choices staying; edits not saved on the file it replaces are kept for "back".
     pub(super) fn swap_in(&mut self, ctx: &egui::Context, opened: Opened, restore: Option<Edit>) {
         self.check_trim();
-        let left = (self.start.is_none() && self.edit != self.pristine).then(|| (self.path.clone(), self.edit.clone(), self.name.clone()));
+        let left = (!self.switching && self.start.is_none() && self.edit != self.pristine).then(|| (self.path.clone(), self.edit.clone(), self.name.clone()));
         let mut fresh = ClipApp::new(Some(opened), self.effort, self.after_trim, self.host.clone(), self.saved.clone(), self.accent);
         fresh.trimmed = std::mem::take(&mut self.trimmed);
+        fresh.adding = self.adding.take();
+        fresh.strip_single = self.strip_single;
         (fresh.hwnd, fresh.live, fresh.hevc, fresh.light, fresh.keyboard, fresh.now) =
             (self.hwnd, self.live, self.hevc, self.light, self.keyboard, self.now);
         if let Some(edit) = restore {
@@ -385,7 +410,9 @@ impl ClipApp {
         let show = held.is_some() || opening.is_some();
         let t = ease(widgets::anim_ctx(ctx, Id::unique("clip-drop-shown"), show, 0.18));
         let said = Id::unique("clip-drop-said");
+        let timeline = held.is_some_and(|h| h.video && h.timeline);
         let (title, sub, video) = match (held, opening) {
+            (Some(h), _) if timeline => ("drop to add it on a track of its own", name_of(&h.path), h.video),
             (Some(h), _) => (if h.video { "drop to open" } else { "not a video" }, name_of(&h.path), h.video),
             (None, Some(name)) => ("opening…", name, true),
             // fading out: what it last said
@@ -404,7 +431,8 @@ impl ClipApp {
             let corners = egui::CornerRadius { nw: 0, ne: 0, sw: r, se: r };
             let scrim = if self.light == Some(true) { Color32::from_white_alpha(225) } else { Color32::from_rgba_premultiplied(12, 12, 12, 225) };
             painter.rect_filled(body, corners, scrim);
-            let frame = body.shrink(18.0);
+            // over the timeline, the frame goes around it: that's where the video lands
+            let frame = if timeline { self.line_rect.expand(8.0) } else { body.shrink(18.0) };
             painter.rect(frame, 14, p.acc.gamma_multiply(0.08 * ok), Stroke::new(2.0, mix(p.line3, p.acc, ok)), StrokeKind::Inside);
             let c = frame.center();
             drop_icon(painter, c + vec2(0.0, -44.0), mix(p.t3, p.acc, ok), t * ok);
@@ -416,6 +444,9 @@ impl ClipApp {
             };
             let g = painter.layout_job(job);
             painter.galley(pos2(c.x, c.y + 26.0 - g.size().y / 2.0), g, p.t3);
+            if video && !timeline && held.is_some() {
+                painter.text(c + vec2(0.0, 50.0), Align2::CENTER_CENTER, "or drop it on the timeline to add it", sans(12.0), p.t3);
+            }
         });
         let pivot = body.center().to_vec2();
         let s = 0.98 + 0.02 * t;

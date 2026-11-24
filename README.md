@@ -47,13 +47,17 @@ then trim it, crop it, mute a track, squeeze it under a size. use `←` and `→
 <details>
 <summary>the timeline, one move at a time</summary>
 
+use **+ add video** or drop a file on the timeline to add it to the project. drag clips between tracks; the higher track supplies the picture, and overlapping ends on the same track crossfade. drag a sound row's volume line to adjust that piece. **save** exports the timeline, not just the selected clip. the arrangement isn't saved when you close the editor or open another file.
+
+open **clip details** for the selected recording's individual pieces, clicks, and keys:
+
 - **trim** — drag an edge to the playhead to snap there. hold `ctrl` to bypass snapping.
 - **cut a piece out** — press `s` at both ends, then right-click the piece in the thumbnail strip to remove or restore it.
 - **change speed** — `shift+drag` an edge of a kept piece. the other edge stays put, and the clip keeps the same source frames. speed and duration show as you drag; pitch follows speed.
 - **pick a side at a split** — park the playhead in the piece you want, or drag from that side of the split.
 - **undo a stretch or join two pieces** — double-click a retimed piece to go back to `1×`; `ctrl+z` brings its speed back. right-click a split to merge two kept pieces at the same speed.
 - **group or ungroup** — press `g` to switch between linked editing and editing individual audio pieces.
-- **quiet part of one track** — choose **ungroup tracks** in a track's `…` menu, click its waveform, then press `s` at each cut. click the piece and scroll over it to change volume, or press `delete` / `backspace` to silence it. right-click a piece to silence or restore it, or right-click a split to merge pieces with matching audio settings. **group tracks** goes back to linked editing without losing your audio changes.
+- **quiet part of one track** — choose **ungroup this track** in its menu, click its waveform, then press `s` at each cut. click the piece and scroll over it in **clip details** to change volume, or press `delete` / `backspace` to silence it. right-click a piece to silence or restore it, or right-click a split to merge pieces with matching audio settings. **group this track** goes back to linked editing without losing your audio changes.
 - **start with your mix** — set the whole track's volume, then choose **remember track volume** in its `…` menu. future clips with that track name use the remembered volume without changing what gets recorded. remember `100%` to clear the default.
 - **style clicks and keys** — right-click the label on either timeline lane for its style controls. left-click still hides or shows the overlay.
 

@@ -100,7 +100,7 @@ fn the_fast_path_copies_drops_a_muted_track_and_cuts() {
 
 fn pixel(path: &Path, at: f64, x: u32, y: u32) -> [u8; 3] {
     let (p, t, crop) = (path.to_string_lossy(), format!("{at}"), format!("crop=2:2:{x}:{y}"));
-    let args = ["-v", "error", "-ss", &t, "-i", &p, "-frames:v", "1", "-vf", &crop, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"];
+    let args = ["-v", "error", "-threads", "4", "-ss", &t, "-i", &p, "-frames:v", "1", "-vf", &crop, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"];
     let out = std::process::Command::new("ffmpeg").args(args).output().unwrap_or_else(|e| panic!("ffmpeg: {e}"));
     assert!(out.status.success() && out.stdout.len() == 12, "{}", String::from_utf8_lossy(&out.stderr));
     [out.stdout[0], out.stdout[1], out.stdout[2]]
@@ -1096,4 +1096,296 @@ fn a_smart_cut_starts_on_its_frame_and_copies_the_rest_as_recorded() {
     for (k, (o, s)) in copied.iter().zip(&src_packets[32..80]).enumerate() {
         assert!(picture(&o.1) == picture(&s.1), "packet {} is copied as recorded", 32 + k);
     }
+}
+
+// ---- several videos on one timeline ---------------------------------------------------------------
+
+/// `secs` of one flat colour with a tone per named sound track.
+fn solid(name: &str, color: &str, size: &str, secs: u32, tracks: &[(&str, u32)]) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("glint-compose-{name}-{}.mp4", std::process::id()));
+    let p = path.to_string_lossy().into_owned();
+    let video = format!("color=c={color}:size={size}:rate=30:duration={secs}");
+    let tones: Vec<String> = tracks.iter().map(|(_, hz)| format!("sine=frequency={hz}:sample_rate=48000:duration={secs}")).collect();
+    let titles: Vec<String> =
+        tracks.iter().enumerate().flat_map(|(i, (n, _))| [format!("-metadata:s:a:{i}"), format!("title={n}")]).collect();
+    let mut args: Vec<String> = ["-y", "-v", "error", "-threads", "4", "-f", "lavfi", "-i", &video].iter().map(|s| s.to_string()).collect();
+    for t in &tones {
+        args.extend(["-f".into(), "lavfi".into(), "-i".into(), t.clone()]);
+    }
+    for i in 0..=tracks.len() {
+        args.extend(["-map".into(), i.to_string()]);
+    }
+    args.extend(["-c:v", "libx264", "-threads", "4", "-bf", "0", "-g", "30", "-pix_fmt", "yuv420p", "-c:a", "aac"].iter().map(|s| s.to_string()));
+    args.extend(titles);
+    args.push(p);
+    tool("ffmpeg", &args.iter().map(String::as_str).collect::<Vec<_>>());
+    path
+}
+
+fn compose_to(srcs: &[PathBuf], project: &glint_core::clip::project::Project, out: &Path) -> glint_core::clip::compose::ComposeJob {
+    let _com = Com::init();
+    let infos: Vec<_> = srcs.iter().map(|s| media::probe(s).unwrap()).collect();
+    let indexes: Vec<_> = srcs.iter().map(|s| index::read(s).unwrap()).collect();
+    let sources: Vec<Source> = (0..srcs.len())
+        .map(|i| Source { info: &infos[i], index: Some(&indexes[i]), bytes: std::fs::metadata(&srcs[i]).unwrap().len(), accent: ACCENT })
+        .collect();
+    let job = glint_core::clip::compose::plan(project, &export::Settings::default(), &sources).unwrap();
+    let (pm, c) = (AtomicU32::new(0), AtomicBool::new(false));
+    assert_eq!(super::compose::export(srcs, &infos, &job, out, 60, &Progress { permille: &pm, cancel: &c }), Ok(true));
+    job
+}
+
+/// The mean loudness of sound track `track` over `[at, at + len)`, in dB.
+fn loudness(path: &Path, track: usize, at: f64, len: f64) -> f64 {
+    let (p, a, l, m) = (path.to_string_lossy(), format!("{at}"), format!("{len}"), format!("0:a:{track}"));
+    let args = ["-v", "info", "-threads", "4", "-ss", &a, "-t", &l, "-i", &p, "-map", &m, "-af", "volumedetect", "-f", "null", "-"];
+    let out = std::process::Command::new("ffmpeg").args(args).output().unwrap_or_else(|e| panic!("ffmpeg: {e}"));
+    let log = String::from_utf8_lossy(&out.stderr);
+    let line = log.lines().find(|l| l.contains("mean_volume:")).unwrap_or_else(|| panic!("{log}"));
+    line.split("mean_volume:").nth(1).unwrap().trim().trim_end_matches(" dB").parse().unwrap()
+}
+
+/// What ffmpeg complains about decoding `path`'s picture: nothing for a sound stream.
+fn decode_errors(path: &Path) -> Vec<String> {
+    let p = path.to_string_lossy();
+    let args = ["-v", "error", "-threads", "4", "-i", &p, "-map", "0:v", "-f", "null", "-"];
+    let run = std::process::Command::new("ffmpeg").args(args).output().unwrap_or_else(|e| panic!("ffmpeg: {e}"));
+    String::from_utf8_lossy(&run.stderr).lines().map(str::to_owned).collect()
+}
+
+fn near(px: [u8; 3], want: [u8; 3]) -> bool {
+    px.iter().zip(want).all(|(&a, b)| (a as i32 - b as i32).abs() < 40)
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe on PATH; writes and deletes temp files"]
+fn two_videos_play_one_after_the_other_then_stack_with_the_top_one_shown() {
+    use glint_core::clip::project::{ClipId, Project};
+    const RED: [u8; 3] = [255, 0, 0];
+    const BLUE: [u8; 3] = [0, 0, 255];
+    const BLACK: [u8; 3] = [0, 0, 0];
+    let a = solid("a", "red", "640x360", 2, &[("desktop", 440), ("mic", 880)]);
+    let b = solid("b", "blue", "480x360", 1, &[("desktop", 660)]);
+    let srcs = [a.clone(), b.clone()];
+    let out = std::env::temp_dir().join(format!("glint-compose-out-{}.mp4", std::process::id()));
+    let (da, db) = {
+        let _com = Com::init();
+        (media::probe(&a).unwrap().duration, media::probe(&b).unwrap().duration)
+    };
+
+    // one after the other: the 4:3 one gets bars at the sides
+    let mut p = Project::single(Edit::new(da, 2));
+    let second = p.add_track(1, Edit::new(db, 1));
+    let job = compose_to(&srcs, &p, &out);
+    assert_eq!(job.tracks, ["desktop", "mic"]);
+    let streams = probe(&out, "stream=codec_type,codec_name,width,height");
+    let names = probe(&out, "stream_tags=handler_name");
+    let duration: f64 = probe(&out, "format=duration")[0].parse().unwrap();
+    let seq = [pixel(&out, 0.5, 320, 180), pixel(&out, 2.5, 320, 180), pixel(&out, 2.5, 20, 180)];
+    let seq_errors = decode_errors(&out);
+    // desktop: a's tone, then b's; mic: a's tone, then nothing (b has no mic)
+    let seq_sound = [loudness(&out, 0, 0.5, 1.0), loudness(&out, 0, 2.2, 0.6), loudness(&out, 1, 0.5, 1.0), loudness(&out, 1, 2.2, 0.6)];
+
+    // stacked: b over a from 0.5 s to 1.5 s
+    assert!(p.move_clip(second, 1, SECOND / 2).is_some());
+    assert!(p.move_track(1, 0));
+    assert_eq!(p.clip(ClipId { track: 0, clip: 0 }).unwrap().source, 1);
+    compose_to(&srcs, &p, &out);
+    let stacked_len: f64 = probe(&out, "format=duration")[0].parse().unwrap();
+    let stacked = [pixel(&out, 0.25, 320, 180), pixel(&out, 1.0, 320, 180), pixel(&out, 1.75, 320, 180)];
+
+    // a gap between them is black
+    assert!(p.move_clip(ClipId { track: 0, clip: 0 }, 0, 5 * SECOND / 2).is_some());
+    compose_to(&srcs, &p, &out);
+    let gap = pixel(&out, 2.25, 320, 180);
+    let gap_len: f64 = probe(&out, "format=duration")[0].parse().unwrap();
+
+    for f in [&a, &b, &out] {
+        let _ = std::fs::remove_file(f);
+    }
+    assert_eq!(streams, ["h264,video,640,360", "aac,audio", "aac,audio"]);
+    assert!(seq_errors.is_empty(), "{seq_errors:?}");
+    assert_eq!(names[1..], ["desktop", "mic"]);
+    assert!((duration - 3.0).abs() < 0.1, "{duration}");
+    assert!(near(seq[0], RED) && near(seq[1], BLUE) && near(seq[2], BLACK), "{seq:?}");
+    assert!(seq_sound[0] > -30.0 && seq_sound[1] > -30.0 && seq_sound[2] > -30.0, "{seq_sound:?}");
+    assert!(seq_sound[3] < -80.0, "the mic is quiet where only b plays: {seq_sound:?}");
+    assert!((stacked_len - 2.0).abs() < 0.1, "{stacked_len}");
+    assert!(near(stacked[0], RED) && near(stacked[1], BLUE) && near(stacked[2], RED), "{stacked:?}");
+    assert!(near(gap, BLACK), "{gap:?}");
+    assert!((gap_len - 3.5).abs() < 0.1, "{gap_len}");
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe on PATH; writes and deletes temp files"]
+fn two_clips_overlapping_on_a_track_crossfade_red_into_blue() {
+    use glint_core::clip::project::{ClipId, Project};
+    const RED: [u8; 3] = [255, 0, 0];
+    const BLUE: [u8; 3] = [0, 0, 255];
+    let a = solid("xa", "red", "640x360", 2, &[("desktop", 440)]);
+    let b = solid("xb", "blue", "640x360", 2, &[("desktop", 660)]);
+    let srcs = [a.clone(), b.clone()];
+    let out = std::env::temp_dir().join(format!("glint-compose-xfade-{}.mp4", std::process::id()));
+    let (da, db) = {
+        let _com = Com::init();
+        (media::probe(&a).unwrap().duration, media::probe(&b).unwrap().duration)
+    };
+    // blue over red's last second, on red's track: a 1 s crossfade from 1 s to 2 s
+    let mut p = Project::single(Edit::new(da, 1));
+    let second = p.add_track(1, Edit::new(db, 1));
+    assert_eq!(p.move_clip(second, 0, SECOND), Some(ClipId { track: 0, clip: 1 }));
+    let job = compose_to(&srcs, &p, &out);
+    assert!(job.cuts.iter().any(|c| c.fade.is_some()));
+    let duration: f64 = probe(&out, "format=duration")[0].parse().unwrap();
+    let px = [0.5, 1.1, 1.5, 1.9, 2.5].map(|t| pixel(&out, t, 320, 180));
+    let sound = [loudness(&out, 0, 0.3, 0.5), loudness(&out, 0, 1.25, 0.5), loudness(&out, 0, 2.3, 0.5)];
+    for f in [&a, &b, &out] {
+        let _ = std::fs::remove_file(f);
+    }
+    assert!((duration - 3.0).abs() < 0.1, "{duration}");
+    assert!(near(px[0], RED) && near(px[4], BLUE), "pure at the ends: {px:?}");
+    assert!(near(px[2], [128, 0, 128]), "a mix halfway through: {:?}", px[2]);
+    // red fades out as blue comes in
+    assert!(px[1][0] > px[2][0] && px[2][0] > px[3][0], "{px:?}");
+    assert!(px[1][2] < px[2][2] && px[2][2] < px[3][2], "{px:?}");
+    // equal power: about as loud through the crossfade as either alone
+    assert!((sound[1] - sound[0]).abs() < 3.0 && (sound[1] - sound[2]).abs() < 3.0, "{sound:?}");
+}
+
+/// SSIM of `out` against `reference`, over their first `secs` seconds.
+fn ssim(out: &Path, reference: &Path, secs: f64) -> f64 {
+    let (o, r, t) = (out.to_string_lossy(), reference.to_string_lossy(), format!("{secs}"));
+    let args = ["-v", "info", "-t", &t, "-i", &o, "-t", &t, "-i", &r, "-lavfi", "[0:v][1:v]ssim", "-f", "null", "-"];
+    let run = std::process::Command::new("ffmpeg").args(args).output().unwrap();
+    let log = String::from_utf8_lossy(&run.stderr);
+    let line = log.lines().find(|l| l.contains("SSIM Y:")).unwrap_or_else(|| panic!("{log}"));
+    let all = line.split("All:").nth(1).unwrap();
+    all.split_whitespace().next().unwrap().parse().unwrap()
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe on PATH and a recording in GLINT_SMART_SRC; writes next to GLINT_TEST_DIR"]
+fn putting_clips_together_looks_like_saving_one() {
+    use glint_core::clip::compose;
+    use glint_core::clip::export::Compress;
+    use glint_core::clip::project::Project;
+    let src = PathBuf::from(std::env::var_os("GLINT_SMART_SRC").expect("set GLINT_SMART_SRC to a recording"));
+    let dir = test_dir();
+    let id = std::process::id();
+    let (single, composed, reference) =
+        (dir.join(format!("q-single-{id}.mp4")), dir.join(format!("q-composed-{id}.mp4")), dir.join(format!("q-ref-{id}.mp4")));
+    let _com = Com::init();
+    let info = media::probe(&src).unwrap();
+    let idx = index::read(&src).unwrap();
+    let source = Source { info: &info, index: Some(&idx), bytes: std::fs::metadata(&src).unwrap().len(), accent: ACCENT };
+    let mut edit = Edit::new(info.duration, info.tracks.len());
+    edit.range = Range { start: 10 * SECOND, end: 16 * SECOND };
+    // the stretch itself, lossless enough to judge both by
+    let (s, r) = ("10".to_string(), reference.to_string_lossy().into_owned());
+    let p = src.to_string_lossy().into_owned();
+    tool("ffmpeg", &["-y", "-v", "error", "-ss", &s, "-t", "6", "-i", &p, "-an", "-c:v", "libx264", "-qp", "0", "-preset", "ultrafast", &r]);
+
+    // a copied clip can start on an earlier keyframe than planned: the composer has to find that
+    // and skip it, or every frame shows late (measured: 0.5 s, SSIM 0.90 against 0.97)
+    let settings = export::Settings { compress: Some(Compress::Strong), ..export::Settings::default() };
+    let (pm, c) = (AtomicU32::new(0), AtomicBool::new(false));
+    let job = export::plan(&edit, &settings, &source);
+    assert_eq!(trim::export(&src, &info, &job, &single, 60, &Progress { permille: &pm, cancel: &c }), Ok(true));
+    let project = Project::single(edit.clone());
+    let cjob = compose::plan(&project, &settings, &[Source { info: &info, index: Some(&idx), bytes: source.bytes, accent: ACCENT }]).unwrap();
+    let (pm, c) = (AtomicU32::new(0), AtomicBool::new(false));
+    let (srcs, infos) = ([src.clone()], [info.clone()]);
+    assert_eq!(super::compose::export(&srcs, &infos, &cjob, &composed, 60, &Progress { permille: &pm, cancel: &c }), Ok(true));
+    let (alone, together) = (ssim(&single, &reference, 5.9), ssim(&composed, &reference, 5.9));
+    let length: f64 = probe(&composed, "format=duration")[0].parse().unwrap();
+    for f in [&single, &composed, &reference] {
+        let _ = std::fs::remove_file(f);
+    }
+    assert!((length - 6.0).abs() < 0.05, "{length}");
+    assert!(together > alone - 0.015, "put together {together:.4}, saved alone {alone:.4}");
+}
+
+/// How many frames of `path` differ from the one before (ffmpeg's mpdecimate keeps those).
+fn distinct_frames(path: &Path) -> usize {
+    let p = path.to_string_lossy();
+    let args = ["-v", "info", "-i", &p, "-vf", "mpdecimate=hi=64*4:lo=64*2:frac=0.1,showinfo", "-f", "null", "-"];
+    let run = std::process::Command::new("ffmpeg").args(args).output().unwrap();
+    String::from_utf8_lossy(&run.stderr).lines().filter(|l| l.contains("showinfo") && l.contains(" n:")).count()
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe on PATH and a recording in GLINT_SMART_SRC; writes next to GLINT_TEST_DIR"]
+fn two_clips_of_a_recording_repeat_no_frame_their_own_exports_dont() {
+    use glint_core::clip::compose;
+    use glint_core::clip::project::Project;
+    let src = PathBuf::from(std::env::var_os("GLINT_SMART_SRC").expect("set GLINT_SMART_SRC to a recording"));
+    let dir = test_dir();
+    let id = std::process::id();
+    let _com = Com::init();
+    let info = media::probe(&src).unwrap();
+    let idx = index::read(&src).unwrap();
+    let bytes = std::fs::metadata(&src).unwrap().len();
+    let source = || Source { info: &info, index: Some(&idx), bytes, accent: ACCENT };
+    let clip = |from: i64, to: i64| {
+        let mut e = Edit::new(info.duration, info.tracks.len());
+        e.range = Range { start: from, end: to };
+        e
+    };
+    // starts off the keyframes, the way trims land
+    // the second starts about half a frame off the recording's frames (measured: 264 of 935 frames
+    // repeated when the composer sampled it on its own grid)
+    let (a, b) = (clip(20 * SECOND + SECOND / 7, 26 * SECOND), clip(445_745_000, info.duration));
+    let settings = export::Settings::default();
+    let mut own = 0;
+    for (k, e) in [&a, &b].into_iter().enumerate() {
+        let out = dir.join(format!("q-own{k}-{id}.mp4"));
+        let (pm, c) = (AtomicU32::new(0), AtomicBool::new(false));
+        let job = export::plan(e, &settings, &source());
+        assert_eq!(trim::export(&src, &info, &job, &out, 60, &Progress { permille: &pm, cancel: &c }), Ok(true));
+        own += distinct_frames(&out);
+        let _ = std::fs::remove_file(&out);
+    }
+    let mut project = Project::single(a.clone());
+    project.add_track(0, b.clone());
+    let out = dir.join(format!("q-both-{id}.mp4"));
+    let job = compose::plan(&project, &settings, &[source()]).unwrap();
+    let (pm, c) = (AtomicU32::new(0), AtomicBool::new(false));
+    assert_eq!(super::compose::export(std::slice::from_ref(&src), std::slice::from_ref(&info), &job, &out, 60, &Progress { permille: &pm, cancel: &c }), Ok(true));
+    let both = distinct_frames(&out);
+    let _ = std::fs::remove_file(&out);
+    assert!(both + 3 >= own, "together {both} distinct frames, alone {own}");
+}
+
+
+/// The export that came out with one broken frame (a 2560×1440 recording's last 15.6 s, then its
+/// first 7.4 s, compressed "medium"): every frame has to decode. That file's damage was one flipped
+/// bit in one frame, which this export doesn't repeat; this keeps the path honest anyway, since a
+/// broken frame smears until the next keyframe and no check of the picture would notice.
+#[test]
+#[ignore = "needs ffmpeg and ffprobe on PATH and a recording in GLINT_SMART_SRC; writes next to GLINT_TEST_DIR"]
+fn a_recording_put_together_decodes_without_an_error() {
+    use glint_core::clip::compose;
+    use glint_core::clip::export::Compress;
+    use glint_core::clip::project::Project;
+    let src = PathBuf::from(std::env::var_os("GLINT_SMART_SRC").expect("set GLINT_SMART_SRC to a recording"));
+    let out = test_dir().join(format!("q-decodes-{}.mp4", std::process::id()));
+    let _com = Com::init();
+    let info = media::probe(&src).unwrap();
+    let idx = index::read(&src).unwrap();
+    let source = Source { info: &info, index: Some(&idx), bytes: std::fs::metadata(&src).unwrap().len(), accent: ACCENT };
+    let clip = |range: Range| {
+        let mut e = Edit::new(info.duration, info.tracks.len());
+        e.range = range;
+        e
+    };
+    let tail = Range { start: (info.duration - 15_580 * SECOND / 1000).max(0), end: info.duration };
+    let mut project = Project::single(clip(tail));
+    project.add_track(0, clip(Range { start: 0, end: (7_400 * SECOND / 1000).min(info.duration) }));
+    let settings = export::Settings { compress: Some(Compress::Medium), ..export::Settings::default() };
+    let job = compose::plan(&project, &settings, &[source]).unwrap();
+    let (pm, c) = (AtomicU32::new(0), AtomicBool::new(false));
+    assert_eq!(super::compose::export(std::slice::from_ref(&src), std::slice::from_ref(&info), &job, &out, 60, &Progress { permille: &pm, cancel: &c }), Ok(true));
+    let errors = decode_errors(&out);
+    let _ = std::fs::remove_file(&out);
+    assert!(errors.is_empty(), "{errors:?}");
 }

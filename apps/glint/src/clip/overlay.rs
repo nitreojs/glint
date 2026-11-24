@@ -86,7 +86,7 @@ impl ClipApp {
         x = keycaps(&painter, ui, &p, x, y, &caps(&["space"]), false);
         x = text(x, "play · ") + 2.0;
         x = keycaps(&painter, ui, &p, x, y, &caps(&["S"]), false);
-        x = text(x, "cut · ") + 2.0;
+        x = text(x, if self.strip_shown() && !matches!(self.selected, Some(super::Selected::Audio { .. })) { "split · " } else { "cut · " }) + 2.0;
         x = keycaps(&painter, ui, &p, x, y, &caps(&["M"]), false);
         text(x, "marker");
         let all = painter.layout_no_wrap("all keys".into(), sans(12.0), p.t3);
@@ -101,6 +101,32 @@ impl ClipApp {
         if resp.clicked() {
             self.sheet = !self.sheet;
             self.menu = false;
+        }
+        // on the strip: the clip's own timeline, and a silent track, left of the keys
+        if self.strip_shown() {
+            let details = if self.clip_details() { "hide clip details" } else { "clip details" };
+            let mut right = r.left() - 18.0;
+            for (i, (text, tip)) in [
+                ("+ empty track", "a silent track in every clip, for editors and sites that expect a set number of tracks"),
+                (details, "the clip in the editor on its own timeline, under this one: its clicks and keys lanes"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let g = painter.layout_no_wrap(text.into(), sans(12.0), p.t2);
+                let link = Rect::from_min_size(pos2(right - g.size().x, y - 9.0), vec2(g.size().x + 2.0, 18.0));
+                let resp = ui
+                    .interact(link, Id::unique(("clip-hint-link", i)), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(tip);
+                resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+                let h = anim(ui, resp.id.with("hov"), resp.hovered(), 0.12);
+                painter.galley(pos2(link.left(), y - g.size().y / 2.0), g, mix(p.t3, p.t1, h));
+                if resp.clicked() {
+                    if i == 0 { self.add_empty_track() } else { self.toggle_details() }
+                }
+                right = link.left() - 14.0;
+            }
         }
     }
 

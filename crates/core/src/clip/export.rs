@@ -92,7 +92,7 @@ impl Compress {
 
     /// About the share of a near-lossless source's bitrate it keeps (the measurements above); only the
     /// estimate uses it, a compact source shrinks less.
-    fn share(self) -> f64 {
+    pub(super) fn share(self) -> f64 {
         match self {
             Compress::Light => 0.68,
             Compress::Medium => 0.55,
@@ -200,7 +200,7 @@ impl Source<'_> {
         (self.bytes as f64 * share).round() as u64
     }
 
-    fn video_bps(&self) -> f64 {
+    pub(super) fn video_bps(&self) -> f64 {
         let bytes = match self.index {
             Some(i) => i.video.total(),
             None => self.bytes.saturating_sub(AAC_BYTES_PER_SECOND * self.info.tracks.len() as u64 * self.secs() as u64),
@@ -484,7 +484,7 @@ fn bitrate_scaled(bps: f64, pixels: f64, rate: f64) -> f64 {
 }
 
 /// The source's bitrate carried over to the output's pixels, frame rate and codec.
-fn carried_bitrate(bps: f64, info: &Info, out: (u32, u32), fps: Option<u32>, codec: Codec) -> f64 {
+pub(super) fn carried_bitrate(bps: f64, info: &Info, out: (u32, u32), fps: Option<u32>, codec: Codec) -> f64 {
     let size = info.size;
     let pixels = out.0 as f64 * out.1 as f64 / (size.0.max(1) as f64 * size.1.max(1) as f64);
     let rate = fps.map_or(1.0, |f| f as f64 / info.fps.max(1.0));
@@ -504,12 +504,12 @@ fn ceiling(src: &Source, out: (u32, u32), fps: Option<u32>, codec: Codec) -> f64
     bitrate_scaled(CEILING_BPS, out_pixels / (1920.0 * 1080.0), out_fps / 60.0) * codec_share
 }
 
-fn sane_bps(bps: f64) -> u32 {
+pub(super) fn sane_bps(bps: f64) -> u32 {
     bps.clamp(300_000.0, 400e6).round() as u32
 }
 
 /// [`carried_bitrate`], never above [`ceiling`].
-fn default_bitrate(src: &Source, out: (u32, u32), fps: Option<u32>, codec: Codec) -> u32 {
+pub(super) fn default_bitrate(src: &Source, out: (u32, u32), fps: Option<u32>, codec: Codec) -> u32 {
     let carried = carried_bitrate(src.video_bps(), src.info, out, fps, codec);
 
     sane_bps(carried.min(ceiling(src, out, fps, codec)))
@@ -749,14 +749,14 @@ pub fn saved_size(before: Option<u64>, after: u64) -> (String, Option<String>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::clip::index::Samples;
     use crate::clip::info::Track;
 
     const S: i64 = SECOND;
 
-    pub(super) fn info(tracks: usize) -> Info {
+    pub(in crate::clip) fn info(tracks: usize) -> Info {
         Info {
             duration: 20 * S,
             size: (1920, 1080),
@@ -770,17 +770,17 @@ mod tests {
     }
 
     /// 30 fps, a keyframe every 2 s, 50 KB frames; audio 20 KB/s per track in 1/4 s packets.
-    pub(super) fn index(tracks: usize) -> Index {
+    pub(in crate::clip) fn index(tracks: usize) -> Index {
         let video = Samples::new((0..600).map(|i| (i * S / 30, 50_000, i % 60 == 0)).collect());
         let audio = (0..tracks).map(|_| Samples::new((0..80).map(|i| (i * S / 4, 5_000, true)).collect())).collect();
         Index { video, audio }
     }
 
-    pub(super) fn src<'a>(info: &'a Info, index: Option<&'a Index>) -> Source<'a> {
+    pub(in crate::clip) fn src<'a>(info: &'a Info, index: Option<&'a Index>) -> Source<'a> {
         Source { info, index, bytes: 31_000_000, accent: [0xE5, 0x40, 0x2F] }
     }
 
-    pub(super) fn edit(tracks: usize) -> Edit {
+    pub(in crate::clip) fn edit(tracks: usize) -> Edit {
         let mut e = Edit::new(20 * S, tracks);
         e.range = Range { start: 3 * S, end: 15 * S };
         e

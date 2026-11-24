@@ -1,4 +1,5 @@
 pub mod clicks;
+pub mod compose;
 pub mod crop;
 pub mod edit;
 pub mod export;
@@ -7,6 +8,7 @@ pub mod index;
 pub mod info;
 pub mod keys;
 pub mod math;
+pub mod project;
 pub mod nal;
 pub mod pcm;
 pub mod timeline_cache;

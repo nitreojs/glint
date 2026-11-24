@@ -547,6 +547,13 @@ impl<T> Default for Undo<T> {
     }
 }
 
+impl<T> Undo<T> {
+    /// How many steps there are to undo, and to redo.
+    pub fn depth(&self) -> (usize, usize) {
+        (self.past.len(), self.future.len())
+    }
+}
+
 impl<T: Clone + PartialEq> Undo<T> {
     pub fn record(&mut self, before: T, after: &T) {
         if before == *after {

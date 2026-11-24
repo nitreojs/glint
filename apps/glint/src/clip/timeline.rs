@@ -30,6 +30,7 @@ const RENAME_W: f32 = 140.0;
 const MENU_W: f32 = 180.0;
 const ITEM_H: f32 = 30.0;
 const HEADER: &str = "sound · muted tracks won't be in the file";
+const UNGROUPED: &str = "sound · outlined tracks are ungrouped: S cuts them, drag their line for volume · G groups all";
 const MUTED: &str = "· muted, not exported";
 const ADD_TEXT: &str = "+ add empty track";
 const VOLUME_TIP: &str = "volume · drag, scroll or click · double-click for 100%";
@@ -43,7 +44,7 @@ const SETTLE: f64 = 0.6;
 const POP_W: f32 = 240.0;
 const POP_H: f32 = 40.0;
 const SNAP_PX: f32 = 8.0;
-const MARKER: Color32 = Color32::from_rgb(0xF5, 0xC0, 0x4A);
+pub(super) const MARKER: Color32 = Color32::from_rgb(0xF5, 0xC0, 0x4A);
 
 /// The timeline's height with `lanes` sound lanes `lane` tall, and the overlay lanes when present.
 pub(super) fn height(lanes: usize, lane: f32, clicks: bool, keys: bool) -> f32 {
@@ -298,7 +299,10 @@ enum LaneItem {
     Down,
     Delete,
     Remember,
+    /// This track in or out of the group.
     Group,
+    /// Every track in or out of the group (G).
+    GroupAll,
 }
 
 impl LaneItem {
@@ -309,7 +313,8 @@ impl LaneItem {
             LaneItem::Down => "move down",
             LaneItem::Delete => "delete track",
             LaneItem::Remember => "remember track volume",
-            LaneItem::Group => if grouped { "ungroup tracks" } else { "group tracks" },
+            LaneItem::Group => if grouped { "ungroup this track" } else { "group this track" },
+            LaneItem::GroupAll => if grouped { "ungroup all tracks" } else { "group all tracks" },
         }
     }
 
@@ -333,7 +338,7 @@ impl LaneItem {
                 painter.rect_stroke(rect(-2.5, 0.0, 5.0, 5.5), 0, line, StrokeKind::Inside);
                 segment(at(0.0, -5.0), at(0.0, -2.5));
             }
-            Self::Group => {
+            Self::Group | Self::GroupAll => {
                 let gap = if grouped { 2.0 } else { 0.0 };
                 painter.rect_stroke(rect(-6.0, -4.0 - gap, 8.0, 5.0), 1, line, StrokeKind::Inside);
                 painter.rect_stroke(rect(-2.0, -1.0 + gap, 8.0, 5.0), 1, line, StrokeKind::Inside);
@@ -382,6 +387,67 @@ fn kept_bounds(piece: Segment, range: math::Range) -> math::Range {
     math::Range { start: piece.start.max(range.start), end: piece.end.min(range.end) }
 }
 
+/// The volume at height `y` in `lane`, as [`volume_y`] draws it; held at 100 % near it.
+pub(super) fn volume_at(lane: Rect, y: f32) -> u16 {
+    let (top, unity, bottom) = (lane.top() + 3.0, lane.top() + lane.height() * 0.25, lane.bottom() - 3.0);
+    let v = if y >= unity {
+        FULL_VOLUME as f32 * (bottom - y) / (bottom - unity)
+    } else {
+        FULL_VOLUME as f32 + (MAX_VOLUME - FULL_VOLUME) as f32 * (unity - y) / (unity - top)
+    };
+    let v = v.round().clamp(0.0, MAX_VOLUME as f32) as u16;
+    if v.abs_diff(FULL_VOLUME) <= 4 { FULL_VOLUME } else { v }
+}
+
+/// Where `volume` percent sits in `lane`: 100 % a quarter of the way down, clear of the middle
+/// where pieces are clicked, silence at the bottom,
+/// [`MAX_VOLUME`] at the top.
+pub(super) fn volume_y(lane: Rect, volume: u16) -> f32 {
+    let (top, unity, bottom) = (lane.top() + 3.0, lane.top() + lane.height() * 0.25, lane.bottom() - 3.0);
+    let v = f32::from(volume.min(MAX_VOLUME));
+    if v <= FULL_VOLUME as f32 {
+        bottom + (unity - bottom) * v / FULL_VOLUME as f32
+    } else {
+        unity + (top - unity) * (v - FULL_VOLUME as f32) / (MAX_VOLUME - FULL_VOLUME) as f32
+    }
+}
+
+/// A track's volume line across `lane` (as much of the track as is drawn): flat at 100 %,
+/// stepping to each piece's own level over its range, its percentage beside it where the piece
+/// has room.
+pub(super) fn volume_line(
+    clip: &Painter,
+    look: &Look,
+    lane: Rect,
+    gains: &[glint_core::clip::edit::GainRange],
+    x_of: &impl Fn(i64) -> f32,
+    fade: f32,
+    quiet: Option<math::Range>,
+) {
+    let p = &look.p;
+    let (x_start, stop) = (lane.left(), lane.right());
+    let unity = volume_y(lane, FULL_VOLUME);
+    let mut points = vec![pos2(x_start, unity)];
+    for g in gains {
+        let (a, b) = (x_of(g.range.start).clamp(x_start, stop), x_of(g.range.end).clamp(x_start, stop));
+        if b <= a {
+            continue;
+        }
+        let y = volume_y(lane, if g.muted { 0 } else { g.volume });
+        points.extend([pos2(a, unity), pos2(a, y), pos2(b, y), pos2(b, unity)]);
+        let label = if g.muted || g.volume == 0 { "muted".to_string() } else { format!("{}%", g.volume) };
+        let galley = clip.layout_no_wrap(label, sans(10.5), p.t1);
+        if quiet != Some(g.range) && b - a >= galley.size().x + 12.0 {
+            // above the line, or under it when it's near the top
+            let below = y - galley.size().y - 2.0 < lane.top();
+            let ty = if below { y + 2.0 } else { y - galley.size().y - 1.0 };
+            clip.galley(pos2((a + b) / 2.0 - galley.size().x / 2.0, ty), galley, p.t1);
+        }
+    }
+    points.push(pos2(stop, unity));
+    clip.add(Shape::line(points, Stroke::new(1.5, p.acc.gamma_multiply(0.9 * fade))));
+}
+
 fn shift_press(ui: &Ui) -> Option<egui::Pos2> {
     ui.input(|input| {
         input.events.iter().rev().find_map(|event| match event {
@@ -392,10 +458,80 @@ fn shift_press(ui: &Ui) -> Option<egui::Pos2> {
     })
 }
 
+/// A volume line being dragged: the track, the stretch, and the edit before, for one undo step.
+#[derive(Clone)]
+struct LineDrag {
+    lane: usize,
+    range: math::Range,
+    before: Edit,
+}
+
 impl ClipApp {
+    /// Moves a grabbed stretch of a volume line with the pointer, live, and makes it one undo step
+    /// on release.
+    fn drag_volume_line(&mut self, ui: &Ui, look: &Look, lanes: &[Rect], grab: Option<(usize, math::Range)>, painter: &Painter) {
+        let key = Id::unique("clip-volume-line-drag");
+        if let Some((lane, range)) = grab {
+            let held = LineDrag { lane, range, before: self.edit.clone() };
+            ui.data_mut(|d| d.insert_temp(key, held));
+        }
+        let Some(held) = ui.data(|d| d.get_temp::<LineDrag>(key)) else { return };
+        let (down, pointer) = ui.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos()));
+        if !down {
+            ui.data_mut(|d| d.remove::<LineDrag>(key));
+            self.undo.record(held.before, &self.edit);
+            return;
+        }
+        let (Some(at), Some(rect)) = (pointer, lanes.get(held.lane)) else { return };
+        let volume = volume_at(*rect, at.y);
+        if self.edit.set_range_mix(held.lane, held.range, volume, false) {
+            self.sync_gains();
+        }
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+        let label = format!("{volume}%");
+        let g = painter.layout_no_wrap(label, sans(11.0), look.p.t1);
+        let r = Rect::from_min_size(at + vec2(12.0, -g.size().y - 8.0), g.size() + vec2(10.0, 4.0));
+        painter.rect_filled(r, 4, look.p.ctl);
+        painter.galley(r.min + vec2(5.0, 2.0), g, look.p.t1);
+        ui.ctx().request_repaint();
+    }
+
+    /// Every track grouped (cut and trimmed with the picture), none edited on its own.
+    pub(super) fn grouped(&self) -> bool {
+        self.apart.is_empty()
+    }
+
+    /// Sound lane `k` is out of the group, edited on its own.
+    pub(super) fn lane_apart(&self, k: usize) -> bool {
+        self.edit.lanes.get(k).and_then(|l| l.source).is_some_and(|s| self.apart.contains(&s))
+    }
+
+    /// G: every track out of the group, or back in when any is out.
     pub(super) fn toggle_group(&mut self) {
-        self.grouped = !self.grouped;
+        let all = !self.grouped();
+        self.apart = if all { Default::default() } else { self.edit.lanes.iter().filter_map(|l| l.source).collect() };
         self.select_timeline(None);
+        self.toast(super::Note::Info(if all {
+            "all tracks grouped: cut and trimmed with the picture · their volume changes stay".into()
+        } else {
+            "all tracks ungrouped: click a track's waveform, S to cut it, drag its line to set a piece's volume".into()
+        }));
+    }
+
+    /// One track out of the group, or back in.
+    pub(super) fn toggle_lane(&mut self, k: usize) {
+        let Some(source) = self.edit.lanes.get(k).and_then(|l| l.source) else { return };
+        let name = self.info().map(|i| self.edit.lanes[k].name(&i.tracks).to_string()).unwrap_or_default();
+        let out = self.apart.insert(source);
+        if !out {
+            self.apart.remove(&source);
+        }
+        self.select_timeline(None);
+        self.toast(super::Note::Info(if out {
+            format!("{name} ungrouped: click its waveform, S to cut it, drag its line to set a piece's volume")
+        } else {
+            format!("{name} grouped again: cut and trimmed with the picture · its volume changes stay")
+        }));
     }
 
     pub(super) fn track_context_menu(&mut self) {
@@ -405,7 +541,7 @@ impl ClipApp {
         }
 
         use glint_shell::menu::{self, Glyph, Item, Menu};
-        let (label, icon) = if self.grouped { ("ungroup tracks", Glyph::Trim) } else { ("group tracks", Glyph::Copy) };
+        let (label, icon) = if self.grouped() { ("ungroup all tracks", Glyph::Trim) } else { ("group all tracks", Glyph::Copy) };
         let menu = Menu { accent: self.accent, header: None, items: vec![Item::command(1, label).glyph(icon)] };
         if menu::track(hwnd, &menu, false, || None) == Some(1) {
             self.toggle_group();
@@ -422,7 +558,7 @@ impl ClipApp {
 
     fn audio_selected_at(&self, lane: &glint_core::clip::edit::Lane) -> Option<i64> {
         match self.selected {
-            Some(Selected::Audio { source, at }) if !self.grouped && lane.source == Some(source) => Some(at),
+            Some(Selected::Audio { source, at }) if self.apart.contains(&source) && lane.source == Some(source) => Some(at),
             _ => None,
         }
     }
@@ -821,6 +957,13 @@ impl ClipApp {
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text("a silent track, for editors and sites that expect a set number of tracks");
         add.widget_info(|| WidgetInfo::labeled(Role::Button, true, ADD_TEXT));
+        let video_w = ui.painter().layout_no_wrap(super::tracks::ADD_VIDEO.into(), sans(12.0), p.t2).size().x;
+        let video_r = Rect::from_min_size(pos2(add_r.right() + 18.0, add_r.top()), vec2(video_w + 2.0, 18.0));
+        let add_video = ui
+            .interact(video_r, Id::unique("clip-add-video"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text("another video on a track of its own, after this one · or drop one onto the timeline");
+        add_video.widget_info(|| WidgetInfo::labeled(Role::Button, true, super::tracks::ADD_VIDEO));
         let click_lane = rows.clicks.and_then(|lane| self.clicks_input(ui, look, lane, &axis));
         let key_lane = rows.keys.and_then(|lane| self.keys_input(ui, look, lane, &axis));
         let trim_tip = "drag to trim · shift-drag in the thumbnail strip to change speed · ctrl + drag: no snapping";
@@ -912,6 +1055,9 @@ impl ClipApp {
             });
             self.sync_gains();
         }
+        if add_video.clicked() {
+            self.browse_add();
+        }
         if add.clicked() {
             self.change(|e| {
                 e.add_empty();
@@ -935,7 +1081,7 @@ impl ClipApp {
             && let Some(at) = body.interact_pointer_pos()
             && rows.lanes.iter().any(|r| r.contains(at))
         {
-            if let Some(k) = audio_lane(at).filter(|&k| !self.grouped && !self.edit.lanes[k].cuts.is_empty()) {
+            if let Some(k) = audio_lane(at).filter(|&k| self.lane_apart(k) && !self.edit.lanes[k].cuts.is_empty()) {
                 let lane = &self.edit.lanes[k];
                 let cut = lane.cuts.iter().copied()
                     .map(|cut| (cut, (x_of(cut) - at.x).abs()))
@@ -1015,7 +1161,7 @@ impl ClipApp {
                 && let Some(at) = body.interact_pointer_pos()
             {
                 let many = self.edit.segments.len() > 1 && rows.span.contains(at);
-                let selected = audio_lane(at).filter(|_| !self.grouped).map_or_else(
+                let selected = audio_lane(at).filter(|&k| self.lane_apart(k)).map_or_else(
                     || many.then(|| Selected::Segment(self.edit.segment_at(t_of(at.x)))),
                     |lane| Some(Selected::Audio { source: lanes[lane].source.unwrap(), at: t_of(at.x) }),
                 );
@@ -1234,9 +1380,12 @@ impl ClipApp {
         }
 
         if !lanes.is_empty() {
-            painter.text(rows.head.left_center(), egui::Align2::LEFT_CENTER, HEADER, sans(12.0), p.t3);
+            let (header, color) = if self.grouped() { (HEADER, p.t3) } else { (UNGROUPED, p.acct) };
+            painter.text(rows.head.left_center(), egui::Align2::LEFT_CENTER, header, sans(12.0), color);
         }
         let mut fades = Vec::with_capacity(rows.lanes.len());
+        // a volume line taken hold of: which track, over which stretch
+        let mut line_grab: Option<(usize, math::Range)> = None;
         for (k, l) in rows.lanes.iter().enumerate() {
             let fade = 1.0 - 0.62 * ease(anim(ui, Id::unique(("clip-lane-fade", k)), lanes[k].muted, 0.3));
             fades.push(fade);
@@ -1261,21 +1410,62 @@ impl ClipApp {
                 let rect = l.with_min_x(x_start).with_max_x(stop);
                 wave.paint(&clip, rect, peaks, t_of, &lanes[k].gains);
             }
-            for gain in lanes[k].gains.iter() {
+            // pieces at their own volume: the waveform already shrinks with it (and goes flat when
+            // silenced); a volume line over the track says by how much, like an editor's envelope
+            let gains = &lanes[k].gains;
+            for gain in gains.iter() {
                 let span = Rect::from_min_max(pos2(x_of(gain.range.start), l.top()), pos2(x_of(gain.range.end), l.bottom()));
                 if span.intersects(inner) {
-                    clip.rect_filled(span, 0, p.acc.gamma_multiply(0.2));
-                    clip.with_clip_rect(span.intersect(*l)).text(
-                        pos2(span.left() + 4.0, span.center().y), egui::Align2::LEFT_CENTER,
-                        if gain.muted || gain.volume == 0 { "silent".into() } else { format!("{}%", gain.volume) }, mono(11.0), p.t1,
-                    );
+                    let silent = gain.muted || gain.volume == 0;
+                    clip.rect_filled(span, 0, if silent { Color32::from_black_alpha(110) } else { p.acc.gamma_multiply(0.08) });
                 }
             }
+            if !gains.is_empty() || self.lane_apart(k) {
+                // the stretch being dragged has its readout by the pointer, not on the line too
+                let held = ui.data(|d| d.get_temp::<LineDrag>(Id::unique("clip-volume-line-drag")));
+                let quiet = held.filter(|d| d.lane == k).map(|d| d.range);
+                volume_line(&clip, look, l.with_min_x(x_start).with_max_x(stop), gains, &x_of, fade, quiet);
+                // each stretch of the line, between cuts and piece edges, drags up and down
+                let mut edges: Vec<i64> = vec![0, source_dur];
+                edges.extend(lanes[k].cuts.iter().copied());
+                edges.extend(gains.iter().flat_map(|g| [g.range.start, g.range.end]));
+                edges.retain(|e| (0..=source_dur).contains(e));
+                edges.sort_unstable();
+                edges.dedup();
+                for w in edges.windows(2) {
+                    let (a, b) = (w[0], w[1]);
+                    let (xa, xb) = (x_of(a).max(inner.left()), x_of(b).min(inner.right()));
+                    if xb - xa < 6.0 {
+                        continue;
+                    }
+                    let (v, muted) = lanes[k].piece_mix(a);
+                    let y = volume_y(*l, if muted { 0 } else { v });
+                    let band = Rect::from_x_y_ranges(xa..=xb, (y - 3.0)..=(y + 3.0)).intersect(*l);
+                    let resp = ui
+                        .interact(band, Id::unique(("clip-volume-line", k, a)), Sense::drag())
+                        .on_hover_cursor(CursorIcon::ResizeVertical)
+                        .on_hover_text("drag up or down to set this stretch's volume");
+                    if resp.drag_started() {
+                        line_grab = Some((k, math::Range { start: a, end: b }));
+                    }
+                }
+            }
+            // ungrouped, each track is edited on its own: outlined, so it shows
+            let apart = ease(anim(ui, Id::unique(("clip-lane-apart", k)), self.lane_apart(k), 0.2));
+            if apart > 0.0 {
+                clip.rect_stroke(*l, 6, Stroke::new(1.0, p.acc.gamma_multiply(0.75 * apart)), StrokeKind::Inside);
+            }
+            // grouped, a cut only shows where the volume changes at it; ungrouped, all of them
+            let apart_lane = self.lane_apart(k);
             for &at in lanes[k].cuts.iter() {
-                let x = x_of(at);
-                clip.vline(x, l.y_range(), Stroke::new(1.0, p.t2));
+                if apart_lane || lanes[k].piece_mix(at - 1) != lanes[k].piece_mix(at) {
+                    let x = x_of(at);
+                    clip.vline(x, l.y_range(), Stroke::new(1.0, if apart_lane { p.t2 } else { p.t3 }));
+                }
             }
         }
+
+        self.drag_volume_line(ui, look, &rows.lanes, line_grab, &painter);
 
         if let Some(lane) = &click_lane {
             self.clicks_paint(ui, look, lane, &axis, &painter);
@@ -1462,6 +1652,8 @@ impl ClipApp {
         }
         let h = anim(ui, add.id.with("hov"), add.hovered(), 0.12);
         painter.text(add_r.left_center(), egui::Align2::LEFT_CENTER, ADD_TEXT, sans(12.0), mix(p.t3, p.t1, h));
+        let h = anim(ui, add_video.id.with("hov"), add_video.hovered(), 0.12);
+        painter.text(video_r.left_center(), egui::Align2::LEFT_CENTER, super::tracks::ADD_VIDEO, sans(12.0), mix(p.t3, p.t1, h));
 
         for (i, t, resp) in &markers {
             if Some(*i) == removed {
@@ -1664,7 +1856,8 @@ impl ClipApp {
             (LaneItem::Up, k > 0),
             (LaneItem::Down, k + 1 < n),
             (LaneItem::Remember, self.edit.lanes[k].source.is_some()),
-            (LaneItem::Group, true),
+            (LaneItem::Group, self.edit.lanes[k].source.is_some()),
+            (LaneItem::GroupAll, true),
             (LaneItem::Delete, true),
         ];
         let size = vec2(MENU_W, items.len() as f32 * ITEM_H + 8.0);
@@ -1685,7 +1878,8 @@ impl ClipApp {
                 let r = Rect::from_min_size(pos2(rect.left() + 4.0, y), vec2(MENU_W - 8.0, ITEM_H));
                 let resp = ui.interact(r, Id::unique(("clip-lane-menu-item", i)), if on { Sense::click() } else { Sense::hover() });
                 let resp = if on { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
-                let label = item.label(self.grouped);
+                let grouped = if matches!(item, LaneItem::Group) { !self.lane_apart(k) } else { self.grouped() };
+                let label = item.label(grouped);
                 resp.widget_info(|| WidgetInfo::labeled(Role::MenuItem, on, label));
                 let hov = anim(ui, resp.id.with("hov"), on && resp.hovered(), 0.1);
                 let painter = ui.painter();
@@ -1695,9 +1889,9 @@ impl ClipApp {
                     (LaneItem::Delete, _) => red,
                     _ => mix(p.t2, p.t1, hov),
                 };
-                item.paint_icon(painter, pos2(r.left() + 14.0, r.center().y), color, self.grouped);
+                item.paint_icon(painter, pos2(r.left() + 14.0, r.center().y), color, grouped);
                 painter.text(pos2(r.left() + 29.0, r.center().y), egui::Align2::LEFT_CENTER, label, sans(13.0), color);
-                if matches!(item, LaneItem::Group) {
+                if matches!(item, LaneItem::GroupAll) {
                     painter.text(r.right_center() - vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, "g", mono(11.0), p.t3);
                 }
                 if on && resp.clicked() {
@@ -1725,7 +1919,8 @@ impl ClipApp {
             LaneItem::Down => {
                 self.change(|e| e.move_lane(k, k + 1));
             }
-            LaneItem::Group => self.toggle_group(),
+            LaneItem::Group => self.toggle_lane(k),
+            LaneItem::GroupAll => self.toggle_group(),
             LaneItem::Remember => {
                 let lane = &self.edit.lanes[k];
                 let name = lane.default_name(&tracks).trim().to_lowercase();

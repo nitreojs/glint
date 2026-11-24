@@ -43,10 +43,12 @@ mod overlay;
 mod panel;
 mod player;
 mod preview;
+mod projectplay;
 mod scan;
 mod share;
 mod start;
 mod timeline;
+mod tracks;
 mod wave;
 
 use actions::Saved;
@@ -147,7 +149,7 @@ pub fn run(path: Option<PathBuf>) {
                 glint_ui::window::place(h, r);
             }
             let mut app = ClipApp::new(file, cfg.effort, cfg.after_trim, cfg.upload_destination.trim().to_string(), saved, accent);
-            (app.hwnd, app.live, app.hevc) = (hwnd, true, hevc);
+            (app.hwnd, app.live, app.hevc, app.strip_single) = (hwnd, true, hevc, true);
             Ok(Box::new(app))
         }),
     );
@@ -350,7 +352,8 @@ struct ClipApp {
     lane_drag: Option<usize>,
     /// The lane whose volume slider is open, under the volume pill at that rect.
     volume_pop: Option<(usize, Rect)>,
-    grouped: bool,
+    /// The sound tracks (by their recorded track) taken out of the group, edited on their own.
+    apart: std::collections::HashSet<usize>,
     track_context: bool,
     nudge: Option<Nudge>,
     playhead: Glide,
@@ -377,6 +380,22 @@ struct ClipApp {
     previous: Option<(PathBuf, Edit)>,
     /// The edit as the file opened, to tell whether anything was changed.
     pristine: Edit,
+    /// More than one video: all of them, and which is in the editor.
+    project: Option<Box<tracks::ProjectState>>,
+    /// A video being read to add to them.
+    adding: Option<tracks::Adding>,
+    /// Swapping one clip of the project for another in the editor.
+    switching: bool,
+    /// Where the timeline was last drawn, for dropping videos onto it.
+    line_rect: Rect,
+    /// A single video is edited on the strip too (the app; tests keep the clip's own timeline).
+    strip_single: bool,
+    /// Several videos playing as one.
+    engine: Option<Box<projectplay::Engine>>,
+    /// Start playing the project with the next frame.
+    engine_start: bool,
+    /// The project stopped playing here: the editor goes to the clip on view there.
+    after_engine: Option<i64>,
 }
 
 fn fit(src: (u32, u32), area: egui::Vec2) -> egui::Vec2 {
@@ -478,7 +497,7 @@ impl ClipApp {
             renaming: None,
             lane_drag: None,
             volume_pop: None,
-            grouped: true,
+            apart: std::collections::HashSet::new(),
             track_context: false,
             nudge: None,
             playhead: Glide::new(0),
@@ -504,6 +523,14 @@ impl ClipApp {
             start,
             opening: None,
             previous: None,
+            project: None,
+            adding: None,
+            switching: false,
+            line_rect: Rect::NOTHING,
+            strip_single: false,
+            engine: None,
+            engine_start: false,
+            after_engine: None,
         }
     }
 
@@ -535,7 +562,11 @@ impl ClipApp {
     /// copied as recorded).
     fn plan(&self) -> Option<(Job, Vec<Reencode>)> {
         let src = self.source()?;
-        Some(export::plan_why(&self.edit, &self.saved.export, &src))
+        // several clips that are still one recording in order save as that recording's edit
+        match self.one_edit() {
+            Some(edit) => Some(export::plan_why(&edit, &self.saved.export, &src)),
+            None => Some(export::plan_why(&self.edit, &self.saved.export, &src)),
+        }
     }
 
     /// What saving would write right now.
@@ -606,6 +637,10 @@ impl ClipApp {
     }
 
     fn pause(&mut self) {
+        if let Some(e) = self.engine.take() {
+            self.after_engine = Some(e.time());
+            e.retire();
+        }
         if self.play != Play::Paused {
             self.play = Play::Paused;
             self.playback = None;
@@ -621,6 +656,9 @@ impl ClipApp {
     }
 
     fn toggle_play(&mut self) {
+        if self.multi() {
+            return self.toggle_project_play();
+        }
         if self.play != Play::Paused {
             self.pause();
             return;
@@ -893,6 +931,9 @@ impl ClipApp {
         if self.busy() {
             return;
         }
+        if self.composed() {
+            return self.export_project(dest, then);
+        }
         let Some(job) = self.job() else { return };
         let Some(info) = self.info().cloned() else { return };
         let whole = matches!(&job, Job::Video(v) if v.whole(&info));
@@ -918,7 +959,8 @@ impl ClipApp {
             None => self.default_out(gif),
         };
         self.forget_trim();
-        let edit = (self.after_trim != AfterTrim::KeepBoth && !whole).then(|| self.edit.clone());
+        // several clips saved as one recording: the original stays, whatever the setting
+        let edit = (self.after_trim != AfterTrim::KeepBoth && !whole && !self.multi()).then(|| self.edit.clone());
         self.pause();
         let permille = Arc::new(AtomicU32::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1232,7 +1274,8 @@ impl ClipApp {
         if undo || redo {
             self.settle_volume(true);
         }
-        if redo && self.undo.redo(&mut self.edit) || undo && self.undo.undo(&mut self.edit) {
+        let project = (undo || redo) && self.project_history(ctx, undo);
+        if !project && (redo && self.undo.redo(&mut self.edit) || undo && self.undo.undo(&mut self.edit)) {
             self.selected = None;
             self.lane_menu = None;
             self.renaming = None;
@@ -1376,17 +1419,36 @@ impl eframe::App for ClipApp {
         let clicks = self.info.is_ok() && self.edit.clicks.is_some();
         let keys = self.info.is_ok() && self.edit.keys.is_some();
         let lane = timeline::lane_height(lanes, room, clicks, keys);
-        let line_h = timeline::height(lanes, lane, clicks, keys);
+        // with several videos the strip is the timeline; the clip's own one only on request
+        let own_line = !self.strip_shown() || self.clip_details();
+        let line_h = if own_line { timeline::height(lanes, lane, clicks, keys) } else { -GAP };
         let hint = Rect::from_min_max(pos2(main.left(), main.bottom() - HINT_H), main.max);
         let line = Rect::from_min_max(pos2(main.left(), hint.top() - GAP - line_h), pos2(main.right(), hint.top() - GAP));
+        // with several videos the timeline takes an editor's share of the height (dragged to suit),
+        // the preview the rest
+        let room_h = main.height() - FILE_H - HINT_H - 3.0 * GAP;
+        let strip_h = match (self.strip_height(), self.timeline_share()) {
+            // its share, but never more than its tracks fill: the preview has the rest
+            (h, Some(share)) if h > 0.0 && !own_line => (room_h * share).min(self.strip_max_height()).max(h).min(room_h - 120.0),
+            (h, _) => h,
+        };
+        let strip = Rect::from_min_max(pos2(main.left(), line.top() - GAP - strip_h), pos2(main.right(), line.top() - GAP));
+        let above = if strip_h > 0.0 { strip.top() } else { line.top() };
         let file = Rect::from_min_size(main.min, vec2(main.width(), FILE_H));
         let preview = Rect::from_min_max(
             pos2(main.left(), file.bottom() + GAP),
-            pos2(main.right(), (line.top() - 4.0).max(file.bottom() + GAP + 80.0)),
+            pos2(main.right(), (above - 4.0).max(file.bottom() + GAP + 80.0)),
         );
+        self.line_rect = match (strip_h > 0.0, own_line) {
+            (true, true) => strip.union(line),
+            (true, false) => strip,
+            _ => line,
+        };
 
+        self.ensure_project();
         let modal = self.confirm_delete || self.confirm_cleanup.is_some();
         if self.info.is_ok() && !modal {
+            self.strip_keys(&ctx);
             self.keys(&ctx);
         }
         if self.live && self.info.is_ok() && self.confirm_cleanup.is_none() && !self.closing {
@@ -1394,13 +1456,22 @@ impl eframe::App for ClipApp {
             self.start_media(&ctx, shown, settled);
         }
         let follow = self.poll_player(&ctx);
+        self.tick_project(&ctx);
+        self.follow_project(&ctx);
+        self.poll_adding(&ctx);
         self.poll_scan(&ctx);
         self.poll_task(&ctx);
         self.poll_upload(&ctx);
 
         self.file_row(ui, &look, file);
         self.preview(ui, &look, preview);
-        self.timeline(ui, &look, line, lane, follow);
+        self.strip(ui, &look, strip);
+        if own_line {
+            self.timeline(ui, &look, line, lane, follow);
+        }
+        if strip_h > 0.0 && !own_line {
+            self.divider(ui, &look, strip, room_h);
+        }
         self.hint_row(ui, &look, hint);
         self.panel(ui, &look, side);
         glint_ui::window::border(ui, full, p.line2);
@@ -1415,6 +1486,7 @@ impl eframe::App for ClipApp {
         self.show_toast(&ctx, &look, body);
         self.delete_dialog(&ctx, &look);
         self.cleanup_dialog(&ctx, &look);
+        self.track_history();
 
         if esc && !modal {
             if self.renaming.is_some() {

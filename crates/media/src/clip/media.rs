@@ -345,7 +345,7 @@ pub(super) fn streams(reader: &IMFSourceReader) -> Vec<(u32, GUID, IMFMediaType)
         .collect()
 }
 
-pub(super) fn video_only(reader: &IMFSourceReader, subtype: GUID, size: (u32, u32)) -> Result<(), String> {
+pub(crate) fn video_only(reader: &IMFSourceReader, subtype: GUID, size: (u32, u32)) -> Result<(), String> {
     unsafe {
         reader.SetStreamSelection(ALL, false).ctx("SetStreamSelection")?;
         reader.SetStreamSelection(VIDEO, true).ctx("SetStreamSelection")?;
@@ -496,6 +496,36 @@ pub fn with_pixels<R>(sample: &IMFSample, width: u32, f: impl FnOnce(&Rows) -> R
         let mut scan0 = std::ptr::null_mut();
         buf.Lock(&mut scan0, None, None).ctx("Lock")?;
         let r = f(&Rows { scan0, pitch: width as isize, width });
+        let _ = buf.Unlock();
+        Ok(r)
+    }
+}
+
+/// An NV12 frame `height` rows tall as its luma plane, its chroma plane (half as many rows,
+/// interleaved U and V) and the bytes from one row to the next in both. A gpu surface's rows can
+/// be padded, and its chroma starts after the padded height.
+pub fn with_planes<R>(sample: &IMFSample, height: u32, f: impl FnOnce(&[u8], &[u8], usize) -> R) -> Result<R, String> {
+    unsafe {
+        let buf = sample.GetBufferByIndex(0).ctx("GetBufferByIndex")?;
+        let h = height as usize;
+        if let Ok(b2) = buf.cast::<IMF2DBuffer2>() {
+            let (mut scan0, mut pitch, mut start, mut len) = (std::ptr::null_mut(), 0, std::ptr::null_mut(), 0u32);
+            b2.Lock2DSize(MF2DBuffer_LockFlags_Read, &mut scan0, &mut pitch, &mut start, &mut len).ctx("Lock2DSize")?;
+            let pitch = pitch.unsigned_abs() as usize;
+            // all rows of both planes: the luma's (padded) two thirds of them
+            let rows = (len as usize - (scan0 as usize - start as usize)) / pitch.max(1);
+            let luma_rows = (rows * 2 / 3).max(h);
+            let all = std::slice::from_raw_parts(scan0, (luma_rows + h / 2) * pitch);
+            let r = f(&all[..luma_rows * pitch], &all[luma_rows * pitch..], pitch);
+            let _ = b2.Unlock2D();
+            return Ok(r);
+        }
+        let (mut data, mut len) = (std::ptr::null_mut(), 0u32);
+        buf.Lock(&mut data, None, Some(&mut len)).ctx("Lock")?;
+        let all = std::slice::from_raw_parts(data, len as usize);
+        // a plain buffer is packed: its width is its pitch
+        let pitch = len as usize * 2 / 3 / h.max(1);
+        let r = f(&all[..pitch * h], &all[pitch * h..], pitch);
         let _ = buf.Unlock();
         Ok(r)
     }

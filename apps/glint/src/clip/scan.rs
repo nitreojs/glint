@@ -39,10 +39,17 @@ pub(super) fn overview_interval(duration: i64) -> Option<i64> {
     (duration >= OVERVIEW_MIN).then(|| duration / i64::from(OVERVIEW_SLOTS))
 }
 
-fn overview_times(step: i64, keys: &[i64]) -> [i64; OVERVIEW_SLOTS as usize] {
-    std::array::from_fn(|i| {
+fn overview_times(step: i64, keys: &[i64]) -> Vec<i64> {
+    spread_times(OVERVIEW_SLOTS, step, keys)
+}
+
+/// `slots` times `step` apart (a power of two of them), each on the keyframe nearest it when
+/// one is near, in the order that fills the largest empty stretches first.
+fn spread_times(slots: u32, step: i64, keys: &[i64]) -> Vec<i64> {
+    debug_assert!(slots.is_power_of_two());
+    (0..slots).map(|i| {
         // Fill the largest empty stretches first.
-        let slot = (i as u32).reverse_bits() >> (u32::BITS - OVERVIEW_SLOTS.trailing_zeros());
+        let slot = if slots > 1 { i.reverse_bits() >> (u32::BITS - slots.trailing_zeros()) } else { 0 };
         let t = i64::from(slot) * step;
         let next = keys.partition_point(|&key| key < t);
 
@@ -56,18 +63,18 @@ fn overview_times(step: i64, keys: &[i64]) -> [i64; OVERVIEW_SLOTS as usize] {
             // Seek just past the keyframe so Media Foundation's timestamp rounding can't land on the previous GOP.
             .map(|key| if key > 0 { key + SECOND / 1_000 } else { key })
             .unwrap_or(t)
-    })
+    }).collect()
 }
 
 fn overview(
     reader: &IMFSourceReader,
     thumb: (u32, u32),
-    times: [i64; OVERVIEW_SLOTS as usize],
+    times: &[i64],
     stop: &AtomicBool,
     mut found: impl FnMut(i64, ColorImage),
 ) -> Result<(), String> {
     let (w, h) = (thumb.0 as usize, thumb.1 as usize);
-    for t in times {
+    for &t in times {
         if stop.load(Ordering::Relaxed) {
             break;
         }
@@ -105,6 +112,12 @@ fn overview(
     Ok(())
 }
 
+/// A filmstrip frame's size for a video of `size`: [`THUMB_HEIGHT`] tall, its shape kept.
+fn thumb_size(size: (u32, u32)) -> (u32, u32) {
+    let w = ((THUMB_HEIGHT as f32 * size.0 as f32 / size.1.max(1) as f32).round() as u32).clamp(8, 512) & !1;
+    (w, THUMB_HEIGHT)
+}
+
 fn image(thumb: &Thumb) -> ColorImage {
     ColorImage::from_rgb([thumb.size.0 as usize, thumb.size.1 as usize], &thumb.rgb)
 }
@@ -120,8 +133,7 @@ impl Scan {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
-        let w = ((THUMB_HEIGHT as f32 * size.0 as f32 / size.1.max(1) as f32).round() as u32).clamp(8, 512) & !1;
-        let thumb = (w, THUMB_HEIGHT);
+        let thumb = thumb_size(size);
         let times = overview_interval(duration).map(|step| overview_times(step, keys));
         let thread = std::thread::spawn(move || {
             let cache = (duration > 0).then(|| Cache::for_file(&path)).flatten();
@@ -152,7 +164,7 @@ impl Scan {
             let res = (|| -> Result<(), String> {
                 let mut reader = media::rgb_reader(&path, thumb)?;
                 if let Some(times) = times.filter(|_| !seeded) {
-                    if let Err(e) = overview(&reader, thumb, times, &stop, |t, image| {
+                    if let Err(e) = overview(&reader, thumb, &times, &stop, |t, image| {
                         if tx.send(Found::Overview(t, image)).is_ok() {
                             ctx.request_repaint();
                         }
@@ -229,6 +241,74 @@ impl Scan {
     }
 }
 
+/// How many frames the video tracks strip takes from each video when it has none saved.
+pub(super) const STILL_SLOTS: u32 = 32;
+/// The most saved filmstrip frames the strip keeps for one video.
+const STILL_MAX: usize = 96;
+
+/// A few small frames of one video for its clips' blocks in the video tracks strip: the editor's
+/// saved filmstrip when there is one, otherwise frames spread over the video read from the
+/// keyframes near them, the gaps filled in as they come.
+pub(super) struct Stills {
+    rx: Receiver<(i64, ColorImage)>,
+    cancel: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Stills {
+    pub(super) fn start(path: PathBuf, size: (u32, u32), duration: i64, keys: &[i64], ctx: egui::Context) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        let thumb = thumb_size(size);
+        let step = (duration / i64::from(STILL_SLOTS)).max(1);
+        let times = spread_times(STILL_SLOTS, step, keys);
+        let thread = std::thread::Builder::new()
+            .name("clip-strip-stills".into())
+            .spawn(move || {
+                let saved = (duration > 0).then(|| Cache::for_file(&path)).flatten().and_then(|c| c.filmstrip());
+                if let Some(Filmstrip { thumbs, .. }) = saved
+                    && !thumbs.is_empty()
+                {
+                    let every = thumbs.len().div_ceil(STILL_MAX);
+                    for thumb in thumbs.iter().step_by(every) {
+                        let _ = tx.send((thumb.at, image(thumb)));
+                    }
+                    ctx.request_repaint();
+                    return;
+                }
+                let _com = Com::init();
+                let res = media::rgb_reader(&path, thumb).and_then(|reader| {
+                    overview(&reader, thumb, &times, &stop, |t, image| {
+                        if tx.send((t, image)).is_ok() {
+                            ctx.request_repaint();
+                        }
+                    })
+                });
+                if let Err(e) = res
+                    && !stop.load(Ordering::Relaxed)
+                    && path.exists()
+                {
+                    log(&format!("clip: frames for the video tracks stopped: {e}"));
+                }
+            })
+            .ok();
+        Stills { rx, cancel, thread }
+    }
+
+    pub(super) fn poll(&self) -> Option<(i64, ColorImage)> {
+        self.rx.try_recv().ok()
+    }
+}
+
+impl Drop for Stills {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        // finishes on its own once it sees the flag: nothing waits for the decoder
+        drop(self.thread.take());
+    }
+}
+
 impl Drop for Scan {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
@@ -266,6 +346,15 @@ impl Cuts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spread_frames_fill_the_largest_gaps_first_and_land_on_near_keyframes() {
+        assert_eq!(spread_times(4, 10, &[]), [0, 20, 10, 30]);
+        assert_eq!(spread_times(1, 10, &[]), [0]);
+        // 21 is near 20; nothing is near 30 (more than half a step away), so it stays
+        let keys = [0, 21, 42];
+        assert_eq!(spread_times(4, 10, &keys), [0, 21 + SECOND / 1_000, 10, 30]);
+    }
 
     #[test]
     fn cuts_need_a_big_sudden_change_and_some_distance() {
