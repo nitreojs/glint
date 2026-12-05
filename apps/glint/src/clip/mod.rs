@@ -671,22 +671,25 @@ impl ClipApp {
 
     fn step(&mut self, steps: isize) {
         let Some((ts, dur)) = self.shown else { return };
-        let (t, seek) = if let Some(index) = &self.index {
-            let at = if self.play == Play::Paused { self.pos } else { ts };
-            let Some(t) = index.video.step(at.saturating_add(1), steps) else { return };
-
-            (t, t.saturating_add(1).min(self.duration() - 1))
-        } else {
-            let t = if steps > 0 { ts + if dur > 0 { dur } else { self.frame_len() } } else { ts - 1 };
-
-            (t, t)
-        };
-        if t < 0 || t >= self.duration() {
+        let frame = self.frame_len();
+        let mut t = if self.play == Play::Paused { self.pos } else { ts };
+        for _ in 0..steps.unsigned_abs() {
+            let sample = |by| self.index.as_ref().and_then(|index| index.video.step(t, by));
+            t = if steps > 0 {
+                let next = sample(1).unwrap_or(if dur > 0 { ts + dur } else { t + frame });
+                next.min(t + frame)
+            } else {
+                let start = self.index.as_ref().and_then(|index| index.video.shown_at(t)).unwrap_or(ts);
+                let previous = if start < t { start } else { sample(-1).unwrap_or(t - 1) };
+                previous.max(t - frame)
+            };
+        }
+        if t < 0 || t >= self.duration() || t == self.pos {
             return;
         }
 
         self.pos = t;
-        self.seek(seek, false);
+        self.seek(t.saturating_add(1).min(self.duration() - 1), false);
         self.reveal(t);
     }
 
@@ -886,7 +889,9 @@ impl ClipApp {
         }
         if let Some(s) = latest {
             self.shown = Some((s.ts, s.dur));
-            if self.play == Play::Paused && self.drag.is_none() {
+            let covers = (s.ts..s.ts + s.dur.max(1)).contains(&self.pos)
+                || self.index.as_ref().is_some_and(|index| index.video.shown_at(self.pos) == Some(s.ts));
+            if self.play == Play::Paused && self.drag.is_none() && !covers {
                 self.pos = s.ts;
             }
             if self.image.as_ref().is_none_or(|image| !Arc::ptr_eq(image, &s.image)) {

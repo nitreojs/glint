@@ -915,12 +915,15 @@ fn arrow_keys_step_each_frame_without_waiting_for_the_decoder() {
     h.frame(vec![Event::Key {
         key: Key::ArrowRight, physical_key: None, pressed: true, repeat: true, modifiers: Modifiers::NONE,
     }; 2]);
-    assert_eq!(h.app.pos, times[3]);
+    assert_eq!(h.app.pos, times[2], "a frame held longer is walked through a frame at a time");
     h.key(Key::ArrowRight, true);
-    assert_eq!(h.app.pos, times[3]);
+    assert_eq!(h.app.pos, times[2] + 166_667, "not on to the next sample, 0.8 s later");
     h.key(Key::ArrowLeft, true);
     assert_eq!(h.app.pos, times[2]);
     h.key(Key::ArrowLeft, true);
+    assert_eq!(h.app.pos, times[2] - 166_667);
+    h.key(Key::ArrowLeft, true);
+    assert_eq!(h.app.pos, times[1]);
     h.key(Key::ArrowLeft, true);
     assert_eq!(h.app.pos, 0);
 }
