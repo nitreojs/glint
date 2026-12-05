@@ -21,6 +21,10 @@ pub const BOX: [u8; 4] = *b"glky";
 pub const VERSION: u32 = 1;
 
 const MS: i64 = 10_000;
+/// Regions at least this tall show the caps at full size; shorter ones shrink them, down to
+/// [`SMALLEST`].
+const FULL_SIZE_HEIGHT: f32 = 720.0;
+const SMALLEST: f32 = 0.7;
 
 /// Modifiers held with a key. Shift is only set for chords and special keys; a bare printable
 /// bakes it into the glyph, so [`label`] never shows a redundant `Shift`.
@@ -279,6 +283,21 @@ impl Style {
         }
     }
 
+    fn scaled(&self, k: f32) -> Style {
+        Style {
+            height: self.height * k,
+            pad: self.pad * k,
+            min_cap: self.min_cap * k,
+            cap_gap: self.cap_gap * k,
+            row_gap: self.row_gap * k,
+            radius: self.radius * k,
+            font: self.font * k,
+            depth: self.depth * k,
+            slide: self.slide * k,
+            ..*self
+        }
+    }
+
     pub fn with(mut self, pos: Position) -> Style {
         self.pos = pos;
         self
@@ -324,8 +343,9 @@ enum Cells {
     /// A typing burst: each edit pushes a grapheme or (with `None`) backspaces one; `tail` is a
     /// special key (Enter, Esc, …) that closed the burst, shown as caps after the text.
     Text { edits: Vec<(i64, Option<String>)>, tail: Option<(i64, Vec<String>)> },
-    /// A shortcut or standalone special key: its caps, shown together from `at`.
-    Caps { at: i64, caps: Vec<String> },
+    /// A shortcut, or a run of standalone special keys (arrows, Enter…) on one line: each
+    /// press's caps from its time on.
+    Caps { presses: Vec<(i64, Vec<String>)> },
 }
 
 struct Row {
@@ -345,15 +365,19 @@ fn rows_of(keys: &[Key], style: &Style) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     let mut open: Option<usize> = None; // the live text row, if any
     let mut last = i64::MIN; // the last key added to the open row
+    let mut specials: Option<usize> = None;
     for k in order {
         let printable = matches!(k.main, KeyLabel::Text(_)) && !k.mods.chord();
         let space = matches!(k.main, KeyLabel::Named(Named::Space)) && !k.mods.chord();
         let back = matches!(k.main, KeyLabel::Named(Named::Backspace)) && !k.mods.chord();
         let joins = open.is_some() && k.at - last <= style.burst;
+        let joins_specials = specials.is_some() && k.at - last <= style.burst;
         if k.mods.chord() {
             open = None;
-            rows.push(Row { appear: k.at, base: base(k), cells: Cells::Caps { at: k.at, caps: caps_of(k) } });
+            specials = None;
+            rows.push(Row { appear: k.at, base: base(k), cells: Cells::Caps { presses: vec![(k.at, caps_of(k))] } });
         } else if printable || space {
+            specials = None;
             let ch = if space { " ".to_string() } else { k.main.text() };
             if let Some(i) = open.filter(|_| joins) {
                 if let Cells::Text { edits, .. } = &mut rows[i].cells {
@@ -378,9 +402,17 @@ fn rows_of(keys: &[Key], style: &Style) -> Vec<Row> {
             }
             rows[i].base = base(k);
             open = None;
+        } else if let Some(i) = specials.filter(|_| joins_specials) {
+            if let Cells::Caps { presses } = &mut rows[i].cells {
+                presses.push((k.at, caps_of(k)));
+            }
+            rows[i].base = base(k);
+            last = k.at;
         } else {
             open = None;
-            rows.push(Row { appear: k.at, base: base(k), cells: Cells::Caps { at: k.at, caps: caps_of(k) } });
+            rows.push(Row { appear: k.at, base: base(k), cells: Cells::Caps { presses: vec![(k.at, caps_of(k))] } });
+            specials = Some(rows.len() - 1);
+            last = k.at;
         }
     }
     rows
@@ -389,12 +421,23 @@ fn rows_of(keys: &[Key], style: &Style) -> Vec<Row> {
 /// The caps a row shows at time `t` (its typed text replayed up to `t`, then any tail).
 fn caps_at(row: &Row, t: i64, style: &Style) -> Vec<String> {
     match &row.cells {
-        Cells::Caps { at, caps } => {
-            if *at <= t {
-                caps.clone()
-            } else {
-                Vec::new()
+        Cells::Caps { presses } => {
+            let mut runs: Vec<(&[String], usize)> = Vec::new();
+            for (_, caps) in presses.iter().take_while(|(at, _)| *at <= t) {
+                match runs.last_mut() {
+                    Some((last, n)) if *last == caps.as_slice() => *n += 1,
+                    _ => runs.push((caps, 1)),
+                }
             }
+            let mut caps = Vec::new();
+            for (run, n) in runs {
+                caps.extend(run.iter().cloned());
+                if n > 1 {
+                    caps.push(format!("\u{d7}{n}"));
+                }
+            }
+
+            caps
         }
         Cells::Text { edits, tail } => {
             let mut chars: Vec<String> = Vec::new();
@@ -439,6 +482,8 @@ pub struct KeyFrame<'a> {
 /// within a row laid out left to right. `region` is the drawn area in pixels; `measure` gives a
 /// label's width at [`Style::font`].
 pub fn state_at(keys: &[Key], t: i64, style: &Style, region: (f32, f32), measure: &dyn Fn(&str) -> f32) -> Vec<Pill> {
+    let k = (region.1 / FULL_SIZE_HEIGHT).clamp(SMALLEST, 1.0);
+    let style = &style.scaled(k);
     let rows = rows_of(keys, style);
     let end = |r: &Row| r.base + style.hold + style.fade;
     let mut live: Vec<(&Row, Vec<String>)> = rows
@@ -457,8 +502,14 @@ pub fn state_at(keys: &[Key], t: i64, style: &Style, region: (f32, f32), measure
         let fade = if t < fs { 1.0 } else { 1.0 - (t - fs) as f32 / style.fade as f32 };
         let reveal = ease_out(((t - row.appear) as f32 / style.rise as f32).clamp(0.0, 1.0));
         let alpha = (fade * reveal).clamp(0.0, 1.0);
-        let widths: Vec<f32> = caps.iter().map(|c| (measure(c) + 2.0 * style.pad).max(style.min_cap)).collect();
-        let row_w = widths.iter().sum::<f32>() + style.cap_gap * (caps.len().saturating_sub(1)) as f32;
+        let mut caps = caps.as_slice();
+        let mut widths: Vec<f32> = caps.iter().map(|c| (measure(c) * k + 2.0 * style.pad).max(style.min_cap)).collect();
+        let width = |widths: &[f32]| widths.iter().sum::<f32>() + style.cap_gap * (widths.len().saturating_sub(1)) as f32;
+        while widths.len() > 1 && width(&widths) > region.0 - 2.0 * margin {
+            widths.remove(0);
+            caps = &caps[1..];
+        }
+        let row_w = width(&widths);
         let mut x = match style.pos {
             Position::Left => margin,
             Position::Centre => (region.0 - row_w) / 2.0,

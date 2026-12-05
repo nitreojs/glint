@@ -136,12 +136,53 @@ fn a_chord_or_special_is_its_own_row_of_caps_and_breaks_typing() {
 #[test]
 fn rows_stack_newest_at_the_bottom_up_to_three() {
     let style = Style::new(ACCENT, 1.0);
-    let special = |t: i64, n: Named| key(t, Some(t + MS), Mods::default(), KeyLabel::Named(n));
-    let keys = [special(0, Named::Esc), special(10 * MS, Named::Tab), special(20 * MS, Named::Enter), special(30 * MS, Named::Delete)];
-    let shown = pills(&keys, 40 * MS, &style);
+    let ctrl = |t: i64, c: &str| key(t, Some(t + MS), chord(true, false, false, false), text(c));
+    let keys = [ctrl(0, "A"), ctrl(10 * MS, "B"), ctrl(20 * MS, "C"), ctrl(30 * MS, "D")];
+    let shown: Vec<Pill> = pills(&keys, 40 * MS, &style).into_iter().filter(|p| p.text != "Ctrl").collect();
     assert_eq!(shown.len(), 3, "only three rows stack");
-    assert_eq!(shown.iter().map(|p| p.text.clone()).collect::<Vec<_>>(), ["Delete", "Enter", "Tab"], "newest first, oldest dropped");
+    assert_eq!(shown.iter().map(|p| p.text.clone()).collect::<Vec<_>>(), ["D", "C", "B"], "newest first, oldest dropped");
     assert!(shown[0].rect.bottom() > shown[1].rect.bottom() && shown[1].rect.bottom() > shown[2].rect.bottom());
+}
+
+#[test]
+fn special_keys_in_a_burst_share_one_line_and_repeats_count() {
+    let style = Style::new(ACCENT, 1.0);
+    let special = |t: i64, n: Named| key(t, Some(t + MS), Mods::default(), KeyLabel::Named(n));
+    let keys = [
+        special(0, Named::Right),
+        special(10 * MS, Named::Right),
+        special(20 * MS, Named::Right),
+        special(30 * MS, Named::Left),
+        special(40 * MS, Named::Enter),
+    ];
+    let pause = 40 * MS + style.burst + MS;
+    let paused: Vec<Key> = keys.iter().cloned().chain([special(pause, Named::Esc)]).collect();
+
+    let shown = pills(&keys, 50 * MS, &style);
+    let early = pills(&keys, 15 * MS, &style);
+    let after_pause = pills(&paused, pause + MS, &style);
+
+    let texts = |pills: &[Pill]| pills.iter().map(|p| p.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&shown), ["\u{2192}", "\u{d7}3", "\u{2190}", "Enter"]);
+    assert!(shown.iter().all(|p| p.rect.bottom() == shown[0].rect.bottom()), "one line");
+    assert_eq!(texts(&early), ["\u{2192}", "\u{d7}2"]);
+    assert_eq!(texts(&after_pause)[0], "Esc", "a pause starts a new line");
+    assert!(after_pause[0].rect.bottom() > after_pause[1].rect.bottom());
+}
+
+#[test]
+fn small_videos_get_smaller_caps_that_stay_inside() {
+    let style = Style::new(ACCENT, 1.0);
+    let special = |t: i64, n: Named| key(t, Some(t + MS), Mods::default(), KeyLabel::Named(n));
+    let keys: Vec<Key> = (0..40).map(|i| special(i * 10 * MS, if i % 2 == 0 { Named::Home } else { Named::End })).collect();
+    let region = (300.0, 240.0);
+
+    let small = state_at(&keys, 400 * MS, &style, region, &measure);
+    let full = pills(&keys, 400 * MS, &style);
+
+    assert!(small[0].rect.height() < full[0].rect.height());
+    assert!(small.iter().all(|p| p.rect.left() >= 0.0 && p.rect.right() <= region.0), "{small:?}");
+    assert_eq!(small.last().unwrap().text, "End", "the newest caps stay");
 }
 
 #[test]
