@@ -41,8 +41,8 @@ pub(super) fn run<A: AudioInput, I>(
     stop: &AtomicBool,
     tx: &Sender<Event<I>>,
     now: fn() -> i64,
-) -> Vec<String> {
-    let mut issues = Vec::new();
+) -> (Vec<String>, Vec<String>) {
+    let (mut issues, mut notes) = (Vec::new(), Vec::new());
     for s in &mut sources {
         s.start(&mut issues);
     }
@@ -76,8 +76,9 @@ pub(super) fn run<A: AudioInput, I>(
         std::thread::sleep(Duration::from_millis(10));
     }
     for s in &mut sources {
-        s.finish(&mut issues);
+        s.finish(&mut issues, &mut notes);
     }
     let _ = tx.send(Event::AudioEnd);
-    issues
+
+    (issues, notes)
 }

@@ -204,7 +204,7 @@ pub trait AudioInput: Send + Sized {
     fn read(&mut self, origin: i64, issues: &mut Vec<String>);
     fn rescan(sources: &mut [Self], origin: i64);
     fn take(&mut self, upto: i64) -> Vec<f32>;
-    fn finish(&mut self, issues: &mut Vec<String>);
+    fn finish(&mut self, issues: &mut Vec<String>, notes: &mut Vec<String>);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,6 +253,8 @@ pub struct Summary {
     pub stopped_early: Option<String>,
     pub tracks: Vec<String>,
     pub audio_issues: Vec<String>,
+    /// Worth a line when saving is told, but not telling of their own: an app's track silent because it wasn't running.
+    pub audio_notes: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -455,8 +457,11 @@ fn run_session<B: Backend>(
     }
     drop(rx);
     let cap_res = capture.join().unwrap_or_else(|_| Err("capture thread panicked".into()));
+    let mut audio_notes = Vec::new();
     if let Some(m) = mixer {
-        audio_issues.extend(m.join().unwrap_or_else(|_| vec!["audio thread panicked".into()]));
+        let (issues, notes) = m.join().unwrap_or_else(|_| (vec!["audio thread panicked".into()], Vec::new()));
+        audio_issues.extend(issues);
+        audio_notes = notes;
     }
     if let Some(m) = mouse
         && m.join().is_err()
@@ -495,5 +500,5 @@ fn run_session<B: Backend>(
         "finished: {written} frames, {dropped} dropped, {coalesced} coalesced by the capture, {duration_s:.2}s{}",
         stopped_early.as_deref().map(|e| format!(", stopped early: {e}")).unwrap_or_default()
     ));
-    Ok(Summary { path, dropped, duration_s, stopped_early, tracks: names, audio_issues })
+    Ok(Summary { path, dropped, duration_s, stopped_early, tracks: names, audio_issues, audio_notes })
 }

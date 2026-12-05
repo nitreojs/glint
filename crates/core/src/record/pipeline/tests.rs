@@ -461,8 +461,9 @@ impl AudioInput for FakeAudio {
         vec![1.0; 2 * n]
     }
 
-    fn finish(&mut self, issues: &mut Vec<String>) {
+    fn finish(&mut self, issues: &mut Vec<String>, notes: &mut Vec<String>) {
         issues.push(format!("{} finished", self.name));
+        notes.push(format!("{} quiet", self.name));
     }
 }
 
@@ -479,8 +480,9 @@ fn audio_is_mixed_into_tracks_up_to_the_clock() {
     let desktop = FakeAudio::open(&AudioSource::new(SourceKind::Desktop, 0)).unwrap();
     let (tx, rx) = mpsc::channel::<Event<usize>>();
     let stop = AtomicBool::new(true);
-    let issues = audio::run(vec![mic, desktop], &[vec![0], vec![0, 1]], &stop, &tx, stepping);
-    assert_eq!(issues, vec!["mic finished".to_string(), "desktop finished".to_string()]);
+    let (issues, notes) = audio::run(vec![mic, desktop], &[vec![0], vec![0, 1]], &stop, &tx, stepping);
+    assert_eq!(issues, ["mic finished", "desktop finished"]);
+    assert_eq!(notes, ["mic quiet", "desktop quiet"]);
     let events: Vec<Event<usize>> = rx.try_iter().collect();
     let [Event::Audio { start: 0, tracks }, Event::AudioEnd] = events.as_slice() else { panic!("unexpected events") };
     assert_eq!(tracks.len(), 2);
@@ -655,6 +657,7 @@ fn a_recording_runs_through_every_thread() {
     assert_eq!((s.dropped, s.duration_s, s.stopped_early.as_deref()), (1, 0.5, None));
     assert_eq!(s.tracks, ["mix", "mic", "desktop"]);
     assert_eq!(s.audio_issues, ["x.exe unavailable", "mic finished", "desktop finished"]);
+    assert_eq!(s.audio_notes, ["mic quiet", "desktop quiet"]);
     let log = get(&log);
     assert_eq!(log.pointers, vec![(2, 3)]);
     assert_eq!(log.latched, vec![1, 0, 1, 0, 1]);

@@ -510,8 +510,8 @@ impl App {
                     [one] => text += &format!(" · {one}"),
                     all => text += &format!("\n{} audio tracks: {}", all.len(), all.join(", ")),
                 }
-                for issue in &s.audio_issues {
-                    text += &format!("\n{issue}");
+                for line in s.audio_issues.iter().chain(&s.audio_notes) {
+                    text += &format!("\n{line}");
                 }
                 if s.dropped > 0 {
                     text += &format!("\n{} frames dropped (lower \"effort\" in settings)", s.dropped);

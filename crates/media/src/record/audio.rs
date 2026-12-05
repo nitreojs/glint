@@ -377,12 +377,12 @@ impl AudioInput for Source {
         self.mix.take(upto)
     }
 
-    fn finish(&mut self, issues: &mut Vec<String>) {
+    fn finish(&mut self, _issues: &mut Vec<String>, notes: &mut Vec<String>) {
         for c in &self.clients {
             let _ = unsafe { c.client.Stop() };
         }
         if !self.seen_app {
-            issues.push(format!("{} wasn't running, its track is silent", self.name));
+            notes.push(format!("{} wasn't running, its track is silent", self.name));
         }
     }
 }
