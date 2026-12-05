@@ -524,10 +524,8 @@ impl App {
             Err(e) => log(&format!("buffer failed: {e}")),
         }
         // one we stopped is gone already, or replaced by a newer one
-        if generation == self.generation && self.buffer.take().is_some() {
-            if !self.paused {
-                self.retry_later();
-            }
+        if generation == self.generation && self.buffer.take().is_some() && !self.paused {
+            self.retry_later();
         }
         self.refresh_tray();
     }

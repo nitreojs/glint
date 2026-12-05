@@ -56,7 +56,7 @@ fn painted_effects_match_the_export_without_filling_their_bounding_box() {
         let (mut ed, _) = editor();
         let mut bright = Dib::new(ed.area.w, ed.area.h).unwrap();
         for (i, pixel) in bright.pixels_mut().iter_mut().enumerate() {
-            *pixel = if (i % ed.area.w as usize) % 2 == 0 { 0x00FF_FFFF } else { 0 };
+            *pixel = if (i % ed.area.w as usize).is_multiple_of(2) { 0x00FF_FFFF } else { 0 };
         }
         ed.tool = Some(tool);
         ed.set_mods(false, false, true);
