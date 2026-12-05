@@ -144,14 +144,37 @@ impl Replay {
         }
     }
 
+    /// When the video keyframe at `key` stops being on screen.
+    fn still_until(&self, key: i64) -> Option<i64> {
+        let video = self.video?;
+        self.packets.iter().find(|(stream, p)| *stream == video && p.pts == key).map(|(_, p)| p.pts + p.duration)
+    }
+
     /// The last `len` (100 ns units) of video and sound: from the newest keyframe at or before
-    /// `len` from the end (from the oldest one when the buffer holds less).
+    /// `len` from the end (from the oldest one when the buffer holds less), or from exactly `len`
+    /// when that keyframe is still the picture there.
     pub fn last(&self, len: i64) -> Option<Clip> {
         let end = self.end?;
         let want = end - len;
-        let start = self.keys.iter().rev().find(|&&k| k <= want).or(self.keys.front()).copied()?;
-        let mut packets: Vec<(usize, Arc<Packet>)> =
-            self.packets.iter().filter(|(_, p)| p.pts >= start && p.pts < end).cloned().collect();
+        let key = self.keys.iter().rev().find(|&&k| k <= want).or(self.keys.front()).copied()?;
+        let start = match self.still_until(key) {
+            Some(next) if key < want && want < next => want,
+            _ => key,
+        };
+        let mut packets: Vec<(usize, Arc<Packet>)> = self
+            .packets
+            .iter()
+            .filter(|(stream, p)| p.pts < end && (p.pts >= start || (Some(*stream) == self.video && p.pts == key)))
+            .map(|(stream, p)| match Some(*stream) == self.video && p.pts == key && start > key {
+                true => {
+                    let late = start - key;
+                    let held = Packet { pts: start, dts: p.dts + late, duration: p.duration - late, ..(**p).clone() };
+
+                    (*stream, Arc::new(held))
+                }
+                false => (*stream, p.clone()),
+            })
+            .collect();
         packets.sort_by_key(|(_, p)| p.pts);
         let capped = self.capped && end - start < len;
         let mut first = vec![None; self.streams.len()];
@@ -308,6 +331,29 @@ mod tests {
         let whole = sink.lock().last(60 * S).unwrap();
         assert_eq!(whole.duration, 10 * S, "asking for more than it holds gives everything");
         assert!(ReplaySink::new(Limits { keep: S, max_bytes: 1 }).lock().last(S).is_none(), "nothing yet");
+    }
+
+    #[test]
+    fn a_still_keyframe_is_cut_where_the_clip_should_start() {
+        let mut sink = ReplaySink::new(Limits { keep: 60 * S, max_bytes: usize::MAX });
+        sink.add_stream(video()).unwrap();
+        sink.add_stream(audio()).unwrap();
+        sink.write(0, Packet { data: vec![0; 100], pts: 0, dts: 0, duration: 14 * S, key: true }).unwrap();
+        for i in 0..20 {
+            sink.write(1, Packet { data: vec![0; 10], pts: i * S, dts: i * S, duration: S, key: true }).unwrap();
+        }
+        for i in 0..60 {
+            let t = 14 * S + i * FRAME;
+            sink.write(0, Packet { data: vec![0; 100], pts: t, dts: t, duration: FRAME, key: i % 10 == 0 }).unwrap();
+        }
+
+        let clip = sink.lock().last(10 * S).unwrap();
+
+        assert_eq!((clip.start, clip.duration), (10 * S, 10 * S));
+        let (stream, first) = &clip.packets[0];
+        assert_eq!((*stream, first.pts, first.dts, first.duration, first.key), (0, 10 * S, 10 * S, 4 * S, true));
+        assert!(clip.packets.iter().all(|(_, p)| p.pts >= 10 * S));
+        assert_eq!(clip.packets.iter().filter(|(s, _)| *s == 1).count(), 10);
     }
 
     #[derive(Default)]

@@ -200,6 +200,48 @@ fn a_bitrate_target_bounds_the_size_of_even_pure_noise() {
     }
 }
 
+#[derive(Default)]
+struct Keys(Rc<RefCell<Vec<i64>>>);
+
+impl PacketSink for Keys {
+    fn add_stream(&mut self, _: Stream) -> Result<usize, String> {
+        Ok(0)
+    }
+
+    fn write(&mut self, _: usize, packet: Packet) -> Result<(), String> {
+        if packet.key {
+            self.0.borrow_mut().push(packet.pts);
+        }
+        Ok(())
+    }
+
+    fn finalize(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+#[ignore = "needs a hardware video encoder"]
+fn sparse_frames_still_get_a_keyframe_every_keyframe_interval() {
+    let gpu = gpu();
+    for codec in [Codec::H264, Codec::Hevc] {
+        let config = VideoConfig { codec, width: 640, height: 360, fps: 30.0, qp: 23, effort: 50, keyframe_secs: 1.0, bitrate: None };
+        let keys = Rc::new(RefCell::new(Vec::new()));
+        let mut out = Encoded::new(MfVideoEncoder::new(&gpu, Force::default()), &config, Vec::<(String, AacEncoder)>::new(), Keys(keys.clone())).unwrap();
+        let gap = 4_000_000;
+        for i in 0..30 {
+            let t = (i % 7) as f32 / 7.0;
+            out.video(frame(&gpu, (640, 360), [t, 1.0 - t, 0.5, 1.0]), i * gap, gap).unwrap();
+        }
+        out.finish().unwrap();
+        drop(out);
+
+        let keys = keys.borrow();
+        let widest = keys.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
+        assert!(keys.len() > 5 && widest <= 16_000_000, "{codec:?}: keyframes at {keys:?}");
+    }
+}
+
 /// Two seconds through the packet path into `codec`.mp4.
 fn record(codec: Codec) -> (Seen, std::path::PathBuf) {
     let gpu = gpu();

@@ -154,6 +154,9 @@ pub struct MfVideoEncoder {
     notice: Option<&'static str>,
     /// The rate it was configured at: lower than asked when no encoder took that.
     fps: f64,
+    /// Longest stretch between keyframes (100 ns units): past the encoder's own, which counts frames.
+    key_every: i64,
+    last_key: Option<i64>,
 }
 
 impl MfVideoEncoder {
@@ -169,6 +172,8 @@ impl MfVideoEncoder {
             route: None,
             notice: None,
             fps: 0.0,
+            key_every: i64::MAX,
+            last_key: None,
         }
     }
 
@@ -194,6 +199,29 @@ impl MfVideoEncoder {
 
     fn parts(&self) -> Result<&Opened, String> {
         self.opened.as_ref().ok_or_else(|| "the video encoder isn't configured".to_string())
+    }
+
+    unsafe fn feed(&mut self, mft: &IMFTransform, frame: &IMFSample, out: &mut Vec<Packet>) -> Result<(), String> {
+        unsafe {
+            if self.parts()?.events.is_none() {
+                if let Err(e) = mft.ProcessInput(0, frame, 0) {
+                    if e.code() != MF_E_NOTACCEPTING {
+                        return Err(format!("IMFTransform::ProcessInput: {}", e.message()));
+                    }
+                    self.drain(out)?;
+                    mft.ProcessInput(0, frame, 0).ctx("IMFTransform::ProcessInput")?;
+                }
+                return self.drain(out);
+            }
+            while self.wanted == 0 {
+                self.event(true, out)?;
+            }
+            self.wanted -= 1;
+            mft.ProcessInput(0, frame, 0).ctx("IMFTransform::ProcessInput")?;
+            // whatever is ready now; the rest comes with the next frame
+            while self.event(false, out)?.is_some() {}
+        }
+        Ok(())
     }
 
     /// The first encoder of `route`'s engine that takes our device, types and settings.
@@ -406,6 +434,7 @@ impl VideoEncoder for MfVideoEncoder {
                 self.route = Some(route);
                 self.notice = notice(route, &tried, (config.width, config.height));
                 self.fps = fps;
+                self.key_every = (config.keyframe_secs * 1.5e7) as i64;
                 Ok(Stream::Video { config: VideoConfig { fps, ..*config }, headers, matrix: matrix(route, config.height) })
             }
             Err(failed) => {
@@ -420,25 +449,20 @@ impl VideoEncoder for MfVideoEncoder {
             frame.SetSampleTime(time).ctx("SetSampleTime")?;
             frame.SetSampleDuration(duration).ctx("SetSampleDuration")?;
             let mft = self.parts()?.mft.clone();
-            if self.parts()?.events.is_none() {
-                if let Err(e) = mft.ProcessInput(0, &frame, 0) {
-                    if e.code() != MF_E_NOTACCEPTING {
-                        return Err(format!("IMFTransform::ProcessInput: {}", e.message()));
-                    }
-                    self.drain(out)?;
-                    mft.ProcessInput(0, &frame, 0).ctx("IMFTransform::ProcessInput")?;
-                }
-                return self.drain(out);
+            if self.last_key.is_some_and(|key| time - key >= self.key_every)
+                && let Ok(api) = mft.cast::<ICodecAPI>()
+                && api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &VARIANT::from(1u32)).is_ok()
+            {
+                self.last_key = Some(time);
             }
-            while self.wanted == 0 {
-                self.event(true, out)?;
+            let fresh = out.len();
+            let result = self.feed(&mft, &frame, out);
+            if let Some(key) = out[fresh..].iter().filter(|p| p.key).map(|p| p.pts).max() {
+                self.last_key = Some(self.last_key.map_or(key, |last| last.max(key)));
             }
-            self.wanted -= 1;
-            mft.ProcessInput(0, &frame, 0).ctx("IMFTransform::ProcessInput")?;
-            // whatever is ready now; the rest comes with the next frame
-            while self.event(false, out)?.is_some() {}
+
+            result
         }
-        Ok(())
     }
 
     fn finish(&mut self, out: &mut Vec<Packet>) -> Result<(), String> {
