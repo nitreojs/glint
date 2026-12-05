@@ -1424,8 +1424,8 @@ impl eframe::App for ClipApp {
         let clicks = self.info.is_ok() && self.edit.clicks.is_some();
         let keys = self.info.is_ok() && self.edit.keys.is_some();
         let lane = timeline::lane_height(lanes, room, clicks, keys);
-        // with several videos the strip is the timeline; the clip's own one only on request
-        let own_line = !self.strip_shown() || self.clip_details();
+        // with several videos the strip is the timeline
+        let own_line = !self.strip_shown();
         let line_h = if own_line { timeline::height(lanes, lane, clicks, keys) } else { -GAP };
         let hint = Rect::from_min_max(pos2(main.left(), main.bottom() - HINT_H), main.max);
         let line = Rect::from_min_max(pos2(main.left(), hint.top() - GAP - line_h), pos2(main.right(), hint.top() - GAP));
@@ -1434,7 +1434,7 @@ impl eframe::App for ClipApp {
         let room_h = main.height() - FILE_H - HINT_H - 3.0 * GAP;
         let strip_h = match (self.strip_height(), self.timeline_share()) {
             // its share, but never more than its tracks fill: the preview has the rest
-            (h, Some(share)) if h > 0.0 && !own_line => (room_h * share).min(self.strip_max_height()).max(h).min(room_h - 120.0),
+            (h, Some(share)) if !own_line => (room_h * share).min(self.strip_max_height()).max(h).min(room_h - 120.0),
             (h, _) => h,
         };
         let strip = Rect::from_min_max(pos2(main.left(), line.top() - GAP - strip_h), pos2(main.right(), line.top() - GAP));
@@ -1444,11 +1444,7 @@ impl eframe::App for ClipApp {
             pos2(main.left(), file.bottom() + GAP),
             pos2(main.right(), (above - 4.0).max(file.bottom() + GAP + 80.0)),
         );
-        self.line_rect = match (strip_h > 0.0, own_line) {
-            (true, true) => strip.union(line),
-            (true, false) => strip,
-            _ => line,
-        };
+        self.line_rect = if own_line { line } else { strip };
 
         self.ensure_project();
         let modal = self.confirm_delete || self.confirm_cleanup.is_some();
@@ -1473,8 +1469,7 @@ impl eframe::App for ClipApp {
         self.strip(ui, &look, strip);
         if own_line {
             self.timeline(ui, &look, line, lane, follow);
-        }
-        if strip_h > 0.0 && !own_line {
+        } else {
             self.divider(ui, &look, strip, room_h);
         }
         self.hint_row(ui, &look, hint);

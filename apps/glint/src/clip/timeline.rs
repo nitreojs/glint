@@ -10,7 +10,7 @@ use glint_ui::widgets::{Look, anim, ease, medium, mix, mono, motion, sans};
 
 use super::preview::speaker;
 use super::wave::{WAVES, Waveform};
-use super::clicklane::Axis;
+use super::clicklane::{Axis, Clock};
 use super::{ClipApp, Play, Selected, scan};
 
 const TOP: f32 = 18.0;
@@ -855,8 +855,7 @@ impl ClipApp {
         let axis = Axis {
             left: inner.left(),
             width: inner.width(),
-            view: v,
-            map: &map,
+            clock: Clock::Edit { view: v, map: &map },
             source_dur,
             fps: info.fps,
             snapping: !ctrl,
@@ -964,8 +963,8 @@ impl ClipApp {
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text("another video on a track of its own, after this one · or drop one onto the timeline");
         add_video.widget_info(|| WidgetInfo::labeled(Role::Button, true, super::tracks::ADD_VIDEO));
-        let click_lane = rows.clicks.and_then(|lane| self.clicks_input(ui, look, lane, &axis));
-        let key_lane = rows.keys.and_then(|lane| self.keys_input(ui, look, lane, &axis));
+        let click_lane = rows.clicks.and_then(|lane| self.clicks_input(ui, look, lane, &axis, false));
+        let key_lane = rows.keys.and_then(|lane| self.keys_input(ui, look, lane, &axis, false));
         let trim_tip = "drag to trim · shift-drag in the thumbnail strip to change speed · ctrl + drag: no snapping";
         let grip = |t: i64, id: &str, tip: &str| {
             let x = x_of(t);
@@ -1467,11 +1466,11 @@ impl ClipApp {
 
         self.drag_volume_line(ui, look, &rows.lanes, line_grab, &painter);
 
-        if let Some(lane) = &click_lane {
-            self.clicks_paint(ui, look, lane, &axis, &painter);
+        if let (Some(lane), Some(clicks)) = (&click_lane, &self.edit.clicks) {
+            self.clicks_paint(ui, look, clicks, lane, &axis, &painter);
         }
-        if let Some(lane) = &key_lane {
-            self.keys_paint(ui, look, lane, &axis, &painter);
+        if let (Some(lane), Some(keys)) = (&key_lane, &self.edit.keys) {
+            self.keys_paint(ui, look, keys, lane, &axis, &painter);
         }
         let shade = Color32::from_black_alpha(if light { 70 } else { 158 });
         let phase = hatch_phase(now, animate, ui.ctx().pixels_per_point());

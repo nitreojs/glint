@@ -2,11 +2,12 @@ use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Id, Order, Painter, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui,
     WidgetInfo, pos2, vec2,
 };
+use glint_core::clip::keys::Keys;
 use glint_core::clip::math;
-use glint_core::record::keys::{self, Pill, Position, Style, state_at};
+use glint_core::record::keys::{self, Pill, Position, state_at};
 use glint_ui::widgets::{Look, anim, ease, medium, mix, sans, semibold};
 
-use super::clicklane::{Axis, Lane, color32};
+use super::clicklane::{Axis, Lane, STRIP_TIP, color32, shown_tip};
 use super::ClipApp;
 
 const MARK_W: f32 = 12.0;
@@ -20,7 +21,7 @@ pub(super) enum KeyDrag {
     Box { from: i64, keep: Vec<usize> },
 }
 
-fn count(n: usize) -> String {
+pub(super) fn count(n: usize) -> String {
     if n == 1 { "1 key".into() } else { format!("{n} keys") }
 }
 
@@ -42,21 +43,13 @@ impl KeyItem {
 }
 
 impl ClipApp {
-    pub(super) fn key_style(&self) -> Option<Style> {
-        let k = self.edit.keys.as_ref()?;
-        Some(self.saved.export.keys.style(self.accent, k.scale))
-    }
-
     pub(super) fn preview_pills(&self, ctx: &egui::Context) -> Vec<Pill> {
-        let (Some(keys), Some(style), Some(size)) = (&self.edit.keys, self.key_style(), self.info().map(|i| i.size)) else {
-            return Vec::new();
-        };
-        if !keys.shown {
-            return Vec::new();
-        }
+        let Some((edit, t, size, _)) = self.overlay_source() else { return Vec::new() };
+        let Some(keys) = edit.keys.as_ref().filter(|k| k.shown) else { return Vec::new() };
+        let style = self.saved.export.keys.style(self.accent, keys.scale);
         let region = (size.0 as f32, size.1 as f32);
         let measure = |text: &str| ctx.fonts_mut(|f| f.layout_no_wrap(text.to_string(), medium(style.font), Color32::WHITE).size().x);
-        state_at(&keys.list, self.pos, &style, region, &measure)
+        state_at(&keys.list, t, &style, region, &measure)
     }
 
     fn pick_key(&mut self, i: usize, add: bool) {
@@ -72,13 +65,14 @@ impl ClipApp {
         }
     }
 
-    pub(super) fn keys_input(&mut self, ui: &mut Ui, look: &Look, lane: Rect, axis: &Axis<'_>) -> Option<Lane> {
+    pub(super) fn keys_input(&mut self, ui: &mut Ui, look: &Look, lane: Rect, axis: &Axis<'_>, on_strip: bool) -> Option<Lane> {
         let keys = self.edit.keys.clone()?;
         let p = look.p;
         let bg = ui.interact(lane, Id::unique("clip-keys-lane"), Sense::click_and_drag());
+        let bg = if on_strip { bg.on_hover_cursor(CursorIcon::Grab).on_hover_text(STRIP_TIP) } else { bg };
         bg.widget_info(|| WidgetInfo::labeled(Role::Group, true, "keys"));
         let marks: Vec<(usize, Response)> = (keys.list.iter().enumerate())
-            .filter(|(_, k)| axis.shows(axis.x(k.at)))
+            .filter(|(_, k)| axis.shows(axis.x(k.at), k.at))
             .map(|(i, k)| {
                 let r = Rect::from_center_size(pos2(axis.x(k.at), lane.center().y), vec2(MARK_W, lane.height()));
                 let resp = ui
@@ -86,29 +80,32 @@ impl ClipApp {
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .on_hover_text("drag to move it in time · right-click to delete it or change where it sits");
                 let chosen = self.key_sel.contains(&i);
-                let time = math::fmt_time(axis.map.to_edit(k.at));
+                let time = math::fmt_time(axis.shown_at(k.at));
                 let name = format!("{} at {time}", keys::label(k));
                 resp.widget_info(|| WidgetInfo::selected(Role::Button, true, chosen, &name));
                 (i, resp)
             })
             .collect();
-        let label = ui.painter().layout_no_wrap(count(keys.list.len()), medium(12.0), p.t1).size().x;
-        let extra = if keys.shown { 0.0 } else { ui.painter().layout_no_wrap(HIDDEN.into(), sans(12.0), p.t3).size().x + 6.0 };
-        let h = (lane.height() - 4.0).min(20.0);
-        let chip = Rect::from_min_size(pos2(lane.left() + 8.0, lane.center().y - h / 2.0), vec2(h + 4.0 + label + extra + 8.0, h));
-        let tip = if keys.shown { "click to hide them: hidden keys aren't in the file" } else { "hidden: not in the file · click to show them" };
-        let toggle = ui.interact(chip, Id::unique("clip-keys-toggle"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(format!("{tip} · right-click for style"));
-        toggle.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, keys.shown, "show keys"));
-        egui::Popup::context_menu(&toggle)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                ui.set_width(216.0);
-                self.keys_style(ui, look);
-            });
+        let chip = (!on_strip).then(|| {
+            let label = ui.painter().layout_no_wrap(count(keys.list.len()), medium(12.0), p.t1).size().x;
+            let extra = if keys.shown { 0.0 } else { ui.painter().layout_no_wrap(HIDDEN.into(), sans(12.0), p.t3).size().x + 6.0 };
+            let h = (lane.height() - 4.0).min(20.0);
+            let chip = Rect::from_min_size(pos2(lane.left() + 8.0, lane.center().y - h / 2.0), vec2(h + 4.0 + label + extra + 8.0, h));
+            let toggle = ui.interact(chip, Id::unique("clip-keys-toggle"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(format!("{} · right-click for style", shown_tip("keys", keys.shown)));
+            toggle.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, keys.shown, "show keys"));
+            egui::Popup::context_menu(&toggle)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_width(216.0);
+                    self.keys_style(ui, look);
+                });
+
+            (chip, toggle)
+        });
 
         let add = ui.input(|i| i.modifiers.shift);
-        if toggle.clicked() {
+        if chip.as_ref().is_some_and(|(_, toggle)| toggle.clicked()) {
             self.change(|e| e.keys.as_mut().map(|k| k.shown = !k.shown).is_some());
         }
         for (i, r) in &marks {
@@ -142,12 +139,17 @@ impl ClipApp {
             }
             self.key_focus = true;
         }
+        let mut takes_clip = None;
         if bg.drag_started()
             && let Some(o) = ui.input(|i| i.pointer.press_origin())
         {
-            let keep = if add { self.key_sel.clone() } else { Vec::new() };
-            self.key_drag = Some(KeyDrag::Box { from: axis.t(o.x), keep });
-            self.key_focus = true;
+            if on_strip && !add {
+                takes_clip = Some(o.x);
+            } else {
+                let keep = if add { self.key_sel.clone() } else { Vec::new() };
+                self.key_drag = Some(KeyDrag::Box { from: axis.t(o.x), keep });
+                self.key_focus = true;
+            }
         }
 
         let (down, at) = ui.input(|i| (i.pointer.any_down(), i.pointer.interact_pos()));
@@ -185,14 +187,14 @@ impl ClipApp {
             }
             self.key_drag = None;
         }
-        Some(Lane { rect: lane, chip, toggle, marks })
+        Some(Lane { rect: lane, chip, marks, id: Id::unique("clip-keys-fade"), takes_clip })
     }
 
-    pub(super) fn keys_paint(&self, ui: &Ui, look: &Look, lane: &Lane, axis: &Axis<'_>, painter: &Painter) {
-        let Some(keys) = &self.edit.keys else { return };
+    /// Paints `keys` in `lane`; the editor's clip's when the lane has its marks, which can be picked.
+    pub(super) fn keys_paint(&self, ui: &Ui, look: &Look, keys: &Keys, lane: &Lane, axis: &Axis<'_>, painter: &Painter) {
         let p = look.p;
         let clip = painter.with_clip_rect(lane.rect.intersect(painter.clip_rect()));
-        let fade = 1.0 - 0.62 * ease(anim(ui, Id::unique("clip-keys-fade"), !keys.shown, 0.3));
+        let fade = 1.0 - 0.62 * ease(anim(ui, lane.id, !keys.shown, 0.3));
         clip.rect_filled(lane.rect, 6, p.ctl.gamma_multiply(fade));
         let y = lane.rect.center().y;
         let accent = p.acc.gamma_multiply(fade);
@@ -203,17 +205,18 @@ impl ClipApp {
                 clip.rect_filled(Rect::from_min_max(pos2(start, y - 2.0), pos2(end, y + 2.0)), 2, accent.gamma_multiply(0.45));
             }
         }
-        for (i, resp) in &lane.marks {
-            let k = &keys.list[*i];
+        let live = !lane.marks.is_empty();
+        for (i, k) in keys.list.iter().enumerate().filter(|(_, k)| axis.shows(axis.x(k.at), k.at)) {
+            let resp = lane.marks.iter().find(|(m, _)| *m == i).map(|(_, r)| r);
             let at = pos2(axis.x(k.at), y);
-            let r = if resp.hovered() || resp.dragged() { 5.5 } else { 4.5 };
+            let r = if resp.is_some_and(|r| r.hovered() || r.dragged()) { 5.5 } else { 4.5 };
             let cap = Rect::from_center_size(at, vec2(2.0 * r, 2.0 * r));
             clip.rect_filled(cap, 2, accent);
-            if self.key_sel.contains(i) {
+            if live && self.key_sel.contains(&i) {
                 clip.rect_stroke(cap.expand(2.5), 3, Stroke::new(1.5, p.t1), StrokeKind::Outside);
             }
         }
-        if let (Some(KeyDrag::Box { from, .. }), Some(at)) = (&self.key_drag, ui.input(|i| i.pointer.interact_pos())) {
+        if let (true, Some(KeyDrag::Box { from, .. }), Some(at)) = (live, &self.key_drag, ui.input(|i| i.pointer.interact_pos())) {
             let (a, b) = (axis.x(*from), at.x);
             let r = Rect::from_min_max(pos2(a.min(b), lane.rect.top() + 1.0), pos2(a.max(b), lane.rect.bottom() - 1.0));
             clip.rect(r, 3, p.acc.gamma_multiply(0.15), Stroke::new(1.0, p.acc), StrokeKind::Inside);
@@ -221,13 +224,13 @@ impl ClipApp {
     }
 
     pub(super) fn keys_chip(&self, ui: &Ui, look: &Look, lane: &Lane, painter: &Painter) {
-        let Some(keys) = &self.edit.keys else { return };
+        let (Some(keys), Some((chip, toggle))) = (&self.edit.keys, &lane.chip) else { return };
         let p = look.p;
         let clip = painter.with_clip_rect(lane.rect.intersect(painter.clip_rect()));
-        let chip = lane.chip;
+        let chip = *chip;
         let fade = if keys.shown { 1.0 } else { 0.6 };
         clip.rect_filled(chip, 5, p.ctl.gamma_multiply(0.9));
-        let h = anim(ui, lane.toggle.id.with("hov"), lane.toggle.hovered(), 0.12);
+        let h = anim(ui, toggle.id.with("hov"), toggle.hovered(), 0.12);
         let icon = Rect::from_min_size(chip.min, vec2(chip.height(), chip.height()));
         clip.rect_filled(icon, 5, p.line2.gamma_multiply(h));
         let c = icon.center();

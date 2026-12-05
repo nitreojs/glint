@@ -188,8 +188,9 @@ impl ClipApp {
         }
 
         self.frame_rect = frame;
-        self.clicks_overlay(ui, &painter, frame, place.scale, cropping);
-        self.keys_overlay(ui, &painter, frame, place.scale);
+        let (shown, shown_scale) = self.overlay_frame(frame, place.scale);
+        self.clicks_overlay(ui, &painter, shown, shown_scale, cropping);
+        self.keys_overlay(ui, &painter, shown, shown_scale);
         let adding = !cropping && self.click_focus && self.edit.clicks.is_some();
         if resp.double_clicked() {
             if let (true, Some(at)) = (adding, resp.interact_pointer_pos()) {

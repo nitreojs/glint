@@ -2,7 +2,7 @@ use glint_core::clip::edit::{Edit, Speed, TimeMap};
 use glint_core::clip::math::SECOND;
 use glint_core::config::AfterTrim;
 
-use super::clicklane::Axis;
+use super::clicklane::{Axis, Clock};
 use super::player::{FrameAction, frame_action};
 use super::timeline::View;
 use super::{ClipApp, Play, Playback, Saved};
@@ -154,8 +154,7 @@ fn the_retimed_axis_moves_and_reveals_a_source_position() {
     let axis = Axis {
         left: 100.0,
         width: 512.0,
-        view: View::full(map.duration()),
-        map: &map,
+        clock: Clock::Edit { view: View::full(map.duration()), map: &map },
         source_dur,
         fps: 60.0,
         snapping: true,

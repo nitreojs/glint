@@ -2,9 +2,10 @@ use eframe::egui::{
     self, Color32, CursorIcon, Id, Order, Painter, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
     pos2, vec2,
 };
-use glint_core::clip::clicks::visible;
+use glint_core::clip::clicks::{Clicks, visible};
 use glint_core::clip::edit::TimeMap;
 use glint_core::clip::math;
+use glint_core::clip::project::Clip;
 use glint_core::record::clicks::{Button, Click, Shape, Style, state_at};
 use glint_ui::widgets::{Look, anim, ease, medium, mix, sans};
 
@@ -16,6 +17,7 @@ const MENU_W: f32 = 180.0;
 const ITEM_H: f32 = 30.0;
 const HANDLE: f32 = 20.0;
 const HIDDEN: &str = "· hidden, not exported";
+pub(super) const STRIP_TIP: &str = "drag to move · shift-drag to pick several";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ClickDrag {
@@ -24,11 +26,18 @@ pub(super) enum ClickDrag {
     Space { i: usize, from: (f32, f32), at: Pos2 },
 }
 
+/// Where a recording's own times sit on a timeline.
+pub(super) enum Clock<'a> {
+    /// The clip's own timeline: its edited time, `view` of it.
+    Edit { view: View, map: &'a TimeMap },
+    /// The project's timeline: where `clip` plays in it, `start` and `span` of it in view.
+    Project { clip: &'a Clip, start: i64, span: i64 },
+}
+
 pub(super) struct Axis<'a> {
     pub left: f32,
     pub width: f32,
-    pub view: View,
-    pub map: &'a TimeMap,
+    pub clock: Clock<'a>,
     pub source_dur: i64,
     pub fps: f64,
     pub snapping: bool,
@@ -36,33 +45,69 @@ pub(super) struct Axis<'a> {
 
 impl Axis<'_> {
     pub(super) fn x(&self, t: i64) -> f32 {
-        self.view.x(self.map.to_edit(t), self.left, self.width)
+        match &self.clock {
+            Clock::Edit { view, map } => view.x(map.to_edit(t), self.left, self.width),
+            Clock::Project { clip, .. } => self.view().x(clip.project_at(t), self.left, self.width),
+        }
     }
 
-    pub(super) fn edited_at(&self, x: f32) -> i64 {
-        self.view.start + (((x - self.left) / self.width) as f64 * self.view.span as f64) as i64
+    fn view(&self) -> View {
+        match &self.clock {
+            Clock::Edit { view, .. } => *view,
+            Clock::Project { start, span, .. } => View { start: *start, span: *span },
+        }
+    }
+
+    fn timeline_at(&self, x: f32) -> i64 {
+        let view = self.view();
+
+        view.start + (((x - self.left) / self.width) as f64 * view.span as f64) as i64
+    }
+
+    fn source_of(&self, at: i64) -> i64 {
+        match &self.clock {
+            Clock::Edit { map, .. } => map.to_source(at),
+            Clock::Project { clip, .. } => clip.source_at(at.clamp(clip.at, (clip.end() - 1).max(clip.at))).unwrap_or(clip.edit.range.start),
+        }
+    }
+
+    /// The time on the timeline a recording's time `t` shows at.
+    pub(super) fn shown_at(&self, t: i64) -> i64 {
+        match &self.clock {
+            Clock::Edit { map, .. } => map.to_edit(t),
+            Clock::Project { clip, .. } => clip.project_at(t),
+        }
     }
 
     pub(super) fn t(&self, x: f32) -> i64 {
-        self.map.to_source(self.edited_at(x))
+        self.source_of(self.timeline_at(x))
     }
 
     pub(super) fn moved(&self, source: i64, from_x: f32, to_x: f32) -> i64 {
-        let delta = (f64::from(to_x - from_x) / f64::from(self.width) * self.view.span as f64) as i64;
+        let delta = (f64::from(to_x - from_x) / f64::from(self.width) * self.view().span as f64) as i64;
 
-        if delta == 0 { source } else { self.map.to_source(self.map.to_edit(source) + delta) }
+        if delta == 0 { source } else { self.source_of(self.shown_at(source) + delta) }
     }
 
-    pub(super) fn shows(&self, x: f32) -> bool {
-        x >= self.left - MARK_W && x <= self.left + self.width + MARK_W
+    /// Whether `x` is in view and a recording's time `t` plays: the project leaves out what a clip cuts.
+    pub(super) fn shows(&self, x: f32, t: i64) -> bool {
+        let played = match &self.clock {
+            Clock::Edit { .. } => true,
+            Clock::Project { clip, .. } => clip.edit.timed().iter().any(|p| p.range.start <= t && t < p.range.end),
+        };
+
+        played && x >= self.left - MARK_W && x <= self.left + self.width + MARK_W
     }
 }
 
 pub(super) struct Lane {
     pub(super) rect: Rect,
-    pub(super) chip: Rect,
-    pub(super) toggle: Response,
+    /// The show-or-hide chip inside the lane, on the clip's own timeline; the project's has it in the row's header.
+    pub(super) chip: Option<(Rect, Response)>,
     pub(super) marks: Vec<(usize, Response)>,
+    pub(super) id: Id,
+    /// On the strip, a plain drag on the lane takes its clip, from this x.
+    pub(super) takes_clip: Option<f32>,
 }
 
 pub(super) fn color32(c: [f32; 4]) -> Color32 {
@@ -70,8 +115,13 @@ pub(super) fn color32(c: [f32; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
-fn count(n: usize) -> String {
+pub(super) fn count(n: usize) -> String {
     if n == 1 { "1 click".into() } else { format!("{n} clicks") }
+}
+
+/// What clicking the show-or-hide toggle of clicks or keys does.
+pub(super) fn shown_tip(what: &str, shown: bool) -> String {
+    if shown { format!("click to hide them: hidden {what} aren't in the file") } else { "hidden: not in the file · click to show them".into() }
 }
 
 fn button_name(b: Button) -> &'static str {
@@ -106,8 +156,9 @@ impl ClipApp {
     }
 
     pub(super) fn preview_shapes(&self) -> Vec<Shape> {
-        match (&self.edit.clicks, self.click_style()) {
-            (Some(c), Some(style)) if c.shown => state_at(&c.list, self.pos, &style),
+        let Some((edit, t, ..)) = self.overlay_source() else { return Vec::new() };
+        match &edit.clicks {
+            Some(c) if c.shown => state_at(&c.list, t, &self.saved.export.clicks.style(self.accent, c.scale)),
             _ => Vec::new(),
         }
     }
@@ -131,13 +182,15 @@ impl ClipApp {
         look: &Look,
         lane: Rect,
         axis: &Axis<'_>,
+        on_strip: bool,
     ) -> Option<Lane> {
         let clicks = self.edit.clicks.clone()?;
         let p = look.p;
         let bg = ui.interact(lane, Id::unique("clip-clicks-lane"), Sense::click_and_drag());
+        let bg = if on_strip { bg.on_hover_cursor(CursorIcon::Grab).on_hover_text(STRIP_TIP) } else { bg };
         bg.widget_info(|| WidgetInfo::labeled(Role::Group, true, "clicks"));
         let marks: Vec<(usize, Response)> = (clicks.list.iter().enumerate())
-            .filter(|(_, c)| axis.shows(axis.x(c.down)))
+            .filter(|(_, c)| axis.shows(axis.x(c.down), c.down))
             .map(|(i, c)| {
                 let r = Rect::from_center_size(pos2(axis.x(c.down), lane.center().y), vec2(MARK_W, lane.height()));
                 let resp = ui
@@ -145,29 +198,32 @@ impl ClipApp {
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .on_hover_text("drag to move it in time · right-click to delete it or change the button");
                 let chosen = self.click_sel.contains(&i);
-                let time = math::fmt_time(axis.map.to_edit(c.down));
+                let time = math::fmt_time(axis.shown_at(c.down));
                 let name = format!("{} click at {time}", button_name(c.button));
                 resp.widget_info(|| WidgetInfo::selected(Role::Button, true, chosen, &name));
                 (i, resp)
             })
             .collect();
-        let label = ui.painter().layout_no_wrap(count(clicks.list.len()), medium(12.0), p.t1).size().x;
-        let extra = if clicks.shown { 0.0 } else { ui.painter().layout_no_wrap(HIDDEN.into(), sans(12.0), p.t3).size().x + 6.0 };
-        let h = (lane.height() - 4.0).min(20.0);
-        let chip = Rect::from_min_size(pos2(lane.left() + 8.0, lane.center().y - h / 2.0), vec2(h + 4.0 + label + extra + 8.0, h));
-        let tip = if clicks.shown { "click to hide them: hidden clicks aren't in the file" } else { "hidden: not in the file · click to show them" };
-        let toggle = ui.interact(chip, Id::unique("clip-clicks-toggle"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(format!("{tip} · right-click for style"));
-        toggle.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, clicks.shown, "show clicks"));
-        egui::Popup::context_menu(&toggle)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                ui.set_width(216.0);
-                self.clicks_style(ui, look);
-            });
+        let chip = (!on_strip).then(|| {
+            let label = ui.painter().layout_no_wrap(count(clicks.list.len()), medium(12.0), p.t1).size().x;
+            let extra = if clicks.shown { 0.0 } else { ui.painter().layout_no_wrap(HIDDEN.into(), sans(12.0), p.t3).size().x + 6.0 };
+            let h = (lane.height() - 4.0).min(20.0);
+            let chip = Rect::from_min_size(pos2(lane.left() + 8.0, lane.center().y - h / 2.0), vec2(h + 4.0 + label + extra + 8.0, h));
+            let toggle = ui.interact(chip, Id::unique("clip-clicks-toggle"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(format!("{} · right-click for style", shown_tip("clicks", clicks.shown)));
+            toggle.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, clicks.shown, "show clicks"));
+            egui::Popup::context_menu(&toggle)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_width(216.0);
+                    self.clicks_style(ui, look);
+                });
+
+            (chip, toggle)
+        });
 
         let add = ui.input(|i| i.modifiers.shift);
-        if toggle.clicked() {
+        if chip.as_ref().is_some_and(|(_, toggle)| toggle.clicked()) {
             self.change(|e| {
                 e.clicks.as_mut().map(|c| c.shown = !c.shown).is_some()
             });
@@ -203,12 +259,17 @@ impl ClipApp {
             }
             self.click_focus = true;
         }
+        let mut takes_clip = None;
         if bg.drag_started()
             && let Some(o) = ui.input(|i| i.pointer.press_origin())
         {
-            let keep = if add { self.click_sel.clone() } else { Vec::new() };
-            self.click_drag = Some(ClickDrag::Box { from: axis.t(o.x), keep });
-            self.click_focus = true;
+            if on_strip && !add {
+                takes_clip = Some(o.x);
+            } else {
+                let keep = if add { self.click_sel.clone() } else { Vec::new() };
+                self.click_drag = Some(ClickDrag::Box { from: axis.t(o.x), keep });
+                self.click_focus = true;
+            }
         }
 
         let (down, at) = ui.input(|i| (i.pointer.any_down(), i.pointer.interact_pos()));
@@ -246,14 +307,15 @@ impl ClipApp {
             }
             self.click_drag = None;
         }
-        Some(Lane { rect: lane, chip, toggle, marks })
+        Some(Lane { rect: lane, chip, marks, id: Id::unique("clip-clicks-fade"), takes_clip })
     }
 
-    pub(super) fn clicks_paint(&self, ui: &Ui, look: &Look, lane: &Lane, axis: &Axis<'_>, painter: &Painter) {
-        let (Some(clicks), Some(style)) = (&self.edit.clicks, self.click_style()) else { return };
+    /// Paints `clicks` in `lane`; the editor's clip's when the lane has its marks, which can be picked.
+    pub(super) fn clicks_paint(&self, ui: &Ui, look: &Look, clicks: &Clicks, lane: &Lane, axis: &Axis<'_>, painter: &Painter) {
+        let style = self.saved.export.clicks.style(self.accent, clicks.scale);
         let p = look.p;
         let clip = painter.with_clip_rect(lane.rect.intersect(painter.clip_rect()));
-        let fade = 1.0 - 0.62 * ease(anim(ui, Id::unique("clip-clicks-fade"), !clicks.shown, 0.3));
+        let fade = 1.0 - 0.62 * ease(anim(ui, lane.id, !clicks.shown, 0.3));
         clip.rect_filled(lane.rect, 6, p.ctl.gamma_multiply(fade));
         let y = lane.rect.center().y;
         let tint = |c: [f32; 4]| color32(c).gamma_multiply(fade);
@@ -268,10 +330,11 @@ impl ClipApp {
                 clip.rect_filled(Rect::from_min_max(pos2(start, y - 2.0), pos2(end, y + 2.0)), 2, colour(c.button).gamma_multiply(0.45));
             }
         }
-        for (i, resp) in &lane.marks {
-            let c = clicks.list[*i];
+        let live = !lane.marks.is_empty();
+        for (i, c) in clicks.list.iter().enumerate().filter(|(_, c)| axis.shows(axis.x(c.down), c.down)) {
+            let resp = lane.marks.iter().find(|(m, _)| *m == i).map(|(_, r)| r);
             let at = pos2(axis.x(c.down), y);
-            let r = if resp.hovered() || resp.dragged() { 5.5 } else { 4.5 };
+            let r = if resp.is_some_and(|r| r.hovered() || r.dragged()) { 5.5 } else { 4.5 };
             match c.button {
                 Button::Middle => {
                     clip.circle_stroke(at, r - 0.5, Stroke::new(2.0, colour(c.button)));
@@ -280,11 +343,11 @@ impl ClipApp {
                     clip.circle_filled(at, r, colour(b));
                 }
             }
-            if self.click_sel.contains(i) {
+            if live && self.click_sel.contains(&i) {
                 clip.circle_stroke(at, r + 3.0, Stroke::new(1.5, p.t1));
             }
         }
-        if let (Some(ClickDrag::Box { from, .. }), Some(at)) = (&self.click_drag, ui.input(|i| i.pointer.interact_pos())) {
+        if let (true, Some(ClickDrag::Box { from, .. }), Some(at)) = (live, &self.click_drag, ui.input(|i| i.pointer.interact_pos())) {
             let (a, b) = (axis.x(*from), at.x);
             let r = Rect::from_min_max(pos2(a.min(b), lane.rect.top() + 1.0), pos2(a.max(b), lane.rect.bottom() - 1.0));
             clip.rect(r, 3, p.acc.gamma_multiply(0.15), Stroke::new(1.0, p.acc), StrokeKind::Inside);
@@ -292,13 +355,13 @@ impl ClipApp {
     }
 
     pub(super) fn clicks_chip(&self, ui: &Ui, look: &Look, lane: &Lane, painter: &Painter) {
-        let Some(clicks) = &self.edit.clicks else { return };
+        let (Some(clicks), Some((chip, toggle))) = (&self.edit.clicks, &lane.chip) else { return };
         let p = look.p;
         let clip = painter.with_clip_rect(lane.rect.intersect(painter.clip_rect()));
-        let chip = lane.chip;
+        let chip = *chip;
         let fade = if clicks.shown { 1.0 } else { 0.6 };
         clip.rect_filled(chip, 5, p.ctl.gamma_multiply(0.9));
-        let h = anim(ui, lane.toggle.id.with("hov"), lane.toggle.hovered(), 0.12);
+        let h = anim(ui, toggle.id.with("hov"), toggle.hovered(), 0.12);
         let icon = Rect::from_min_size(chip.min, vec2(chip.height(), chip.height()));
         clip.rect_filled(icon, 5, p.line2.gamma_multiply(h));
         let c = icon.center();
@@ -330,7 +393,7 @@ impl ClipApp {
         let (Some(clicks), Some(style), Some(size)) = (self.edit.clicks.clone(), self.click_style(), self.info().map(|i| i.size)) else {
             return;
         };
-        if self.play != Play::Paused || cropping || !clicks.shown {
+        if self.play != Play::Paused || self.engine.is_some() || cropping || !clicks.shown {
             return;
         }
         let pos = self.pos;

@@ -1562,8 +1562,6 @@ fn a_second_video_gets_a_track_and_clips_switch_move_and_undo_in_order() {
     assert!(!h.has("video 1"), "one video has no strip");
 
     h.add_video("second.mp4", 10, 1);
-    // the editor's own timeline, which these use, is under "clip details" with several videos
-    h.click(h.at("clip details"));
     assert!(h.app.multi());
     assert!(h.has("video 1") && h.has("video 2"));
     assert_eq!(h.app.path, PathBuf::from("C:/nowhere/second.mp4"), "the new clip opens in the editor");
@@ -1763,16 +1761,14 @@ fn dragging_a_clip_over_the_end_of_another_crossfades_and_covering_one_is_refuse
 fn delete_with_the_strip_in_focus_removes_the_clip_not_a_piece() {
     let mut h = Harness::new(1);
     h.add_video("second.mp4", 10, 1);
-    // the editor's own timeline, which these use, is under "clip details" with several videos
-    h.click(h.at("clip details"));
     h.click(h.block("second.mp4"));
     h.key(Key::Delete, true);
     h.settle();
     assert!(!h.app.multi(), "the clip is gone");
     h.undo();
     assert!(h.app.multi());
-    // after a click in the editor's own timeline, delete is the editor's again
-    h.click(h.at("+ add empty track"));
+    // after a click outside the strip, delete is the editor's again
+    h.click(h.at("export"));
     h.key(Key::Delete, true);
     h.settle();
     assert!(h.app.multi(), "the strip lost focus");
@@ -1814,17 +1810,15 @@ fn the_strip_zooms_out_past_the_project_and_fit_brings_it_back() {
 fn quieting_part_of_a_sound_track_still_works_with_several_videos_and_reaches_the_save() {
     let mut h = Harness::new(2);
     h.add_video("second.mp4", 10, 1);
-    // the editor's own timeline, which these use, is under "clip details" with several videos
-    h.click(h.at("clip details"));
     h.click(h.block(FIRST));
     let clips = |h: &Harness| h.app.project.as_ref().unwrap().project_for_tests().clips().count();
-    let x = h.timeline_x();
     let name = "spotifast.exe";
-    // the editor's own lane: the strip's sound row of that name is drawn first
-    let y = h.at_last(name).y;
-    h.right_click(h.at_last(name));
+    h.right_click(h.at(name));
     h.click(h.at("ungroup all tracks"));
     assert!(!h.app.grouped());
+    let (fl, fr) = h.block_edges(FIRST);
+    let x = |t: i64| fl + (fr - fl) * (t as f32 / (42 * SECOND) as f32);
+    let y = h.sound_row(name).center().y + 6.0;
     for at in [12, 20] {
         h.click(pos2(x(at * SECOND), y));
         assert!(h.has("cut · "), "on an ungrouped track's piece, S cuts the sound");
@@ -1833,20 +1827,18 @@ fn quieting_part_of_a_sound_track_still_works_with_several_videos_and_reaches_th
     }
     assert_eq!(clips(&h), 2, "S didn't split the clip on the timeline");
     assert_eq!(h.app.edit.lanes[1].cuts.len(), 2, "it cut the sound track");
-    let middle = pos2(x(16 * SECOND), y);
-    h.click(middle);
-    h.wheel(middle, -2.0);
-    assert_eq!(h.app.edit.lanes[1].piece_mix(16 * SECOND), (90, false));
+    h.drag_sound_line(name, x(16 * SECOND));
+    let (volume, muted) = h.app.edit.lanes[1].piece_mix(16 * SECOND);
+    assert!(!muted && volume < 100, "{volume}");
+    assert_eq!(h.app.edit.lanes[1].piece_mix(25 * SECOND), (100, false), "only that piece");
     // the project's copy of the clip carries it, and so does what gets saved
-    let state = h.app.project.as_ref().unwrap();
-    let first = state.project_for_tests().clips().map(|(_, c)| c).find(|c| c.source == 0).unwrap();
-    assert_eq!(first.edit.lanes[1].piece_mix(16 * SECOND), (90, false));
+    assert_eq!(h.project_clip(0).edit.lanes[1].piece_mix(16 * SECOND), (volume, false));
     let Some(Job::Video(job)) = h.app.job() else { panic!() };
     let [gain] = &*job.tracks[1].gains else { panic!("expected the quieted piece") };
-    assert_eq!(gain.volume, 90);
+    assert_eq!(gain.volume, volume);
 
     // grouped again, S splits clips
-    h.right_click(h.at_last(name));
+    h.right_click(h.at(name));
     h.click(h.at("group all tracks"));
     h.app.pos = 30 * SECOND;
     h.key(Key::S, true);
@@ -1993,6 +1985,49 @@ fn a_click_in_the_strip_while_the_project_plays_stops_it_there() {
     assert_eq!(h.app.path, PathBuf::from(format!("C:/nowhere/{FIRST}")), "it went where it was clicked");
 }
 
+#[test]
+fn the_project_playing_ripples_the_clicks_of_the_clip_on_view_on_its_own_clock() {
+    let mut h = Harness::new(1);
+    let click = Click { button: Button::Left, down: SECOND, up: Some(SECOND + SECOND / 10), x: 540.5, y: 540.5 };
+    let mut square = info(1, Some(Payload { version: 1, scale: 1.0, clicks: vec![click] }), None);
+    (square.duration, square.size) = (10 * SECOND, (1080, 1080));
+    let opened = Opened { path: PathBuf::from("C:/nowhere/square.mp4"), info: Ok(square), index: Some(index(1)) };
+    let thread = std::thread::spawn(move || opened);
+    while !thread.is_finished() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    h.app.adding = Some(tracks::Adding(thread));
+    h.settle();
+    h.click(h.block(FIRST));
+    h.app.pos = 41 * SECOND + 9 * SECOND / 10;
+    h.key(Key::Space, true);
+    h.key(Key::Space, false);
+    h.frame(Vec::new());
+    assert!(h.app.engine.is_some());
+
+    let ripple = |h: &mut Harness| {
+        let started = h.app.engine.as_ref().unwrap().time();
+        std::thread::sleep(Duration::from_millis(80));
+        h.frame(Vec::new());
+        let (edit, t, size, _) = h.app.overlay_source().unwrap();
+        assert_eq!((edit.clicks.as_ref().map(|c| c.list.len()), size), (Some(1), (1080, 1080)), "the clip on view's clicks");
+        assert!(t > started - 42 * SECOND, "on the clip's own clock: {t} after {started}");
+        h.app.preview_shapes().iter().map(|s| s.radius).fold(0.0, f32::max)
+    };
+    while h.app.engine.as_ref().unwrap().time() < 43 * SECOND + SECOND / 10 {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let early = ripple(&mut h);
+    let later = ripple(&mut h);
+    assert!(early > 0.0 && later > early, "the ring grows as the project plays: {early} then {later}");
+
+    let canvas = h.app.engine.as_ref().unwrap().canvas_size();
+    let frame = Rect::from_min_size(pos2(100.0, 50.0), vec2(canvas.0 as f32, canvas.1 as f32) * 0.5);
+    let (shown, k) = h.app.overlay_frame(frame, 0.5);
+    assert_eq!(canvas, (1280, 720));
+    assert_eq!((shown.min, shown.size(), k), (pos2(100.0 + 140.0, 50.0), vec2(360.0, 360.0), 0.5 * 720.0 / 1080.0), "where the square sits on the canvas");
+}
+
 impl Harness {
     /// The strip's sound row of `name` (drawn before the editor's lane of that name).
     fn sound_row(&self, name: &str) -> Rect {
@@ -2023,19 +2058,15 @@ impl Harness {
 fn sound_rows_go_under_the_video_tracks_one_per_track_name_and_open_their_clip() {
     let mut h = Harness::new(2);
     h.add_video("second.mp4", 10, 1);
-    // the editor's own timeline, which these use, is under "clip details" with several videos
-    h.click(h.at("clip details"));
     let count = |h: &Harness, t: &str| h.texts.iter().filter(|(s, _)| s == t).count();
-    // the strip's rows: desktop (both clips) and spotifast.exe (the first only); the editor below
-    // has the second clip's desktop lane
-    assert_eq!((count(&h, "desktop"), count(&h, "spotifast.exe")), (2, 1));
+    // the strip's rows: desktop (both clips) and spotifast.exe (the first only)
+    assert_eq!((count(&h, "desktop"), count(&h, "spotifast.exe")), (1, 1));
     let (desktop, spotify) = (h.sound_row("desktop"), h.sound_row("spotifast.exe"));
     assert!(desktop.top() > h.at("video 2").y && spotify.top() > desktop.bottom(), "under the video tracks, in order");
-    assert!(spotify.bottom() < h.at_last("desktop").y, "above the editor's own lanes");
     // each clip has a block on the shared row, where its video block is
     let (fl, fr) = h.block_edges(FIRST);
     let (sl, sr) = h.block_edges("second.mp4");
-    let blocks = |h: &Harness, x: f32, row: Rect| h.rects.iter().filter(|(r, _)| r.contains(pos2(x, row.center().y)) && r.height() <= 27.0 && r.width() < 600.0).count();
+    let blocks = |h: &Harness, x: f32, row: Rect| h.rects.iter().filter(|(r, _)| r.contains(pos2(x, row.center().y)) && r.height() <= row.height() + 1.0 && r.width() < 600.0).count();
     assert!(blocks(&h, (fl + fr) / 2.0, desktop) > 0 && blocks(&h, (sl + sr) / 2.0, desktop) > 0);
     assert!(blocks(&h, (fl + fr) / 2.0, spotify) > 0 && blocks(&h, (sl + sr) / 2.0, spotify) == 0, "the second has no such track");
 
@@ -2053,7 +2084,7 @@ fn sound_rows_go_under_the_video_tracks_one_per_track_name_and_open_their_clip()
         true
     });
     h.settle();
-    assert_eq!(count(&h, "spotifast.exe"), 2, "the strip's row and the editor's lane");
+    assert_eq!(count(&h, "spotifast.exe"), 1, "a muted track keeps its row");
 }
 
 #[test]
@@ -2153,8 +2184,8 @@ fn dragging_a_clip_under_the_last_track_puts_it_on_a_new_one_and_over_the_first_
 
     // under the last track: a dashed row says where a new one would go
     let from = h.block("second.mp4");
-    // the row under the last track, where "+ empty track" sits at its left
-    let to = pos2(from.x, h.at("+ empty track").y);
+    // under the last track, over the sound rows
+    let to = pos2(from.x, h.at("desktop").y);
     let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
     h.frame(vec![Event::PointerMoved(from), button(from, true)]);
     for k in 1..=8 {
@@ -2186,8 +2217,8 @@ fn double_clicking_a_clip_fits_the_strip_to_it() {
     assert_eq!(h.strip_view(), None);
     let wide = h.block_width("second.mp4");
     h.double_click(h.block("second.mp4"));
-    // 42 s in, 10 s long, half a second either side
-    assert_eq!(h.strip_view(), Some((41 * SECOND + SECOND / 2, 11 * SECOND)));
+    // 42 s in, 10 s long, a second of room: before it, as the view ends with the project
+    assert_eq!(h.strip_view(), Some((41 * SECOND, 11 * SECOND)));
     assert!(h.block_width("second.mp4") > wide * 3.0);
     assert_eq!(h.app.path, PathBuf::from("C:/nowhere/second.mp4"), "and it's the clip in the editor");
     h.click(h.at("fit"));
@@ -2312,10 +2343,95 @@ fn a_sound_rows_header_mutes_sets_volume_renames_and_deletes_that_track_in_every
 }
 
 #[test]
+fn clicks_get_a_row_on_the_strip_shown_or_hidden_in_every_clip_and_picked_in_the_clip_they_belong_to() {
+    let click = |down| Click { button: Button::Left, down, up: Some(down + SECOND / 10), x: 100.5, y: 100.5 };
+    let mut h = Harness::with_clicks(1, Some(Payload { version: 1, scale: 1.0, clicks: vec![click(10 * SECOND), click(30 * SECOND)] }));
+    h.add_video("second.mp4", 10, 1);
+    assert!(h.has("2 clicks"), "the row's header counts them");
+    let counted = |t: &str| t.split_once(' ').is_some_and(|(n, what)| n.parse::<usize>().is_ok() && what.starts_with("key"));
+    assert!(!h.texts.iter().any(|(t, _)| counted(t)), "no keys anywhere: no row for them");
+    let row = h.widget(("clip-strip-overlay", "clicks"));
+    assert!(row.top() > h.at("video 2").y && row.bottom() < h.at("desktop").y, "between the video tracks and the sound");
+    assert!(!h.has("clip details") && !h.has("+ empty track"), "one timeline, one way to add a track");
+    assert!(h.has(tracks::ADD_EMPTY) && h.has(tracks::ADD_VIDEO));
+
+    h.click(row.center());
+    assert!(!h.project_clip(0).edit.clicks.unwrap().shown, "hidden from the file");
+    h.undo();
+    assert!(h.project_clip(0).edit.clicks.unwrap().shown, "one undo step");
+
+    assert_eq!(h.app.path, PathBuf::from("C:/nowhere/second.mp4"));
+    let (fl, fr) = h.block_edges(FIRST);
+    let x = |t: i64| fl + (fr - fl) * (t as f32 / (42 * SECOND) as f32);
+    h.click(pos2(x(20 * SECOND), row.center().y));
+    assert_eq!(h.app.path, PathBuf::from(format!("C:/nowhere/{FIRST}")));
+    h.click(pos2(x(10 * SECOND), row.center().y));
+    assert_eq!(h.app.click_sel, [0]);
+    h.key(Key::Delete, true);
+    h.settle();
+    assert_eq!(h.app.edit.clicks.as_ref().map(|c| c.list.len()), Some(1));
+    assert!(h.app.multi(), "the clip stays");
+}
+
+#[test]
+fn keys_get_a_row_on_the_strip_and_their_marks_move_in_the_clips_time() {
+    let mut h = keys_harness();
+    h.add_video("second.mp4", 10, 1);
+    let row = h.widget(("clip-strip-overlay", "keys"));
+    assert!(h.has("3 keys") && row.top() > h.at("video 2").y);
+    let (fl, fr) = h.block_edges(FIRST);
+    let x = |t: i64| fl + (fr - fl) * (t as f32 / (42 * SECOND) as f32);
+    h.click(pos2(x(20 * SECOND), row.center().y));
+    h.click(pos2(x(5 * SECOND), row.center().y));
+    assert_eq!(h.app.key_sel, [0]);
+    h.drag(pos2(x(5 * SECOND), row.center().y), pos2(x(7 * SECOND), row.center().y));
+    let at = h.app.edit.keys.as_ref().unwrap().list[0].at;
+    assert!((at - 7 * SECOND).abs() < SECOND / 5, "moved along the strip's clock: {at}");
+}
+
+#[test]
+fn every_row_of_a_clip_drags_it_along_its_own_track() {
+    let click = Click { button: Button::Left, down: 10 * SECOND, up: Some(10 * SECOND + SECOND / 10), x: 100.5, y: 100.5 };
+    let mut h = Harness::with_clicks(1, Some(Payload { version: 1, scale: 1.0, clicks: vec![click] }));
+    h.add_video("second.mp4", 10, 1);
+    let place = |h: &Harness, source: usize| {
+        let clip = h.project_clip(source);
+        let track = h.app.project.as_ref().unwrap().project_for_tests().find(clip.key).unwrap().track;
+        (track, clip.at)
+    };
+    assert_eq!(place(&h, 1), (1, 42 * SECOND));
+
+    let (sl, sr) = h.block_edges("second.mp4");
+    let desktop = h.sound_row("desktop");
+    let from = pos2((sl + sr) / 2.0, desktop.bottom() - 4.0);
+    h.drag(from, from + vec2(40.0, 0.0));
+    let (track, at) = place(&h, 1);
+    assert!(track == 1 && at > 42 * SECOND, "by its sound, along its track: {track} {at}");
+    h.undo();
+    assert_eq!(place(&h, 1), (1, 42 * SECOND), "one step");
+
+    let row = h.widget(("clip-strip-overlay", "clicks"));
+    let (fl, fr) = h.block_edges(FIRST);
+    let x = |t: i64| fl + (fr - fl) * (t as f32 / (42 * SECOND) as f32);
+    let from = pos2(x(30 * SECOND), row.center().y);
+    h.drag(from, from + vec2(40.0, 0.0));
+    let (track, at) = place(&h, 0);
+    assert!(track == 0 && at > 0, "by its clicks: {track} {at}");
+    h.undo();
+
+    h.click(h.block(FIRST));
+    let (fl, fr) = h.block_edges(FIRST);
+    let x = |t: i64| fl + (fr - fl) * (t as f32 / (42 * SECOND) as f32);
+    h.shift_drag(pos2(x(5 * SECOND), row.center().y), pos2(x(15 * SECOND), row.center().y));
+    assert_eq!(h.app.click_sel, [0], "shift-drag picks clicks");
+    assert_eq!(place(&h, 0), (0, 0), "and leaves the clip where it is");
+}
+
+#[test]
 fn an_empty_track_goes_in_every_clip_from_the_strip() {
     let mut h = Harness::new(1);
     h.add_video("second.mp4", 10, 1);
-    h.click(h.at("+ empty track"));
+    h.click(h.at(tracks::ADD_EMPTY));
     assert_eq!(h.named_lanes("empty").len(), 2);
     assert!(h.has("empty"), "it has a row");
     h.undo();
