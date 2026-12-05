@@ -89,17 +89,21 @@ impl Waveform {
         source_at: impl Fn(f32) -> i64,
         ranges: &[GainRange],
     ) {
-        const PITCH: f32 = 2.0;
-        const WIDTH: f32 = 1.5;
+        // lcd panels smear a 1-pixel on/off column pattern sideways across the whole screen
+        const PITCH_PX: f32 = 3.0;
+        const WIDTH_PX: f32 = 2.0;
 
+        let ppp = painter.pixels_per_point();
+        let (pitch, width) = (PITCH_PX / ppp, WIDTH_PX / ppp);
+        let rect = rect.with_min_x((rect.left() * ppp).round() / ppp);
         let visible = rect.intersect(painter.clip_rect());
         if !visible.is_positive() || rect.height() < 3.0 || peaks.is_empty() {
             return;
         }
 
-        let first = ((visible.left() - rect.left()) / PITCH).floor() as usize;
-        let last = ((visible.right() - rect.left()) / PITCH).ceil() as usize;
-        let mut at = source_at(rect.left() + first as f32 * PITCH).max(0) as u64;
+        let first = ((visible.left() - rect.left()) / pitch).floor() as usize;
+        let last = ((visible.right() - rect.left()) / pitch).ceil() as usize;
+        let mut at = source_at(rect.left() + first as f32 * pitch).max(0) as u64;
         if at / BUCKET as u64 >= peaks.len() as u64 {
             return;
         }
@@ -119,8 +123,8 @@ impl Waveform {
                 break;
             }
 
-            let x = rect.left() + column as f32 * PITCH;
-            at = source_at((x + PITCH).min(rect.right())).max(0) as u64;
+            let x = rect.left() + column as f32 * pitch;
+            at = source_at((x + pitch).min(rect.right())).max(0) as u64;
             let end = at.div_ceil(BUCKET as u64) as usize;
             let end = end.clamp(start + 1, peaks.len());
             let peak = peaks[start..end].iter().copied().max().unwrap_or(UNLOADED);
@@ -142,7 +146,7 @@ impl Waveform {
             } else {
                 ((level * room).clamp(1.0, ceiling), if level > 1.0 { self.hot } else { self.color })
             };
-            let right = (x + WIDTH).min(rect.right());
+            let right = (x + width).min(rect.right());
             let bar = Rect::from_min_max(pos2(x, cy - height / 2.0), pos2(right, cy + height / 2.0));
             mesh.add_colored_rect(bar, color);
         }
@@ -392,7 +396,7 @@ fn run(
         .iter()
         .map(|&stream| {
             unsafe { reader.SetStreamSelection(stream, true).ok()? };
-            match media::float_native(&reader, stream) {
+            match media::float_native(reader, stream) {
                 Ok((rate, channels)) => Some(Track { stream, rate, channels, peaks: Peaks::default(), ended: false }),
                 Err(e) => {
                     log(&format!("clip: waveform of stream {stream}: {e}"));
@@ -406,7 +410,7 @@ fn run(
         .collect();
     if range.start > 0 {
         let at = (range.start - SEEK_PREROLL).max(0);
-        if let Err(e) = media::seek(&reader, at) {
+        if let Err(e) = media::seek(reader, at) {
             log(&format!("clip: waveform seek failed, reading from the start: {e}"));
         }
     }
@@ -419,7 +423,7 @@ fn run(
         }
     };
     while tracks.iter().flatten().any(|t| !t.ended) && !stop.load(Ordering::Relaxed) {
-        let got = media::read(&reader, ANY)?;
+        let got = media::read(reader, ANY)?;
         let stream = match &got {
             Got::Sample { stream, .. } | Got::End(stream) => *stream,
         };
