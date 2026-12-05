@@ -172,6 +172,77 @@ fn shown_clicks_burn_into_the_reencode_and_hidden_ones_leave_the_file_clean() {
     assert_eq!(hidden_box, None, "hidden clicks leave the file with none");
 }
 
+/// Where the ring is on the row right of (`x`, `y`) at each of `times`: the reddest pixel's distance.
+fn ring_radius(path: &Path, x: u32, y: u32, times: &[f64]) -> Vec<Option<u32>> {
+    const RATE: f64 = 50.0;
+    const SPAN: u32 = 40;
+    let (p, vf) = (path.to_string_lossy(), format!("fps={RATE},format=rgb24,crop={SPAN}:1:{x}:{y}"));
+    let args = ["-v", "error", "-i", &p, "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"];
+    let out = std::process::Command::new("ffmpeg").args(args).output().unwrap_or_else(|e| panic!("ffmpeg: {e}"));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let rows: Vec<&[u8]> = out.stdout.chunks_exact(SPAN as usize * 3).collect();
+    times
+        .iter()
+        .map(|t| {
+            let row = rows[(t * RATE).round() as usize];
+            let (at, red) = row.chunks_exact(3).enumerate().map(|(i, px)| (i as u32, px[0])).max_by_key(|&(_, r)| r).unwrap();
+            (red > 70).then_some(at)
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe on PATH; writes and deletes temp files"]
+fn a_ripple_keeps_growing_while_the_screen_stands_still() {
+    use glint_core::clip::clicks::Clicks;
+    use glint_core::record::clicks::{self, Button, Click, Payload};
+    let src = std::env::temp_dir().join(format!("glint-clip-still-{}.mp4", std::process::id()));
+    let p = src.to_string_lossy().into_owned();
+    let args = [
+        "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=0x202020:size=640x360:rate=60:duration=3", "-f", "lavfi", "-i",
+        "sine=frequency=440:sample_rate=48000:duration=3", "-map", "0", "-map", "1", "-vf", "select='lt(t,0.5)+gte(t,2.5)'",
+        "-fps_mode", "vfr", "-c:v", "libx264", "-bf", "0", "-pix_fmt", "yuv420p", "-c:a", "aac", &p,
+    ];
+    tool("ffmpeg", &args);
+    let click = Click { button: Button::Left, down: 8 * SECOND / 10, up: Some(85 * SECOND / 100), x: 320.5, y: 180.5 };
+    clicks::save(&src, &Payload { version: 1, scale: 1.0, clicks: vec![click] }).unwrap();
+    let info = {
+        let _com = Com::init();
+        media::probe(&src).unwrap()
+    };
+    let mut edit = Edit::new(3 * SECOND, 1);
+    edit.range = Range { start: 0, end: 3 * SECOND };
+    edit.clicks = info.clicks.as_ref().map(Clicks::new);
+
+    let kinds = [
+        ("vfr", export::Settings::default()),
+        ("30fps", export::Settings { fps: Some(30), ..export::Settings::default() }),
+        ("gif", export::Settings { format: Format::Gif, gif_fps: 10, ..export::Settings::default() }),
+    ];
+    let mut seen = Vec::new();
+    for (name, settings) in kinds {
+        let out = src.with_file_name(format!("glint-clip-still-{name}-{}.{}", std::process::id(), if name == "gif" { "gif" } else { "mp4" }));
+        let (job, _) = export_to(&src, &edit, &settings, &out);
+        let radii = ring_radius(&out, 320, 180, &[0.4, 0.92, 1.12, 2.0]);
+        let _ = std::fs::remove_file(&out);
+        seen.push((name, job, radii));
+    }
+    let _ = std::fs::remove_file(&src);
+
+    for (name, job, radii) in seen {
+        let burnt = match &job {
+            Job::Video(v) => v.burn.is_some(),
+            Job::Gif(g) => g.burn.is_some(),
+        };
+        assert!(burnt, "{name}: {job:?}");
+        let [before, early, late, after] = radii[..] else { unreachable!() };
+        assert_eq!(before, None, "{name}: no ring before the click");
+        assert!(early.is_some_and(|r| (10..=22).contains(&r)), "{name}: the ring starts small: {radii:?}");
+        assert!(late.is_some_and(|r| (23..=31).contains(&r)), "{name}: and grows on the same still frame: {radii:?}");
+        assert_eq!(after, None, "{name}: and is gone once it has rippled out");
+    }
+}
+
 fn max_volume(path: &Path, track: usize) -> f64 {
     let p = path.to_string_lossy();
     let map = format!("0:a:{track}");
@@ -1031,6 +1102,45 @@ fn uneven_frames_keep_their_own_times_and_a_lower_rate_picks_them_by_time() {
         assert!((t - grid).abs() <= 1, "frame {k} at {t}");
         let newest = decoded.iter().rev().find(|f| f.0 <= grid).unwrap().1;
         assert_eq!(shown, newest, "at {grid} the frame shown should be the newest one by then");
+    }
+}
+
+#[test]
+fn uneven_frames_keep_their_own_times_with_clicks_burnt_in() {
+    use glint_core::clip::clicks::{ClickLook, ClickSize, Clicks};
+    use glint_core::record::clicks::{Button, Click, Payload};
+    let _com = Com::init();
+    let dir = std::env::temp_dir();
+    let src = dir.join(format!("glint-clip-vfr-burn-{}.mp4", std::process::id()));
+    uneven_file(&src, 96, None);
+    let info = media::probe(&src).unwrap();
+    let index = index::read(&src).unwrap();
+    let source = Source { info: &info, index: Some(&index), bytes: std::fs::metadata(&src).unwrap().len(), accent: ACCENT };
+    let mut edit = Edit::new(info.duration, 0);
+    let click = Click { button: Button::Left, down: SECOND / 10, up: Some(SECOND / 5), x: 64.5, y: 120.5 };
+    edit.clicks = Some(Clicks::new(&Payload { version: 1, scale: 1.0, clicks: vec![click] }));
+    let settings = export::Settings { clicks: ClickLook { size: ClickSize::Small, ..ClickLook::default() }, ..export::Settings::default() };
+    let job = export::plan(&edit, &settings, &source);
+    let decoded = numbered_frames(&src);
+    let mut seen = Vec::new();
+    for gpu in [true, false] {
+        let out = dir.join(format!("glint-clip-vfr-burn-{gpu}-{}.mp4", std::process::id()));
+        let (pm, c) = (AtomicU32::new(0), AtomicBool::new(false));
+        let p = Progress { permille: &pm, cancel: &c };
+        let done = if gpu { trim::export(&src, &info, &job, &out, 60, &p) } else { trim::export_in_software(&src, &info, &job, &out, &p) };
+        assert_eq!(done, Ok(true), "gpu {gpu}");
+        seen.push((gpu, numbered_frames(&out)));
+        let _ = std::fs::remove_file(&out);
+    }
+    let _ = std::fs::remove_file(&src);
+
+    assert!(matches!(&job, Job::Video(VideoJob { burn: Some(_), video: Video::Encode { fps: None, .. }, .. })), "{job:?}");
+    for (gpu, mut frames) in seen {
+        frames.dedup_by_key(|f| f.1);
+        assert_eq!(frames.iter().map(|f| f.1).collect::<Vec<_>>(), (0..96).collect::<Vec<_>>(), "gpu {gpu}: every frame, in order");
+        for (out, src) in frames.iter().zip(&decoded) {
+            assert!((out.0 - src.0).abs() <= SECOND / 1000, "gpu {gpu}: frame {} at {} for {}", src.1, out.0, src.0);
+        }
     }
 }
 

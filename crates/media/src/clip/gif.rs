@@ -10,7 +10,7 @@ use glint_core::clip::crop::Crop;
 use glint_core::clip::export::GifJob;
 use glint_core::clip::info::Info;
 use glint_core::clip::math::{SECOND, gif_delay, gif_frames, gif_tick};
-use glint_core::record::clicks::{Shape, shapes_at};
+use glint_core::record::clicks::{self, Shape, shapes_at};
 
 use super::media::{self, Decoded};
 use crate::keys;
@@ -90,10 +90,10 @@ fn run(src: &Path, info: &Info, job: &GifJob, out: &Path, p: &Progress) -> Resul
         media::seek(&reader, t)?;
         if let (Some(f), _) = media::decode_until(&reader, t, None)? {
             bgrx(&f, area, &mut px)?;
-            clicks_at(f.ts, &mut shapes);
+            clicks_at(t, &mut shapes);
             paint_bgrx(&mut px, size.0 as usize * 4, size, &shapes);
             if let (Some(kb), Some(surf)) = (&job.keys, &surface) {
-                let pills = keys::pills(&kb.keys, f.ts, &kb.style, (size.0 as f32, size.1 as f32), surf.renderer());
+                let pills = keys::pills(&kb.keys, t, &kb.style, (size.0 as f32, size.1 as f32), surf.renderer());
                 surf.draw(&mut px, size.0 as usize * 4, size, &pills)?;
             }
             sample.extend(px.chunks_exact(4).flat_map(|c| [c[2], c[1], c[0], 255]));
@@ -116,7 +116,11 @@ fn run(src: &Path, info: &Info, job: &GifJob, out: &Path, p: &Progress) -> Resul
     let mut pending: Option<Frame> = None;
     let (mut cur, mut next): (Option<Decoded>, Option<Decoded>) = (None, None);
     let mut eof = false;
-    let mut shown_ts = None;
+    let mut shown: Option<(i64, i64)> = None;
+    let overlay_moving = |t: i64| {
+        job.burn.as_ref().is_some_and(|b| clicks::moving(&b.clicks, t, &b.style))
+            || job.keys.as_ref().is_some_and(|k| glint_core::record::keys::moving(&k.keys, t, &k.style))
+    };
     let mut segment = None;
     for k in 0..frames {
         if p.cancelled() {
@@ -149,15 +153,16 @@ fn run(src: &Path, info: &Info, job: &GifJob, out: &Path, p: &Progress) -> Resul
         } else {
             gif_delay(k, fps)
         };
-        let changed = if shown_ts == Some(f.ts) {
+        let stale = shown.is_none_or(|(ts, drawn_at)| ts != f.ts || overlay_moving(drawn_at) || overlay_moving(t));
+        let changed = if !stale {
             None
         } else {
-            shown_ts = Some(f.ts);
+            shown = Some((f.ts, t));
             bgrx(f, area, &mut px)?;
-            clicks_at(f.ts, &mut shapes);
+            clicks_at(t, &mut shapes);
             paint_bgrx(&mut px, size.0 as usize * 4, size, &shapes);
             if let (Some(kb), Some(surf)) = (&job.keys, &surface) {
-                let pills = keys::pills(&kb.keys, f.ts, &kb.style, (size.0 as f32, size.1 as f32), surf.renderer());
+                let pills = keys::pills(&kb.keys, t, &kb.style, (size.0 as f32, size.1 as f32), surf.renderer());
                 if !pills.is_empty() {
                     surf.draw(&mut px, size.0 as usize * 4, size, &pills)?;
                 }

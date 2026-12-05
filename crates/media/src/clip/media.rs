@@ -386,9 +386,19 @@ pub(super) fn set_video_output(reader: &IMFSourceReader, subtype: GUID, size: (u
 /// so frames would no longer come out at their own times.
 fn keep_frame_times(reader: &IMFSourceReader) {
     let Ok(ex) = reader.cast::<IMFSourceReaderEx>() else { return };
+    no_rate_conversion(|k, category, transform| unsafe { ex.GetTransformForStream(VIDEO, k, Some(category), transform) });
+}
+
+/// The same for the video processor a sink writer put before `stream`'s encoder to convert its input (RGB32 to NV12).
+pub(super) fn keep_written_frame_times(writer: &IMFSinkWriter, stream: u32) {
+    let Ok(ex) = writer.cast::<IMFSinkWriterEx>() else { return };
+    no_rate_conversion(|k, category, transform| unsafe { ex.GetTransformForStream(stream, k, Some(category), transform) });
+}
+
+fn no_rate_conversion<T: Interface>(transform_at: impl Fn(u32, &mut GUID, &mut Option<T>) -> windows::core::Result<()>) {
     for k in 0.. {
         let (mut category, mut transform) = (GUID::zeroed(), None);
-        if unsafe { ex.GetTransformForStream(VIDEO, k, Some(&mut category), &mut transform) }.is_err() {
+        if transform_at(k, &mut category, &mut transform).is_err() {
             return;
         }
         let Some(xvp) = transform.filter(|_| category == MFT_CATEGORY_VIDEO_PROCESSOR) else { continue };

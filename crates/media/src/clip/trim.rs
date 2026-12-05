@@ -496,6 +496,10 @@ fn run(
             }
             Ok(out)
         };
+        let overlay_moving = |t: i64| {
+            burner.as_ref().is_some_and(|b| b.moving(t)) || key_burner.as_ref().is_some_and(|k| k.moving(t))
+        };
+        let frame_step = SECOND * 1000 / i64::from(ticks.max(1));
         let grid = match job.video {
             Video::Encode { fps, .. } => fps,
             Video::Copy => None,
@@ -552,6 +556,7 @@ fn run(
                 (base as i128 * i128::from(fps) + i128::from(SECOND) - 1).div_euclid(i128::from(SECOND)) as i64
             });
             let out_ts = |ts: i64| clock.output_at(ts);
+            let source_at = |t: i64| seg.start + piece.speed.source_delta(t - base);
             let mut advance = |w: u32, ts: i64, next: Option<IMFSample>| -> Result<(), String> {
                 let stop = ts.min(seg.end);
                 if let Some(h) = &held
@@ -565,7 +570,8 @@ fn run(
                         };
                         let mut t = at(tick);
                         if eligible(t) {
-                            let rendered = frame(&h.sample, h.ts)?;
+                            let mut drawn_at = source_at(t);
+                            let mut rendered = frame(&h.sample, drawn_at)?;
                             loop {
                                 tick += 1;
                                 let next_t = at(tick);
@@ -574,15 +580,34 @@ fn run(
                                     encoded |= encode(w, &rendered, t, end)?;
                                     break;
                                 }
-                                encoded |= encode(w, &copy_of(&rendered)?, t, end)?;
+                                let next_at = source_at(next_t);
+                                let next = if overlay_moving(drawn_at) || overlay_moving(next_at) {
+                                    drawn_at = next_at;
+                                    frame(&h.sample, next_at)?
+                                } else {
+                                    copy_of(&rendered)?
+                                };
+                                encoded |= encode(w, &std::mem::replace(&mut rendered, next), t, end)?;
                                 t = next_t;
                             }
                         }
                     } else {
-                        let from = if encoded { out_ts(h.ts) } else { base };
+                        let mut from = if encoded { out_ts(h.ts) } else { base };
                         let end = out_ts(stop);
                         if end > from {
-                            encoded |= encode(w, &frame(&h.sample, h.ts)?, from, end)?;
+                            let mut drawn_at = h.ts;
+                            let mut rendered = frame(&h.sample, drawn_at)?;
+                            let mut t = from + frame_step;
+                            while t < end {
+                                let next_at = source_at(t);
+                                if overlay_moving(drawn_at) || overlay_moving(next_at) {
+                                    encoded |= encode(w, &rendered, from, t)?;
+                                    (from, drawn_at) = (t, next_at);
+                                    rendered = frame(&h.sample, next_at)?;
+                                }
+                                t += frame_step;
+                            }
+                            encoded |= encode(w, &rendered, from, end)?;
                         }
                     }
                 }
@@ -805,6 +830,8 @@ pub(super) unsafe fn video_stream(
         in_t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1)).ctx("mt")?;
 
         writer.SetInputMediaType(stream, &in_t, enc).ctx("IMFSinkWriter::SetInputMediaType")?;
+        media::keep_written_frame_times(writer, stream);
+
         Ok(stream)
     }
 }

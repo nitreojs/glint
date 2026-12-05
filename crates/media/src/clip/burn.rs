@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use glint_core::clip::clicks::{into_output, paint_bgrx};
 use glint_core::clip::crop::Crop;
 use glint_core::clip::export::{Burn, KeyBurn};
-use glint_core::record::clicks::{Shape, shapes_at};
+use glint_core::record::clicks::{self, Shape, shapes_at};
 use glint_core::record::keys::{Key, Pill, Style};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Media::MediaFoundation::*;
@@ -24,6 +24,10 @@ pub(super) struct Burner {
 impl Burner {
     pub(super) fn new(burn: &Burn, crop: Crop, out: (u32, u32)) -> Burner {
         Burner { burn: burn.clone(), crop, out, shapes: RefCell::new(Vec::new()), renderer: RefCell::new(None) }
+    }
+
+    pub(super) fn moving(&self, t: i64) -> bool {
+        clicks::moving(&self.burn.clicks, t, &self.burn.style)
     }
 
     pub(super) fn draw(&self, sample: &IMFSample, t: i64) -> Result<(), String> {
@@ -118,6 +122,10 @@ impl KeyBurner {
             gpu: RefCell::new(None),
             cpu: RefCell::new(None),
         }
+    }
+
+    pub(super) fn moving(&self, t: i64) -> bool {
+        glint_core::record::keys::moving(&self.keys, t, &self.style)
     }
 
     pub(super) fn draw(&self, sample: &IMFSample, t: i64) -> Result<(), String> {
