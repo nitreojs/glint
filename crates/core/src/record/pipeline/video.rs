@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::Duration;
 
 use super::{Event, Frames, Output, lock};
@@ -97,6 +97,26 @@ impl<T> Video<T> {
         self.pending.as_ref().is_none_or(|(_, ps)| self.slot(t) > *ps)
     }
 
+    /// Repeats the latched image into every slot after the pending one and before the slot of `t`: a still screen
+    /// still gets every frame, so players and editors never see a variable-rate video.
+    fn fill_before<F, O>(&mut self, frames: &mut F, output: &mut O, t: i64) -> Result<(), String>
+    where
+        F: Frames<Frame = T>,
+        O: Output<Frame = T>,
+    {
+        let Some(start) = self.start else { return Ok(()) };
+        while let Some(ps) = self.pending.as_ref().map(|p| p.1)
+            && ps + 1 < self.slot(t)
+        {
+            self.frame(frames, output, start + self.slot_time(ps + 1))?;
+            if self.pending.as_ref().map(|p| p.1) == Some(ps) {
+                break;
+            }
+        }
+
+        Ok(())
+    }
+
     fn frame<F, O>(&mut self, frames: &mut F, output: &mut O, t: i64) -> Result<(), String>
     where
         F: Frames<Frame = T>,
@@ -186,17 +206,29 @@ where
     let mut end = None;
 
     loop {
-        let active = lock(ctl.pauses).active_clamped((ctl.now)());
-        let animating = end.is_none() && (v.animating(active) || v.animating_keys(active));
-        let event = match rx.recv_timeout(if animating { tick } else { IDLE }) {
+        let event = match rx.try_recv() {
             Ok(e) => Some(e),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(TryRecvError::Disconnected) => break,
+            Err(TryRecvError::Empty) => {
+                if end.is_none()
+                    && let Some(now) = lock(ctl.pauses).active((ctl.now)())
+                {
+                    v.fill_before(frames, output, now)?;
+                }
+                match rx.recv_timeout(tick) {
+                    Ok(e) => Some(e),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
         };
         match event {
             None => {}
             Some(Event::Pointer(shape)) => frames.set_pointer(&shape),
             Some(Event::End { at }) => {
+                if let Some(t) = lock(ctl.pauses).active(at) {
+                    v.fill_before(frames, output, t)?;
+                }
                 end = Some(at);
                 if !audio_open {
                     break;
@@ -233,6 +265,10 @@ where
                 }
             }
             Some(Event::Frame { image, at, cursor }) => {
+                let t = lock(ctl.pauses).active(at);
+                if let Some(t) = t {
+                    v.fill_before(frames, output, t)?;
+                }
                 if let Some(image) = image {
                     frames.latch(&image)?;
                     let _ = free.send(image);
@@ -242,7 +278,6 @@ where
                 if !v.have_image {
                     continue;
                 }
-                let t = lock(ctl.pauses).active(at);
                 match t {
                     Some(t) => v.frame(frames, output, t)?,
                     None => v.stale = true,

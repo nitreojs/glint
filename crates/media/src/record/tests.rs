@@ -716,6 +716,7 @@ fn real_capture(packets: bool, engine: &str, input: &str) -> (Vec<String>, glint
     let mut p = params(Codec::H264, (1280, 720), &path);
     p.region = Rect { x: desktop.x, y: desktop.y, w: 1280, h: 720 };
     p.sources = vec![super::Source { adapter_idx: 0, output_idx: 0, desktop }];
+    let p_fps = p.fps;
     let (tx, rx) = std::sync::mpsc::channel();
     let done = move |r: Result<Outcome, String>| tx.send(r).unwrap();
     let starting = match packets {
@@ -729,7 +730,15 @@ fn real_capture(packets: bool, engine: &str, input: &str) -> (Vec<String>, glint
     let Ok(Outcome::Saved(s)) = rec_done(&rx) else { panic!("not saved") };
     let info = probe(&path).unwrap();
     let frame = still(&path, None, |d| d / 2, |w, h| (w, h)).unwrap();
+    let index = glint_core::clip::index::read(&path).unwrap();
     let _ = std::fs::remove_file(&path);
+    let mut times = vec![0];
+    while let Some(t) = index.video.step(*times.last().unwrap(), 1) {
+        times.push(t);
+    }
+    let longest = times.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
+    let slot = (1e7 / p_fps).round() as i64;
+    assert!(longest <= 2 * slot, "a frame held {:.0} ms on a {p_fps} fps recording", longest as f64 / 1e4);
     unsafe {
         std::env::remove_var("GLINT_ENCODER");
         std::env::remove_var("GLINT_ENCODER_INPUT");

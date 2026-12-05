@@ -161,14 +161,45 @@ fn frames_snap_to_the_grid_and_merge_per_slot() {
         Event::End { at: 400 * MS },
     ];
     let (run, log) = run_video(events, Pauses::default(), mid_pause, Vec::new());
-    assert_eq!(run.stats, stats(3, 0, 0.4));
+    assert_eq!(run.stats, stats(4, 0, 0.4));
     assert_eq!(run.freed, vec![0, 1, 0]);
     let log = get(&log);
     assert_eq!(log.pointers, vec![(32, 32)]);
     assert_eq!(log.latched, vec![0, 1, 0]);
-    assert_eq!(log.video, vec![(0, 0, 100 * MS), (1, 100 * MS, 200 * MS), (2, 300 * MS, 100 * MS)]);
-    assert_eq!(log.contents, vec![(Some(1), Some((2, 2))), (Some(0), None), (Some(0), Some((5, 5)))]);
+    assert_eq!(log.video, vec![(0, 0, 100 * MS), (1, 100 * MS, 100 * MS), (2, 200 * MS, 100 * MS), (3, 300 * MS, 100 * MS)]);
+    assert_eq!(log.contents, vec![(Some(1), Some((2, 2))), (Some(0), None), (Some(0), None), (Some(0), Some((5, 5)))]);
     assert!(log.finished);
+}
+
+#[test]
+fn a_still_screen_keeps_getting_frames_while_recording() {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    fn now() -> i64 {
+        START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as i64 / 100
+    }
+    let log = Shared::default();
+    let (tx, rx) = mpsc::channel();
+    tx.send(frame(Some(0), now(), Some((1, 1)))).unwrap();
+    let (free_tx, _free_rx) = mpsc::channel();
+    let (abort, pauses) = (AtomicBool::new(false), Mutex::new(Pauses::default()));
+    let ctl = Control { abort: &abort, pauses: &pauses, now, clicks: Clicks::Off, keys: video::Keys::Off };
+    let written = std::thread::scope(|scope| {
+        let watch = scope.spawn(|| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while get(&log).video.len() < 3 && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let written = get(&log).video.clone();
+            tx.send(Event::End { at: now() }).unwrap();
+            written
+        });
+        let stats = video::run(&mut FakeFrames::new(&log), &mut FakeOutput { log: log.clone() }, &rx, &free_tx, &ctl, 10.0, 0);
+        assert!(stats.is_ok(), "{stats:?}");
+        watch.join().unwrap()
+    });
+
+    assert_eq!(written, [(0, 0, 100 * MS), (1, 100 * MS, 100 * MS), (2, 200 * MS, 100 * MS)]);
+    assert!(get(&log).contents.iter().all(|c| *c == (Some(0), Some((1, 1)))));
 }
 
 #[test]
@@ -188,9 +219,11 @@ fn an_empty_frame_pool_drops_the_frame() {
         Event::End { at: 300 * MS },
     ];
     let (run, log) = run_video(events, Pauses::default(), mid_pause, vec![2]);
-    assert_eq!(run.stats, stats(2, 1, 0.3));
+    assert_eq!(run.stats, stats(3, 1, 0.3));
     assert_eq!(run.freed, vec![0, 1, 0]);
-    assert_eq!(get(&log).video, vec![(0, 0, 200 * MS), (1, 200 * MS, 100 * MS)]);
+    let log = get(&log);
+    assert_eq!(log.video, vec![(0, 0, 100 * MS), (1, 100 * MS, 100 * MS), (2, 200 * MS, 100 * MS)]);
+    assert_eq!(log.contents[1], (Some(1), None), "the next slot repeats what the dropped frame showed");
 }
 
 #[test]
@@ -301,7 +334,7 @@ fn clicks_land_on_the_video_timeline_without_the_paused_time() {
     let (run, log) = run_clicks(events, pauses, mid_pause, Clicks::Keep);
     let click = |button, down, up: Option<i64>| Click { button, down: down * MS, up: up.map(|u| u * MS), x: 1.5, y: 2.5 };
     let clicks = vec![click(Button::Left, 50, Some(100)), click(Button::Right, 180, Some(200)), click(Button::Left, 350, None)];
-    assert_eq!(run.stats, Ok(Stats { frames: 2, dropped: 0, duration_s: 0.4, clicks: Some(clicks), keys: None }));
+    assert_eq!(run.stats, Ok(Stats { frames: 4, dropped: 0, duration_s: 0.4, clicks: Some(clicks), keys: None }));
     assert!(get(&log).drawn.iter().all(Vec::is_empty));
 }
 
@@ -383,7 +416,7 @@ fn keys_land_on_the_video_timeline_without_the_paused_time() {
     let (run, log) = run_keys(events, pauses, mid_pause, video::Keys::Keep);
     let key = |at: i64, hold: Option<i64>, s: &str| Key { at, hold, mods: Mods::default(), main: KeyLabel::Text(s.into()) };
     let keys = vec![key(50 * MS, Some(100 * MS), "b"), key(350 * MS, None, "c")];
-    assert_eq!(run.stats, Ok(Stats { frames: 2, dropped: 0, duration_s: 0.4, clicks: None, keys: Some(keys) }));
+    assert_eq!(run.stats, Ok(Stats { frames: 4, dropped: 0, duration_s: 0.4, clicks: None, keys: Some(keys) }));
     assert!(get(&log).drawn.iter().all(Vec::is_empty), "nothing is burnt in when the keystrokes are kept");
 }
 struct FakeAudio {
