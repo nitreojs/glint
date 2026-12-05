@@ -248,10 +248,11 @@ pub fn probe(path: &Path) -> Result<Info, String> {
         let reader = open(path, None)?;
         let native = reader.GetNativeMediaType(VIDEO, 0).map_err(|_| "the file has no video".to_string())?;
         let size = display_size(&native)?;
-        let fps = match native.GetUINT64(&MF_MT_FRAME_RATE).map(unpack) {
+        let declared = match native.GetUINT64(&MF_MT_FRAME_RATE).map(unpack) {
             Ok((n, d)) if n > 0 && d > 0 => n as f64 / d as f64,
             _ => 30.0,
         };
+        let fps = glint_core::clip::index::read(path).map_or(declared, |index| index.video.frame_rate(declared));
         let codec = super::smart::codec(&native);
         let snap = super::smart::snap(&reader, VIDEO, &native);
         let duration = length(&reader)?;

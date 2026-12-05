@@ -46,6 +46,21 @@ impl Samples {
         (next != current).then(|| self.times[next])
     }
 
+    /// The rate a recording that only gets a frame when the screen changes was made at: that of its quickest frames,
+    /// when they come much faster than `declared` (what the file says, its average); `declared` otherwise.
+    pub fn frame_rate(&self, declared: f64) -> f64 {
+        let mut gaps: Vec<i64> = self.times.windows(2).map(|w| w[1] - w[0]).filter(|&gap| gap > 0).collect();
+        if gaps.len() < 8 {
+            return declared;
+        }
+
+        let tenth = gaps.len() / 10;
+        let quick = SECOND as f64 / *gaps.select_nth_unstable(tenth).1 as f64;
+        let peak = if (quick - quick.round()).abs() < quick / 1000.0 { quick.round() } else { quick };
+
+        if peak > declared * 1.25 { peak } else { declared }
+    }
+
     fn at(&self, t: i64) -> u64 {
         let i = self.times.partition_point(|&s| s < t);
         self.before.get(i).copied().unwrap_or(self.total)
@@ -320,6 +335,19 @@ mod tests {
         }
         body.extend(atom(b"mdia", &mdia));
         atom(b"trak", &body)
+    }
+
+    #[test]
+    fn a_recording_that_waits_for_changes_has_the_rate_of_its_quickest_frames() {
+        let at = |k: i64| k * SECOND / 144;
+        let ticks = [0, 1, 2, 3, 4, 300, 301, 302, 303, 600, 601, 602, 1000];
+        let uneven = Samples::new(ticks.iter().map(|&k| (at(k), 1, k == 0)).collect());
+        let steady = Samples::new((0..60).map(|k| (k * SECOND / 30, 1, k == 0)).collect());
+        let few = Samples::new((0..4).map(|k| (at(k * 100), 1, k == 0)).collect());
+
+        assert_eq!(uneven.frame_rate(1.9), 144.0);
+        assert_eq!(steady.frame_rate(29.97), 29.97);
+        assert_eq!(few.frame_rate(1.4), 1.4);
     }
 
     #[test]

@@ -1081,7 +1081,7 @@ fn uneven_frames_keep_their_own_times_and_a_lower_rate_picks_them_by_time() {
         let _ = std::fs::remove_file(f);
     }
 
-    assert!(info.fps > 40.0 && info.fps < 60.0, "an average rate: {}", info.fps);
+    assert_eq!(info.fps, 144.0, "the rate it was recorded at, not its average");
     // the reader's video processor would resample the frames onto a steady clock at that average rate
     assert_eq!(decoded.iter().map(|f| f.0).collect::<Vec<_>>(), packets);
     assert_eq!(decoded.iter().map(|f| f.1).collect::<Vec<_>>(), (0..96).collect::<Vec<_>>());
