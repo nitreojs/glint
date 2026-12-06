@@ -598,13 +598,14 @@ impl Project {
 
     /// Stretches clip `id` by dragging its start (`start`) or its end to project time `to`: the same
     /// footage plays faster or slower to fill the new length (every kept piece's speed scaled
-    /// alike, within the editor's 0.05×–16×), the other edge staying where it is. It can't run into
-    /// the clips beside it.
+    /// alike, within the editor's 0.05×–16×), the other edge staying where it is. Its start can't
+    /// run into the clip before it; its end carries the clips after it on its track along, so a
+    /// piece between two others gets faster or slower without a gap or a collision.
     pub fn stretch_clip(&mut self, id: ClipId, start: bool, to: i64, min_len: i64) -> bool {
-        let (before, after) = self.room(id);
+        let (before, _) = self.room(id);
         let Some(c) = self.clip(id).cloned() else { return false };
         let (at, end, len) = (c.at, c.end(), c.len());
-        let want = if start { end - to.clamp(before, end - min_len) } else { to.clamp(at + min_len, after.unwrap_or(i64::MAX)) - at };
+        let want = if start { end - to.clamp(before, end - min_len) } else { to.max(at + min_len) - at };
         if want <= 0 || len <= 0 || want == len {
             return false;
         }
@@ -617,12 +618,18 @@ impl Project {
         if start {
             clip.at = end - clip.len();
         }
-        let (start_room, end_room) = (clip.at >= before, after.is_none_or(|a| clip.end() <= a));
-        if !(start_room && end_room) {
+        if clip.at < before {
             *clip = c;
             return false;
         }
-        clip.edit.segments != c.edit.segments
+        let (changed, moved) = (clip.edit.segments != c.edit.segments, clip.end() - end);
+        if !start {
+            for later in self.tracks[id.track].clips.iter_mut().skip(id.clip + 1) {
+                later.at += moved;
+            }
+        }
+
+        changed
     }
 
     /// Drags the start (`start`) or the end of clip `id` to project time `to`, the way a timeline
@@ -912,7 +919,7 @@ mod tests {
     }
 
     #[test]
-    fn stretching_keeps_off_the_neighbours_and_scales_every_piece() {
+    fn stretching_carries_the_clips_after_along_and_scales_every_piece() {
         let mut e = Edit::new(10 * S, 0);
         e.split(4 * S, 1);
         assert!(e.set_speed(1, Speed::from_milli(2000)));
@@ -921,13 +928,20 @@ mod tests {
         let a = ClipId { track: 0, clip: 0 };
         let b = p.place(0, Clip::new(1, 10 * S, Edit::new(5 * S, 0))).unwrap();
         assert_eq!(p.clip(a).unwrap().len(), 7 * S);
-        // out as far as the next clip: 10 s, every piece slower alike
-        assert!(p.stretch_clip(a, false, 30 * S, S / 30));
+        // out to 14 s: twice as long, every piece half as fast, and the next clip 4 s later
+        assert!(p.stretch_clip(a, false, 14 * S, S / 30));
         let c = p.clip(a).unwrap();
-        // speeds are kept to a thousandth, so it can land a hair short
-        assert!((c.end() - 10 * S).abs() < S / 1000 && c.end() <= 10 * S, "stopped at the next clip: {}", c.end());
-        assert_eq!(c.edit.segments.iter().map(|s| s.speed.milli()).collect::<Vec<_>>(), [700, 1400]);
-        assert_eq!(p.clip(b).unwrap().at, 10 * S, "the next clip didn't move");
+        assert_eq!(c.edit.segments.iter().map(|s| s.speed.milli()).collect::<Vec<_>>(), [500, 1000]);
+        let end = c.end();
+        assert_eq!(p.clip(b).unwrap().at, 10 * S + end - 7 * S, "it moved along with the end");
+        // back in to 3.5 s: twice as fast, and the next clip follows it in
+        assert!(p.stretch_clip(a, false, 3 * S + S / 2, S / 30));
+        let c = p.clip(a).unwrap();
+        assert_eq!(c.edit.segments.iter().map(|s| s.speed.milli()).collect::<Vec<_>>(), [2000, 4000]);
+        assert_eq!(p.clip(b).unwrap().at, 10 * S + c.end() - 7 * S, "no gap left");
+        // the start can't run into the clip before
+        p.stretch_clip(b, true, 0, S / 30);
+        assert_eq!(p.clip(b).unwrap().at, p.clip(a).unwrap().end());
     }
 
     #[test]
