@@ -2428,6 +2428,105 @@ fn every_row_of_a_clip_drags_it_along_its_own_track() {
 }
 
 #[test]
+fn shift_dragging_the_end_of_a_piece_between_two_others_slows_that_piece_and_carries_the_rest() {
+    use glint_core::clip::project::ClipId;
+    let mut h = Harness::opened(info(1, None, None), Some(index(1)));
+    h.app.strip_single = true;
+    h.settle();
+    let keys = {
+        let p = h.app.project.as_mut().unwrap().project_mut_for_tests();
+        let b = p.split_clip(ClipId { track: 0, clip: 0 }, 10 * SECOND, SECOND / 30).unwrap();
+        p.split_clip(b, 20 * SECOND, SECOND / 30).unwrap();
+        [0, 1, 2].map(|i| p.clip(ClipId { track: 0, clip: i }).unwrap().key)
+    };
+    h.app.take_project_edit();
+    h.settle();
+    let clip = |h: &Harness, key: u32| {
+        let p = h.app.project.as_ref().unwrap().project_for_tests();
+        p.clip(p.find(key).unwrap()).unwrap().clone()
+    };
+
+    let block = h.widget(("clip-block", keys[1]));
+    let after = h.widget(("clip-block", keys[2]));
+    let (y, from, to) = (block.center().y, block.right() - 2.0, block.right() + block.width() * 0.5);
+    let shift = Modifiers::SHIFT;
+    let button = |x: f32, pressed| Event::PointerButton { pos: pos2(x, y), button: PointerButton::Primary, pressed, modifiers: shift };
+    h.frame(vec![Event::ModifiersChanged(shift), Event::PointerMoved(pos2(from, y)), button(from, true)]);
+    for k in 1..=8 {
+        h.frame(vec![Event::PointerMoved(pos2(from + (to - from) * k as f32 / 8.0, y))]);
+    }
+    let held = (h.widget(("clip-block", keys[1])), h.widget(("clip-block", keys[2])));
+    assert!(held.0.width() > block.width() * 1.3, "the piece grows under the pointer while it's held");
+    assert!(held.1.left() > after.left() + 10.0, "and the one after it moves along before letting go");
+    h.frame(vec![button(to, false)]);
+    h.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+    h.settle();
+    let (first, middle, last) = (clip(&h, keys[0]), clip(&h, keys[1]), clip(&h, keys[2]));
+
+    assert_eq!(first.len(), 10 * SECOND, "the piece before is untouched");
+    assert!(middle.len() > 13 * SECOND && middle.edit.segments.iter().filter(|s| !s.removed).all(|s| s.speed.milli() < 1000), "the middle one plays slower: {}", middle.len());
+    assert_eq!(last.at, middle.end(), "the rest follows on, no gap");
+    assert_eq!(last.len(), 22 * SECOND);
+}
+
+#[test]
+fn the_open_pieces_red_end_is_its_own_across_its_whole_width_even_over_the_next_piece() {
+    use glint_core::clip::project::ClipId;
+    let mut h = Harness::opened(info(1, None, None), Some(index(1)));
+    h.app.strip_single = true;
+    h.settle();
+    let keys = {
+        let p = h.app.project.as_mut().unwrap().project_mut_for_tests();
+        let b = p.split_clip(ClipId { track: 0, clip: 0 }, 10 * SECOND, SECOND / 30).unwrap();
+        p.split_clip(b, 20 * SECOND, SECOND / 30).unwrap();
+        [0, 1, 2].map(|i| p.clip(ClipId { track: 0, clip: i }).unwrap().key)
+    };
+    h.app.take_project_edit();
+    h.settle();
+    h.click(h.widget(("clip-block", keys[1])).center());
+    h.settle();
+    assert_eq!(h.app.project.as_ref().unwrap().current_for_tests(), keys[1]);
+    let clip = |h: &Harness, key: u32| {
+        let p = h.app.project.as_ref().unwrap().project_for_tests();
+        p.clip(p.find(key).unwrap()).unwrap().clone()
+    };
+
+    let (block, last_block) = (h.widget(("clip-block", keys[1])), h.widget(("clip-block", keys[2])));
+    let y = block.center().y;
+    let edge_lit = |h: &Harness| h.rects.iter().any(|(r, _)| (r.right() - last_block.right()).abs() < 0.5 && (r.width() - 3.0).abs() < 0.5);
+    h.frame(vec![Event::PointerMoved(last_block.center())]);
+    assert!(!edge_lit(&h));
+    h.frame(vec![Event::PointerMoved(pos2(last_block.right() - 2.0, y))]);
+    assert!(edge_lit(&h), "a closed piece's edge lights up on its own side before it's taken");
+
+    h.drag(pos2(block.right() + 3.0, y), pos2(block.right() - block.width() * 0.3, y));
+    let (middle, last) = (clip(&h, keys[1]), clip(&h, keys[2]));
+
+    assert!(middle.len() < 9 * SECOND, "the open piece is trimmed: {}", middle.len());
+    assert_eq!(last.len(), 22 * SECOND, "the next piece keeps its start");
+}
+
+#[test]
+fn the_open_clips_red_edges_trim_it_from_any_of_its_rows_and_mute_all_takes_every_track() {
+    let mut h = Harness::opened(info(2, None, None), Some(index(2)));
+    h.app.strip_single = true;
+    h.settle();
+    let key = h.app.project.as_ref().unwrap().current_for_tests();
+    let block = h.widget(("clip-block", key));
+    let row = h.sound_row("spotifast.exe");
+    let x = block.right() - 2.0;
+    h.drag(pos2(x, row.center().y), pos2(x - block.width() * 0.25, row.center().y));
+    let len = h.project_clip(0).len();
+    assert!(len < 34 * SECOND && len > 28 * SECOND, "trimmed by its sound row's edge: {len}");
+    assert_eq!(h.app.edit.range.end, len, "the editor has it");
+
+    h.click(h.at("mute all"));
+    assert_eq!(h.muted(), [true, true]);
+    h.click(h.at("unmute all"));
+    assert_eq!(h.muted(), [false, false]);
+}
+
+#[test]
 fn an_empty_track_goes_in_every_clip_from_the_strip() {
     let mut h = Harness::new(1);
     h.add_video("second.mp4", 10, 1);
@@ -2478,7 +2577,7 @@ fn one_video_is_edited_on_the_strip_and_still_saves_losslessly_when_it_can() {
     let mut h = Harness::opened(info(1, None, None), Some(index(1)));
     h.app.strip_single = true;
     h.settle();
-    assert!(h.has("video 1") && !h.has("sound · muted tracks won't be in the file"), "the strip is its timeline");
+    assert!(h.has("video") && !h.has("video 1") && !h.has("sound · muted tracks won't be in the file"), "the strip is its timeline, its one track plainly named");
     let copied = |h: &Harness| matches!(h.app.job(), Some(Job::Video(v)) if v.video == Video::Copy);
     assert!(copied(&h), "untouched: copied as recorded");
     // cut 10–20 s out on the timeline: split at both, take the middle off
