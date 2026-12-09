@@ -15,6 +15,7 @@ pub mod drag;
 pub mod explorer;
 #[cfg(windows)]
 pub mod file_menu;
+pub mod files;
 #[cfg(windows)]
 pub mod gfx;
 #[cfg(windows)]
@@ -30,7 +31,6 @@ pub mod log;
 pub mod menu;
 #[cfg(windows)]
 pub mod monitors;
-#[cfg(windows)]
 pub mod net;
 #[cfg(windows)]
 pub mod paste;

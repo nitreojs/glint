@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, ColorImage};
 use glint_core::log::log;
+#[cfg(windows)]
 use glint_media::clip::media::{self, Com};
 
 /// GIF delays this short are played at 100 ms, as browsers do.
@@ -77,6 +78,7 @@ fn send(job: Job) {
 }
 
 fn serve(jobs: &Receiver<Job>) {
+    #[cfg(windows)]
     let _com = Com::init();
     for Job { path, gif, size, out } in jobs {
         // closed again before its turn came
@@ -121,6 +123,7 @@ impl Out {
     }
 }
 
+#[cfg(windows)]
 fn play_video(path: &Path, size: (u32, u32), out: &Out) -> Result<(), String> {
     let reader = media::rgb_reader_on(path, super::thumbs::gpu(), size)?;
     let (w, h) = (size.0 as usize, size.1 as usize);
@@ -159,6 +162,23 @@ fn play_video(path: &Path, size: (u32, u32), out: &Out) -> Result<(), String> {
             return Ok(());
         }
         out.show(image, (at / 10_000) as u64);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn play_video(path: &Path, size: (u32, u32), out: &Out) -> Result<(), String> {
+    use glint_shell::macos::media::VideoReader;
+    let reader = VideoReader::new(path, size)?;
+    let duration = glint_core::record::mp4::duration_ms(path).filter(|&ms| ms > 0).ok_or("unknown video duration")? as u64;
+    let start = Instant::now();
+    loop {
+        let at = start.elapsed().as_millis() as u64;
+        let frame = reader.frame(at % duration, true)?;
+        let px = frame.bgra.chunks_exact(4).map(|p| Color32::from_rgb(p[2], p[1], p[0])).collect();
+        out.show(ColorImage::new([frame.width as usize, frame.height as usize], px), at % duration);
+        if !out.wait(start + Duration::from_millis(at + 83)) {
+            return Ok(());
+        }
     }
 }
 

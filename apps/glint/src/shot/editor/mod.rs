@@ -30,9 +30,11 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use glint_core::edit_history::Undo;
 use glint_core::config::toolbar::{Slot, ToolKeys};
 use glint_core::geom::rect::Rect;
 use glint_core::geom::snap;
+use glint_core::markup::selection::{snap_moved, snap_resized};
 use glint_media::rect::WinRect;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
@@ -213,8 +215,7 @@ pub(crate) struct Editor {
     bar_monitor: Rect,
     marks: Vec<Mark>,
     picked: Option<usize>,
-    history: Vec<Snapshot>,
-    future: Vec<Snapshot>,
+    history: Undo<Snapshot>,
     wheel_group: Option<(usize, Instant)>,
     wheel_acc: i32,
     tool: Option<Tool>,
@@ -323,8 +324,7 @@ impl Editor {
             bar_monitor: area,
             marks: Vec::new(),
             picked: None,
-            history: Vec::new(),
-            future: Vec::new(),
+            history: Undo::unlimited(),
             wheel_group: None,
             wheel_acc: 0,
             tool: None,
@@ -623,7 +623,7 @@ impl Editor {
             color: self.shown_ink(),
             size: self.current().map(|(t, _, v)| (t, v)),
             undo: !self.history.is_empty(),
-            redo: !self.future.is_empty(),
+            redo: self.history.depth().1 != 0,
             pill: self.pill_text(),
             panel: self.panel(),
             animating: self.animation().is_some(),
@@ -843,7 +843,7 @@ impl Editor {
 
     /// `(x, y)` with each coordinate on a nearby edge that runs past it.
     fn snapped(&self, (x, y): (i32, i32), th: i32) -> (i32, i32) {
-        (snap::snap_edge(x, (y, y), &self.snap.xs, th), snap::snap_edge(y, (x, x), &self.snap.ys, th))
+        glint_core::markup::selection::snap_point((x, y), &self.snap, th)
     }
 
     /// Whether a press at `p` completes a double-click.
@@ -1031,9 +1031,8 @@ impl Editor {
             &mut Some(Drag::Move { grab, from }) => {
                 let moved =
                     snap_moved(Rect { x: from.x + p.0 - grab.0, y: from.y + p.1 - grab.1, ..from }, snap, th);
-                let x = moved.x.clamp(b.x, (b.right() - from.w).max(b.x));
-                let y = moved.y.clamp(b.y, (b.bottom() - from.h).max(b.y));
-                self.set_sel(Rect { x, y, ..from })
+                let (dx, dy) = shift_within(from, (moved.x - from.x, moved.y - from.y), b);
+                self.set_sel(from.offset(dx, dy))
             }
             &mut Some(Drag::Resize { edges, start, .. }) if self.ctrl => {
                 let (dx, dy) = shift_within(self.sel, (p.0 - last.0, p.1 - last.1), b);
@@ -1162,7 +1161,6 @@ impl Editor {
 
     fn record(&mut self, before: Snapshot) {
         self.history.push(before);
-        self.future.clear();
         self.wheel_group = None;
     }
 
@@ -1176,10 +1174,15 @@ impl Editor {
 
     fn travel(&mut self, back: bool) -> Event {
         self.commit();
-        let (from, to) =
-            if back { (&mut self.history, &mut self.future) } else { (&mut self.future, &mut self.history) };
-        let Some((marks, picked)) = from.pop() else { return Event::None };
-        to.push((std::mem::replace(&mut self.marks, marks), self.picked));
+        let current = (std::mem::take(&mut self.marks), self.picked);
+        let (marks, picked) = match self.history.travel(current, back) {
+            Ok(restored) => restored,
+            Err((marks, _)) => {
+                self.marks = marks;
+                return Event::None;
+            }
+        };
+        self.marks = marks;
         self.picked = picked.filter(|&i| self.tool.is_none_or(|t| self.marks.get(i).is_some_and(|m| m.tool() == t)));
         self.wheel_group = None;
         self.touch();
@@ -1522,37 +1525,6 @@ fn far(r: Rect, (x, y): (i32, i32), reach: f32) -> bool {
 
 fn pick_ring(r: Rect) -> [RECT; 4] {
     ring(r, r.inflate(-2))
-}
-
-/// `r` moved so whichever of its sides is nearer an edge running alongside it (per axis) lands on it.
-fn snap_moved(r: Rect, to: &snap::Edges, th: i32) -> Rect {
-    let axis = |lo: i32, len: i32, across: (i32, i32), edges: &[snap::Segment]| {
-        let a = snap::snap_edge(lo, across, edges, th) - lo;
-        let b = snap::snap_edge(lo + len, across, edges, th) - (lo + len);
-        lo + if a != 0 && (b == 0 || a.abs() <= b.abs()) { a } else { b }
-    };
-    let x = axis(r.x, r.w, (r.y, r.bottom()), &to.xs);
-    Rect { x, y: axis(r.y, r.h, (r.x, r.right()), &to.ys), ..r }
-}
-
-/// `r` with its dragged `edges` snapped to edges running past the cursor `at`, never inverting it.
-fn snap_resized(r: Rect, edges: Edges, at: (i32, i32), to: &snap::Edges, th: i32) -> Rect {
-    let (mut x0, mut y0, mut x1, mut y1) = (r.x, r.y, r.right(), r.bottom());
-    let x = |v: i32| snap::snap_edge(v, (at.1, at.1), &to.xs, th);
-    let y = |v: i32| snap::snap_edge(v, (at.0, at.0), &to.ys, th);
-    if edges.l {
-        x0 = x(x0).min(x1 - 1);
-    }
-    if edges.r {
-        x1 = x(x1).max(x0 + 1);
-    }
-    if edges.t {
-        y0 = y(y0).min(y1 - 1);
-    }
-    if edges.b {
-        y1 = y(y1).max(y0 + 1);
-    }
-    Rect::from_points(x0, y0, x1, y1)
 }
 
 #[cfg(test)]

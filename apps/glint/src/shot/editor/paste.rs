@@ -18,7 +18,6 @@ use super::{Drag, Editor, Event};
 
 /// Pictures the strip shows from the clipboard history, and from the screenshots.
 const FROM_HISTORY: usize = 8;
-const FROM_SHOTS: usize = 6;
 /// The largest a thumbnail gets, in pixels.
 const THUMB: (u32, u32) = (176, 112);
 
@@ -90,12 +89,6 @@ pub(super) fn shrunk(img: &Image, w: u32, h: u32) -> Image {
     Image { w, h, px }
 }
 
-fn is_picture(path: &std::path::Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| ["png", "jpg", "jpeg", "bmp", "gif", "webp"].contains(&e.to_ascii_lowercase().as_str()))
-}
-
 /// Reads the strip's pictures: the clipboard history's, then the latest screenshots', calling
 /// `each` with the list so far after every one (the same picture only once). Blocks: run it
 /// off the UI thread, in a COM apartment.
@@ -113,9 +106,7 @@ pub(crate) fn load_recents(mut each: impl FnMut(&[Recent])) {
             add(&mut out, img, Full::Bytes(Arc::new(bytes)), false);
         }
     }
-    let shots = glint_core::history::recent(64).into_iter().filter(|e| e.kind == glint_core::history::Kind::Shot);
-    let paths = shots.filter_map(|e| e.path).filter(|p| is_picture(p)).take(FROM_SHOTS);
-    for path in paths {
+    for path in glint_core::history::recent_shots() {
         if let Some(img) = std::fs::read(&path).ok().and_then(|b| Image::decode(&b)) {
             add(&mut out, img, Full::File(path), true);
         }
@@ -263,29 +254,13 @@ impl Editor {
     /// The strip: a cell per picture (the clipboard's, then a gap, then the screenshots'), as
     /// many as fit on the monitor.
     pub(super) fn strip_layout(&self) -> (Rect, Vec<(Item, Rect)>) {
-        let (cw, ch) = (self.px(84.0) as i32, self.px(56.0) as i32);
-        let (pad, gap, split) = (self.px(6.0) as i32, self.px(5.0) as i32, self.px(12.0) as i32);
-        let room = self.bar_monitor.w - 2 * pad;
-        let mut x = 0;
-        let mut cells = Vec::new();
-        let mut last_shot = None;
-        for (i, (r, _)) in self.recents.iter().enumerate() {
-            if i > 0 {
-                x += if last_shot != Some(r.shot) { split } else { gap };
-            }
-            if x + cw > room {
-                break;
-            }
-            last_shot = Some(r.shot);
-            cells.push((Item::Recent(i), Rect { x, y: 0, w: cw, h: ch }));
-            x += cw;
-        }
-        // nothing yet: room for the placeholders or the note
-        let w = if cells.is_empty() { self.px(200.0) as i32 } else { x } + 2 * pad;
-        let rect = self.place_panel((w, ch + 2 * pad));
-        for (_, c) in &mut cells {
-            *c = c.offset(rect.x + pad, rect.y + pad);
-        }
+        let (size, cells) = glint_core::markup::toolbar::strip_layout(
+            self.recents.iter().map(|(recent, _)| recent.shot), self.scale, self.bar_monitor.w,
+        );
+        let rect = self.place_panel(size);
+        let cells = cells.into_iter().enumerate()
+            .map(|(index, cell)| (Item::Recent(index), cell.offset(rect.x, rect.y)))
+            .collect();
         (rect, cells)
     }
 

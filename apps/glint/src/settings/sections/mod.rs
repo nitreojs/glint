@@ -2,9 +2,12 @@ use glint_core::config::Config;
 use glint_core::config::audio::{MAX_TRACKS, track_name};
 
 mod about;
+#[cfg(windows)]
 pub(super) mod audio;
 pub(super) mod general;
+#[cfg(windows)]
 pub(super) mod output;
+mod output_page;
 mod recording;
 mod screenshots;
 pub(super) mod toolbar;
@@ -14,25 +17,31 @@ pub(super) mod uploads;
 pub(super) enum Section {
     General,
     Recording,
+    #[cfg(windows)]
     Overlays,
     Audio,
     Screenshots,
     Toolbar,
     Uploads,
     Output,
+    #[cfg(windows)]
     Updates,
     About,
 }
 
-pub(super) const SECTIONS: [Section; 10] = [
+const SECTION_COUNT: usize = if cfg!(windows) { 10 } else { 8 };
+
+pub(super) const SECTIONS: [Section; SECTION_COUNT] = [
     Section::General,
     Section::Recording,
+    #[cfg(windows)]
     Section::Overlays,
     Section::Audio,
     Section::Screenshots,
     Section::Toolbar,
     Section::Uploads,
     Section::Output,
+    #[cfg(windows)]
     Section::Updates,
     Section::About,
 ];
@@ -42,12 +51,14 @@ impl Section {
         match self {
             Section::General => "general",
             Section::Recording => "recording",
+            #[cfg(windows)]
             Section::Overlays => "overlays",
             Section::Audio => "audio",
             Section::Screenshots => "screenshots",
             Section::Toolbar => "toolbar",
             Section::Uploads => "uploads",
             Section::Output => "output",
+            #[cfg(windows)]
             Section::Updates => "updates",
             Section::About => "about",
         }
@@ -84,6 +95,7 @@ impl Section {
                     + n(a.after_trim == b.after_trim)
             }
             // "in the video" is one row for both overlays' modes
+            #[cfg(windows)]
             Section::Overlays => {
                 n(a.click_highlights == b.click_highlights)
                     + n(a.keystrokes == b.keystrokes)
@@ -113,6 +125,7 @@ impl Section {
                     + n(a.upload_proxy == b.upload_proxy)
             }
             Section::Output => n(a.output_dir == b.output_dir) + n(a.file_name == b.file_name),
+            #[cfg(windows)]
             Section::Updates => n(a.update_mode == b.update_mode) + n(a.update_beta == b.update_beta),
             Section::About => 0,
         }
@@ -149,6 +162,7 @@ impl Section {
                 cfg.open_trimmer = d.open_trimmer;
                 cfg.after_trim = d.after_trim;
             }
+            #[cfg(windows)]
             Section::Overlays => {
                 cfg.click_highlights = d.click_highlights;
                 cfg.clicks = d.clicks;
@@ -184,6 +198,7 @@ impl Section {
                 cfg.output_dir = d.output_dir;
                 cfg.file_name = d.file_name;
             }
+            #[cfg(windows)]
             Section::Updates => {
                 cfg.update_mode = d.update_mode;
                 cfg.update_beta = d.update_beta;

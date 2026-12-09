@@ -1,13 +1,35 @@
 use glint_core::config::Config;
 use glint_core::config::hotkeys::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, hotkey_string, parse_hotkey};
 
-pub(super) fn values(cfg: &Config) -> [&str; 4] {
-    [
-        if cfg.screenshot_hotkey == "Ctrl+PrintScreen" { "Ctrl+Shift+4" } else { &cfg.screenshot_hotkey },
-        if cfg.hotkey == "Ctrl+Alt+PrintScreen" { "Ctrl+Alt+Shift+4" } else { &cfg.hotkey },
-        if cfg.monitor_hotkey == "Alt+PrintScreen" { "Ctrl+Shift+3" } else { &cfg.monitor_hotkey },
-        if cfg.fullscreen_hotkey == "PrintScreen" { "Ctrl+Alt+Shift+3" } else { &cfg.fullscreen_hotkey },
-    ]
+#[derive(Clone, Copy)]
+pub(crate) struct Field {
+    pub label: &'static str,
+    pub native_default: &'static str,
+    stored_default: &'static str,
+    field: fn(&mut Config) -> &mut String,
+}
+
+pub(crate) const FIELDS: [Field; 5] = [
+    Field { label: "screenshot", native_default: "Ctrl+Shift+4", stored_default: "Ctrl+PrintScreen", field: |cfg| &mut cfg.screenshot_hotkey },
+    Field { label: "record region", native_default: "Ctrl+Alt+Shift+4", stored_default: "Ctrl+Alt+PrintScreen", field: |cfg| &mut cfg.hotkey },
+    Field { label: "this monitor", native_default: "Ctrl+Shift+3", stored_default: "Alt+PrintScreen", field: |cfg| &mut cfg.monitor_hotkey },
+    Field { label: "all screens", native_default: "Ctrl+Alt+Shift+3", stored_default: "PrintScreen", field: |cfg| &mut cfg.fullscreen_hotkey },
+    Field { label: "pause", native_default: "Ctrl+Alt+Shift+P", stored_default: "Pause", field: |cfg| &mut cfg.pause_hotkey },
+];
+
+impl Field {
+    pub fn edit(self, cfg: &mut Config) -> &mut String {
+        (self.field)(cfg)
+    }
+
+    pub fn display(self, stored: &str) -> &str {
+        if stored == self.stored_default { self.native_default } else { stored }
+    }
+}
+
+pub(crate) fn values(cfg: &Config) -> [&str; 5] {
+    let stored = [&*cfg.screenshot_hotkey, &*cfg.hotkey, &*cfg.monitor_hotkey, &*cfg.fullscreen_hotkey, &*cfg.pause_hotkey];
+    std::array::from_fn(|i| FIELDS[i].display(stored[i]))
 }
 
 fn key_code(key: u32) -> Option<u32> {
@@ -20,7 +42,7 @@ fn key_code(key: u32) -> Option<u32> {
     }
 }
 
-pub(super) fn parse(text: &str) -> Option<(u32, u32, String)> {
+pub(crate) fn parse(text: &str) -> Option<(u32, u32, String)> {
     let (mods, key) = parse_hotkey(text).ok()?;
     if mods == 0 {
         return None;
@@ -35,6 +57,6 @@ pub(super) fn parse(text: &str) -> Option<(u32, u32, String)> {
     Some((code, native, hotkey_string(mods, key)?.replace("Win+", "Cmd+").replace("Alt+", "Option+")))
 }
 
-pub(super) fn bindings(cfg: &Config) -> [(u32, u32, String); 4] {
+pub(super) fn bindings(cfg: &Config) -> [(u32, u32, String); 5] {
     values(cfg).map(|key| parse(key).unwrap_or_default())
 }

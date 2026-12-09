@@ -38,4 +38,17 @@ jobs:
         if: runner.os == 'macOS'
         env:
           MACOSX_DEPLOYMENT_TARGET: '15.2'
-        run: cargo clippy -p glint --locked -- -D warnings
+        run: cargo clippy -p glint -p glint-ui --all-targets --locked -- -D warnings
+      - name: check native macos sources
+        if: runner.os == 'macOS'
+        run: |
+          xcrun clang -x objective-c -fobjc-arc -fblocks -mmacosx-version-min=15.2 \
+            -Wall -Wextra -Werror -fsyntax-only crates/shell/src/macos/*.m
+      - name: test macos gallery
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '15.2'
+        run: cargo test -p glint-ui --lib --locked gallery::
+      - name: build macos app bundle
+        if: runner.os == 'macOS'
+        run: ./tools/macos-app.sh

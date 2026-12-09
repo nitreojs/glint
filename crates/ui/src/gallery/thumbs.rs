@@ -6,17 +6,23 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
+#[cfg(windows)]
+use std::sync::OnceLock;
 
 use eframe::egui::{self, ColorImage};
 use glint_core::clip::math::SECOND;
 use glint_core::gallery::Kind;
 use glint_core::gallery::thumb::{self, Meta};
 use glint_core::log::log;
+#[cfg(windows)]
 use glint_media::clip::media::{self, Com, Gpu};
+#[cfg(windows)]
 use glint_media::image::{ImageFormat, encode};
 
-use super::decode::{Pixels, Wic};
+use super::decode::{Decoder, Pixels};
+#[cfg(all(test, windows))]
+use super::decode::Decoder as Wic;
 use super::play;
 
 /// A thumbnail's shorter side and the most its longer side gets, in pixels.
@@ -62,7 +68,10 @@ pub(super) struct Pool {
 }
 
 pub(super) fn cache_dir(app: &str) -> PathBuf {
+    #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    #[cfg(target_os = "macos")]
+    let base = std::env::home_dir().map(|home| home.join("Library/Caches")).unwrap_or_else(std::env::temp_dir);
     base.join(app).join("thumbs")
 }
 
@@ -153,8 +162,9 @@ fn finished(shared: &(Mutex<Queue>, Condvar), id: u64) {
 }
 
 fn work(shared: &(Mutex<Queue>, Condvar), dir: &Path, tx: &Sender<Done>, ctx: &egui::Context) {
+    #[cfg(windows)]
     let _com = Com::init();
-    let wic = match Wic::new() {
+    let decoder = match Decoder::new() {
         Ok(w) => w,
         Err(e) => return log(&format!("gallery: {e}")),
     };
@@ -162,14 +172,14 @@ fn work(shared: &(Mutex<Queue>, Condvar), dir: &Path, tx: &Sender<Done>, ctx: &e
         let done = match task {
             Task::Full(f) => {
                 let fit = |w: u32, h: u32| fit_into(w, h, f.size);
-                let image = wic.file(&f.path, fit).map(|(p, _)| p.image());
+                let image = decoder.file(&f.path, fit).map(|(p, _)| p.image());
                 if let Err(e) = &image {
                     log(&format!("gallery: {e}"));
                 }
                 Done::Full { id: f.id, image: image.ok() }
             }
             Task::Thumb(job) => {
-                let made = cached(&wic, dir, job.key).map(Ok).unwrap_or_else(|| make(&wic, dir, &job));
+                let made = cached(&decoder, dir, job.key).map(Ok).unwrap_or_else(|| make(&decoder, dir, &job));
                 finished(shared, job.id);
                 match made {
                     Ok((pixels, meta)) => Done::Thumb { id: job.id, image: Some(pixels.image()), meta },
@@ -188,16 +198,21 @@ fn work(shared: &(Mutex<Queue>, Condvar), dir: &Path, tx: &Sender<Done>, ctx: &e
 }
 
 /// The GPU the gallery decodes recordings on, thumbnails and previews alike.
+#[cfg(windows)]
 struct Shared(Option<Gpu>);
 
 // SAFETY: a DXGI device manager is made to hand one device to readers on any thread (each locks it
 // while it works), and the device under it is multithread protected
+#[cfg(windows)]
 unsafe impl Send for Shared {}
+#[cfg(windows)]
 unsafe impl Sync for Shared {}
 
+#[cfg(windows)]
 static GPU: OnceLock<Shared> = OnceLock::new();
 
 /// The GPU to decode recordings on; `None` decodes them in software. The calling thread needs COM.
+#[cfg(windows)]
 pub(super) fn gpu() -> Option<&'static Gpu> {
     GPU.get_or_init(|| Shared(Gpu::new().map_err(|e| log(&format!("gallery: recordings decode in software: {e}"))).ok())).0.as_ref()
 }
@@ -211,32 +226,34 @@ fn fit_into(w: u32, h: u32, size: (u32, u32)) -> (u32, u32) {
 /// `job`'s thumbnail from the cache in `dir`, made and cached when it isn't there yet, on the
 /// calling thread (which needs COM).
 pub(super) fn one(dir: &Path, job: &Job) -> Result<(ColorImage, Meta), String> {
-    let wic = Wic::new()?;
+    let decoder = Decoder::new()?;
     let _ = std::fs::create_dir_all(dir);
-    let (pixels, meta) = cached(&wic, dir, job.key).map(Ok).unwrap_or_else(|| make(&wic, dir, job))?;
+    let (pixels, meta) = cached(&decoder, dir, job.key).map(Ok).unwrap_or_else(|| make(&decoder, dir, job))?;
     Ok((pixels.image(), meta))
 }
 
-fn cached(wic: &Wic, dir: &Path, key: u64) -> Option<(Pixels, Meta)> {
+fn cached(decoder: &Decoder, dir: &Path, key: u64) -> Option<(Pixels, Meta)> {
     let bytes = std::fs::read(dir.join(thumb::file_name(key))).ok()?;
     let (meta, image) = thumb::unpack(&bytes)?;
-    Some((wic.memory(image).ok()?, meta))
+    Some((decoder.memory(image).ok()?, meta))
 }
 
 /// `key`'s cached thumbnail in `dir` as big as fits in `size`, on the calling thread (which needs
 /// COM); `None` while it isn't made yet.
+#[cfg(windows)]
 pub(super) fn cached_within(dir: &Path, key: u64, size: (u32, u32)) -> Option<Pixels> {
     let bytes = std::fs::read(dir.join(thumb::file_name(key))).ok()?;
     let (_, image) = thumb::unpack(&bytes)?;
-    Wic::new().ok()?.memory_fit(image, |w, h| fit_into(w, h, size)).ok()
+    Decoder::new().ok()?.memory_fit(image, |w, h| fit_into(w, h, size)).ok()
 }
 
 /// The first frame as an on-screen thumbnail and its native drag image. The calling thread needs COM.
+#[cfg(windows)]
 pub fn drag_preview(path: &Path, size: (u32, u32)) -> Result<(ColorImage, glint_shell::drag::Image), String> {
     let fit = |w, h| fit_into(w, h, size);
     let pixels = match Kind::of(path) {
         Some(Kind::Recording) => recording(path, |_| 0, fit)?.0,
-        Some(Kind::Gif | Kind::Shot) => Wic::new()?.file(path, fit)?.0,
+        Some(Kind::Gif | Kind::Shot) => Decoder::new()?.file(path, fit)?.0,
         None => return Err("no preview for this file type".into()),
     };
     let (w, h) = (pixels.w, pixels.h);
@@ -246,6 +263,7 @@ pub fn drag_preview(path: &Path, size: (u32, u32)) -> Result<(ColorImage, glint_
     Ok((image, glint_shell::drag::Image { w, h, bgra: pixels.bgra, hold }))
 }
 
+#[cfg(windows)]
 fn recording(
     path: &Path,
     at: impl FnOnce(i64) -> i64,
@@ -263,16 +281,41 @@ fn recording(
     Ok((Pixels::opaque(s.size.0, s.size.1, s.bgrx), meta))
 }
 
-fn make(wic: &Wic, dir: &Path, job: &Job) -> Result<(Pixels, Meta), String> {
+#[cfg(target_os = "macos")]
+fn recording(
+    path: &Path,
+    at: impl FnOnce(i64) -> i64,
+    fit: impl FnOnce(u32, u32) -> (u32, u32),
+) -> Result<(Pixels, Meta), String> {
+    use glint_shell::macos::media::VideoReader;
+    let duration_ms = glint_core::record::mp4::duration_ms(path).unwrap_or_default();
+    let time = (at(i64::from(duration_ms) * 10_000) / 10_000).max(0) as u64;
+    let reader = VideoReader::new(path, (0, 0))?;
+    let frame = reader.frame(time, false)?;
+    let (width, height) = (frame.width, frame.height);
+    let mut rgba = frame.bgra;
+    for px in rgba.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    let source = image::RgbaImage::from_raw(width, height, rgba).ok_or("invalid video frame")?;
+    let (w, h) = fit(width, height);
+    let mut bgra = image::imageops::resize(&source, w, h, image::imageops::FilterType::Triangle).into_raw();
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    Ok((Pixels { w, h, bgra }, Meta { width, height, duration_ms, alpha: false }))
+}
+
+fn make(decoder: &Decoder, dir: &Path, job: &Job) -> Result<(Pixels, Meta), String> {
     let fit = |w, h| thumb::size_for(w, h, SHORT, LONG);
     let (pixels, meta) = match job.kind {
         Kind::Shot => {
-            let (p, (width, height)) = wic.file(&job.path, fit)?;
+            let (p, (width, height)) = decoder.file(&job.path, fit)?;
             let alpha = p.alpha();
             (p, Meta { width, height, duration_ms: 0, alpha })
         }
         Kind::Gif => {
-            let (p, (width, height)) = wic.file(&job.path, fit)?;
+            let (p, (width, height)) = decoder.file(&job.path, fit)?;
             let alpha = p.alpha();
             (p, Meta { width, height, duration_ms: play::gif_length(&job.path), alpha })
         }
@@ -288,10 +331,28 @@ fn make(wic: &Wic, dir: &Path, job: &Job) -> Result<(Pixels, Meta), String> {
 
 /// Writes the thumbnail next to its final name and renames it in, so no reader sees half of it.
 fn store(dir: &Path, key: u64, pixels: &Pixels, meta: Meta) {
-    let format = if meta.alpha { ImageFormat::Png } else { ImageFormat::Jpg };
-    let encoded = match encode(&pixels.argb(), pixels.w, pixels.h, meta.alpha, format, 85) {
-        Ok(e) => e,
-        Err(e) => return log(&format!("gallery: can't encode a thumbnail: {e}")),
+    #[cfg(windows)]
+    let encoded = {
+        let format = if meta.alpha { ImageFormat::Png } else { ImageFormat::Jpg };
+        match encode(&pixels.argb(), pixels.w, pixels.h, meta.alpha, format, 85) {
+            Ok(e) => e,
+            Err(e) => return log(&format!("gallery: can't encode a thumbnail: {e}")),
+        }
+    };
+    #[cfg(target_os = "macos")]
+    let encoded = {
+        let mut rgba = pixels.bgra.clone();
+        for px in rgba.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        let mut bytes = Vec::new();
+        let encoded = image::ImageEncoder::write_image(
+            image::codecs::png::PngEncoder::new(&mut bytes), &rgba, pixels.w, pixels.h, image::ExtendedColorType::Rgba8,
+        );
+        if let Err(error) = encoded {
+            return log(&format!("gallery: can't encode a thumbnail: {error}"));
+        }
+        bytes
     };
     let file = dir.join(thumb::file_name(key));
     let tmp = file.with_extension("tmp");
@@ -315,7 +376,7 @@ pub(super) fn sweep(dir: &Path, live: HashSet<u64>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 

@@ -5,7 +5,7 @@ mod log;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use eframe::egui::{self, Align2, Color32, Id, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use glint_core::config::Config;
 use glint_core::diagnostics::{Category, Event, Level};
 use glint_core::format::human_duration;
@@ -13,13 +13,22 @@ use glint_core::gallery::Maker;
 use glint_core::gallery::source::AMBER;
 use glint_core::icon::icon_rgba;
 use glint_core::paths::appdata;
-use glint_shell::{clipboard, explorer};
+#[cfg(windows)]
+use eframe::egui::Id;
+#[cfg(windows)]
+use glint_shell::clipboard;
+#[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+#[cfg(windows)]
 use windows::Win32::Foundation::HWND;
 
 use self::log::{Entry, Filter, Snapshot, Watch};
-use crate::widgets::{self, BAR_H, Kind, Look, TitleAction, button, mono, sans, semibold};
-use crate::{theme, window};
+use crate::widgets::{self, Kind, Look, button, mono, sans, semibold};
+#[cfg(windows)]
+use crate::widgets::{BAR_H, TitleAction};
+use crate::theme;
+#[cfg(windows)]
+use crate::window;
 
 pub const ARG: &str = "--diagnostics";
 const ROW: f32 = 34.0;
@@ -31,6 +40,7 @@ const LEVELS: [(Option<Level>, &str); 5] = [
     (Some(Level::Success), "successes"), (Some(Level::Info), "information"),
 ];
 
+#[cfg(windows)]
 pub fn open(app: Maker) {
     if !window::quiet() && let Some(hwnd) = window::find(&title(app)) {
         window::bring_forward(hwnd);
@@ -43,33 +53,40 @@ pub fn open(app: Maker) {
 
 pub fn run(app: Maker) {
     let title = title(app);
+    #[cfg(windows)]
     if !window::quiet() && let Some(hwnd) = window::find(&title) {
         window::bring_forward(hwnd);
         return;
     }
     let accents = [Config::load().unwrap_or_default().accent_rgb(), AMBER];
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(&title)
+        .with_inner_size([900.0, 550.0])
+        .with_min_inner_size([530.0, 420.0])
+        .with_icon(egui::IconData { rgba: icon_rgba(64, accents[app as usize]), width: 64, height: 64 });
+    #[cfg(windows)]
+    let viewport = viewport.with_decorations(false).with_transparent(window::transparent()).with_active(!window::quiet());
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(&title)
-            .with_inner_size([900.0, 550.0])
-            .with_min_inner_size([530.0, 420.0])
-            .with_decorations(false)
-            .with_transparent(window::transparent())
-            .with_active(!window::quiet())
-            .with_icon(egui::IconData { rgba: icon_rgba(64, accents[app as usize]), width: 64, height: 64 }),
+        viewport,
         centered: true,
         ..Default::default()
     };
     let _ = eframe::run_native(&title, options, Box::new(move |cc| {
         theme::fonts(&cc.egui_ctx);
+        #[cfg(windows)]
         let hwnd = match cc.window_handle().map(|h| h.as_raw()) {
             Ok(RawWindowHandle::Win32(h)) => Some(HWND(h.hwnd.get() as _)),
             _ => None,
         };
+        #[cfg(windows)]
         if let Some(hwnd) = hwnd {
             window::frameless(hwnd, true);
         }
-        Ok(Box::new(Inspector::new(hwnd, app, accents, &cc.egui_ctx)))
+        Ok(Box::new(Inspector::new(
+            #[cfg(windows)]
+            hwnd,
+            app, accents, &cc.egui_ctx,
+        )))
     }));
 }
 
@@ -89,6 +106,7 @@ enum Line {
 }
 
 struct Inspector {
+    #[cfg(windows)]
     hwnd: Option<HWND>,
     started_by: Maker,
     app: Maker,
@@ -111,11 +129,13 @@ struct Inspector {
 }
 
 impl Inspector {
-    fn new(hwnd: Option<HWND>, app: Maker, accents: [[u8; 3]; 2], ctx: &egui::Context) -> Self {
+    fn new(#[cfg(windows)] hwnd: Option<HWND>, app: Maker, accents: [[u8; 3]; 2], ctx: &egui::Context) -> Self {
         let path = path(app, false);
         let watch = log::watch(path.clone(), ctx.clone());
         Self {
-            hwnd, started_by: app, app, accents, styled: None, keyboard: false, previous: false, path,
+            #[cfg(windows)]
+            hwnd,
+            started_by: app, app, accents, styled: None, keyboard: false, previous: false, path,
             watch, loaded: false, snapshot: Snapshot::default(), filter: Filter::default(),
             oldest_first: false, rows: Vec::new(), count: 0, selected: None, context: None,
             scroll: true, feedback: None,
@@ -260,9 +280,16 @@ impl Inspector {
             let result = std::env::current_exe().and_then(|exe| Command::new(exe).arg("--settings").spawn());
             self.feedback = result.err().map(|error| (format!("couldn’t open settings: {error}"), true));
         } else {
+            #[cfg(target_os = "macos")]
+            {
+                self.feedback = Some(("Afterglow settings are available on Windows".into(), true));
+            }
+            #[cfg(windows)]
+            {
             use glint_shell::afterglow::{MAIN_CLASS, WM_OPEN_SETTINGS};
             let sent = glint_shell::window::post(MAIN_CLASS, WM_OPEN_SETTINGS, 0);
             self.feedback = (!sent).then(|| ("open Afterglow from the tray, then go to settings → video".into(), true));
+            }
         }
     }
 
@@ -391,7 +418,7 @@ impl Inspector {
                         && button(ui, look, "show in folder", Kind::Secondary, 28.0, true).clicked()
                     {
                         if file.is_file() {
-                            explorer::reveal(file);
+                            self.feedback = glint_shell::files::reveal(file).err().map(|error| (error, true));
                         } else {
                             self.feedback = Some(("the clip has been moved or deleted".into(), true));
                         }
@@ -400,17 +427,23 @@ impl Inspector {
                         && button(ui, look, "open output folder", Kind::Secondary, 28.0, true).clicked()
                     {
                         self.feedback = if folder.is_dir() {
-                            Command::new("explorer.exe").arg(folder).spawn().err()
+                            glint_shell::files::open_path(folder).err()
                                 .map(|error| (format!("couldn’t open the output folder: {error}"), true))
                         } else {
                             Some(("the output folder isn’t available".into(), true))
                         };
                     }
                     if button(ui, look, "copy details", Kind::Text, 28.0, true).clicked() {
-                        self.feedback = Some(match clipboard::copy_text(self.hwnd, &entry.raw) {
+                        #[cfg(windows)]
+                        { self.feedback = Some(match clipboard::copy_text(self.hwnd, &entry.raw) {
                             Ok(()) => ("copied event details".into(), false),
                             Err(error) => (format!("couldn’t copy details: {error}"), true),
-                        });
+                        }); }
+                        #[cfg(target_os = "macos")]
+                        {
+                            ui.ctx().copy_text(entry.raw.clone());
+                            self.feedback = Some(("copied event details".into(), false));
+                        }
                     }
                 });
                 if entry.level == Level::Error && self.context.is_none() {
@@ -440,12 +473,14 @@ impl eframe::App for Inspector {
         [0.0; 4]
     }
 
+    #[cfg(windows)]
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         window::closing();
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(windows)]
         window::shots(&ctx);
         self.poll();
         let light = ctx.system_theme() == Some(egui::Theme::Light);
@@ -462,18 +497,27 @@ impl eframe::App for Inspector {
             }
         });
         let look = Look { p, keyboard: self.keyboard };
+        #[cfg(windows)]
         let radius = window::radius(&ctx);
+        #[cfg(target_os = "macos")]
+        let radius = 0;
         let full = ui.max_rect();
         ui.painter().rect_filled(full, radius, p.side);
-        let bar = Rect::from_min_size(full.min, vec2(full.width(), BAR_H));
-        let focused = ctx.input(|input| input.viewport().focused).unwrap_or(true);
-        let active = widgets::anim(ui, Id::unique("diagnostics-active"), focused, 0.15);
-        match widgets::title_bar(ui, &look, bar, self.started_by.name(), "diagnostics", active, radius) {
-            TitleAction::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
-            TitleAction::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            TitleAction::None => {}
-        }
-        let tools = Rect::from_min_max(pos2(full.left() + 14.0, bar.bottom() + 7.0), pos2(full.right() - 14.0, full.bottom()));
+        #[cfg(windows)]
+        let top = {
+            let bar = Rect::from_min_size(full.min, vec2(full.width(), BAR_H));
+            let focused = ctx.input(|input| input.viewport().focused).unwrap_or(true);
+            let active = widgets::anim(ui, Id::unique("diagnostics-active"), focused, 0.15);
+            match widgets::title_bar(ui, &look, bar, self.started_by.name(), "diagnostics", active, radius) {
+                TitleAction::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                TitleAction::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                TitleAction::None => {}
+            }
+            bar.bottom()
+        };
+        #[cfg(target_os = "macos")]
+        let top = full.top();
+        let tools = Rect::from_min_max(pos2(full.left() + 14.0, top + 7.0), pos2(full.right() - 14.0, full.bottom()));
         let mut toolbar = ui.new_child(UiBuilder::new().max_rect(tools));
         self.toolbar(&mut toolbar, &look);
         let top = toolbar.min_rect().bottom() + 10.0;
@@ -492,6 +536,7 @@ impl eframe::App for Inspector {
             self.list(ui, &look, Rect::from_min_max(content.min, pos2(content.right(), split - 6.0)));
             self.details(ui, &look, Rect::from_min_max(pos2(content.left() + 6.0, split + 12.0), content.max));
         }
+        #[cfg(windows)]
         window::border(ui, full, p.line2);
     }
 }

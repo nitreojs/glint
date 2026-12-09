@@ -109,63 +109,69 @@ fn status() -> Option<String> {
             None => env!("CARGO_PKG_VERSION").to_string(),
         },
         State::Selecting(_) => "picking a region".to_string(),
-        State::Countdown { left, .. } => format!("starting in {left}"),
-        State::Recording { rec, size, .. } => {
+        State::Countdown(super::Countdown { left, .. }) => format!("starting in {left}"),
+        State::Recording(super::Recording { rec, size, .. }) => {
             let what = if rec.paused() { "paused" } else { "recording" };
             format!("{what} · {}×{}", size.0, size.1)
         }
-        State::Stopping { .. } => "saving…".to_string(),
+        State::Saving(_) => "saving…".to_string(),
+        State::Editing(never) | State::Starting(never) => match *never {},
     })
 }
 
 pub(super) fn show_menu(hwnd: HWND, keyboard: bool) {
     let Some((counting, paused, busy, keys, accent)) = with_app(|a| {
         let paused = match &a.state {
-            State::Recording { rec, .. } => Some(rec.paused()),
+            State::Recording(super::Recording { rec, .. }) => Some(rec.paused()),
             _ => None,
         };
-        let counting = matches!(a.state, State::Countdown { .. });
-        let busy = matches!(a.state, State::Stopping { .. } | State::Selecting(_));
+        let counting = matches!(a.state, State::Countdown(_));
+        let busy = a.state.is_busy();
         let keys = [&a.hotkey, &a.shot_hotkey, &a.full_hotkey, &a.monitor_hotkey, &a.pause_hotkey].map(Clone::clone);
         (counting, paused, busy, keys, a.cfg.accent_rgb())
     }) else {
         return;
     };
     let [hotkey, shot_hotkey, full_hotkey, monitor_hotkey, pause_hotkey] = keys;
-    let recording = counting || paused.is_some();
-    let record = match (counting, recording) {
-        (true, _) => Item::command(ID_RECORD, "cancel countdown").glyph(Glyph::Clear),
-        (false, true) => Item::command(ID_RECORD, "stop recording").glyph(Glyph::Stop).accented(),
-        (false, false) => Item::command(ID_RECORD, "record region").glyph(Glyph::Record).accented(),
-    };
-    let mut items = vec![record.keys(hotkey.as_deref()).enabled(!busy)];
-    if let Some(p) = paused {
-        let pause = if p { Item::command(ID_PAUSE, "resume").glyph(Glyph::Play) } else { Item::command(ID_PAUSE, "pause").glyph(Glyph::Pause) };
-        items.push(pause.keys(pause_hotkey.as_deref()));
-    }
-    let can_shoot = !busy && !recording;
-    items.extend([
-        Item::command(ID_SHOT, "screenshot").glyph(Glyph::Region).keys(shot_hotkey.as_deref()).enabled(can_shoot),
-        Item::command(ID_SHOT_ALL, "all screens").glyph(Glyph::Screens).keys(full_hotkey.as_deref()).enabled(can_shoot),
-        Item::command(ID_SHOT_MONITOR, "this monitor").glyph(Glyph::Monitor).keys(monitor_hotkey.as_deref()).enabled(can_shoot),
-        Item::separator(),
-    ]);
     let last = history::last_recording();
     let recent = history::recent(RECENT);
-    items.push(Item::command(ID_TRIM, "trim last recording").glyph(Glyph::Trim).enabled(last.is_some()));
-    let recent_items = if recent.is_empty() { Vec::new() } else { recent_menu(&recent) };
-    items.extend([
-        Item::command(ID_GALLERY, "gallery").glyph(Glyph::Gallery),
-        Item::submenu("recent", recent_items).glyph(Glyph::Recent),
-        Item::command(ID_FOLDER, "open folder").glyph(Glyph::Folder),
-        Item::command(ID_SETTINGS, "settings").glyph(Glyph::Settings),
-        Item::command(ID_LOG, "diagnostics").glyph(Glyph::Log),
-        Item::separator(),
-    ]);
-    if let Some(v) = with_app(|a| a.update.ready_version()).flatten() {
-        items.push(Item::command(ID_UPDATE, "restart to update").glyph(Glyph::Update).accented().hint(Some(&v)));
-    }
-    items.push(Item::command(ID_EXIT, "quit").glyph(Glyph::Quit));
+    let update = with_app(|a| a.update.ready_version()).flatten();
+    let items = crate::menu::items(crate::menu::MenuState {
+        busy,
+        recording: paused.is_some(),
+        countdown: counting,
+        paused,
+        record_window: false,
+        trim: Some(last.is_some()),
+        gallery: true,
+        recent: !recent.is_empty(),
+        update: update.is_some(),
+    }).into_iter().map(|item| {
+        use crate::menu::Command::*;
+        let label = item.label;
+        let command = |id, glyph| Item::command(id, label).glyph(glyph).enabled(item.enabled);
+        match item.command {
+            Record => {
+                let glyph = if counting { Glyph::Clear } else if paused.is_some() { Glyph::Stop } else { Glyph::Record };
+                let record = command(ID_RECORD, glyph).keys(hotkey.as_deref());
+                if counting { record } else { record.accented() }
+            }
+            Pause => command(ID_PAUSE, if paused == Some(true) { Glyph::Play } else { Glyph::Pause }).keys(pause_hotkey.as_deref()),
+            Region => command(ID_SHOT, Glyph::Region).keys(shot_hotkey.as_deref()),
+            AllScreens => command(ID_SHOT_ALL, Glyph::Screens).keys(full_hotkey.as_deref()),
+            Monitor => command(ID_SHOT_MONITOR, Glyph::Monitor).keys(monitor_hotkey.as_deref()),
+            Trim => command(ID_TRIM, Glyph::Trim),
+            Gallery => command(ID_GALLERY, Glyph::Gallery),
+            Recent => Item::submenu(label, if recent.is_empty() { Vec::new() } else { recent_menu(&recent) }).glyph(Glyph::Recent),
+            Folder => command(ID_FOLDER, Glyph::Folder),
+            Settings => command(ID_SETTINGS, Glyph::Settings),
+            Diagnostics => command(ID_LOG, Glyph::Log),
+            Update => command(ID_UPDATE, Glyph::Update).accented().hint(update.as_deref()),
+            Quit => command(ID_EXIT, Glyph::Quit),
+            Separator => Item::separator(),
+            RecordWindow => unreachable!("record window is not a windows menu command"),
+        }
+    }).collect();
     let header = Header { title: "glint".into(), status: status().unwrap_or_default() };
     let menu = Menu { accent, header: Some(header), items };
     let Some(cmd) = menu::track(hwnd, &menu, keyboard, status) else { return };
@@ -174,7 +180,7 @@ pub(super) fn show_menu(hwnd: HWND, keyboard: bool) {
             with_app(|a| a.toggle(false));
         }
         ID_PAUSE => {
-            with_app(|a| a.toggle_pause());
+            with_app(|a| a.capture_command(crate::session::Command::Pause));
         }
         ID_SHOT => {
             with_app(|a| a.toggle(true));

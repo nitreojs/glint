@@ -4,19 +4,27 @@ use eframe::egui::{Id, Ui};
 use glint_core::config::{Config, Expiry};
 use glint_core::upload::proxy::{self, Setting};
 use glint_core::upload::{BUILT_IN, custom};
+#[cfg(windows)]
 use glint_shell::net::proxy::describe_system;
 use glint_ui::widgets::{self, Kind, Look, hint, row, toggle_row};
+#[cfg(windows)]
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+#[cfg(windows)]
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+#[cfg(windows)]
 use windows::Win32::UI::Shell::{
     FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
 };
+#[cfg(windows)]
 use windows::core::w;
 
+#[cfg(windows)]
 use crate::app::ipc;
+#[cfg(windows)]
 use glint_shell::explorer::documents;
 use crate::settings::SettingsApp;
 
+#[cfg(windows)]
 fn pick_sxcu() -> Vec<PathBuf> {
     let mut paths = Vec::new();
     unsafe {
@@ -41,6 +49,16 @@ fn pick_sxcu() -> Vec<PathBuf> {
         }
     }
     paths
+}
+
+#[cfg(target_os = "macos")]
+fn pick_sxcu() -> Vec<PathBuf> {
+    glint_shell::macos::pick_files("sxcu")
+}
+
+#[cfg(target_os = "macos")]
+fn describe_system() -> String {
+    "uses the proxy in macos network settings".into()
 }
 
 /// The picked host in one line: links are public, so that comes first.
@@ -206,12 +224,14 @@ impl SettingsApp {
                 Err(e) => self.uploaders.note = Some((e, true)),
             }
         }
+        #[cfg(windows)]
         let sharex = documents().and_then(custom::sharex_config);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if widgets::button(ui, look, "import .sxcu…", Kind::Secondary, 28.0, true).clicked() {
                 self.import_files();
             }
+            #[cfg(windows)]
             if let Some(config) = &sharex
                 && widgets::button(ui, look, "import from sharex", Kind::Secondary, 28.0, true).clicked()
             {

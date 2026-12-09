@@ -11,6 +11,7 @@
 use std::cell::RefCell;
 
 use glint_core::geom::rect::Rect;
+use glint_core::markup::selection::{LOUPE_CELLS as CELLS, beside};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::Graphics::Gdi::*;
@@ -31,8 +32,6 @@ impl Aids {
     }
 }
 
-/// Magnified pixels across and down; odd, so one sits in the middle.
-const CELLS: i32 = 15;
 /// The magnifier's border: 1 px black around 1 px white, like the selection's ring.
 const BORDER: i32 = 2;
 /// How much of the dash colour covers the screen under the crosshair, out of 256.
@@ -347,18 +346,6 @@ fn minus(line: Rect, hole: Option<Rect>) -> Vec<Rect> {
         [Rect { h: cut.y - line.y, ..line }, Rect { y: cut.bottom(), h: line.bottom() - cut.bottom(), ..line }]
     };
     pieces.into_iter().filter(|p| p.w > 0 && p.h > 0).collect()
-}
-
-/// Where a `len` long box goes on one axis: `gap` past the pixel at `p`, before it if `before`,
-/// on the other side where it doesn't fit inside `lo..hi`, pushed inside if neither side fits.
-fn beside(p: i32, len: i32, gap: i32, before: bool, (lo, hi): (i32, i32)) -> i32 {
-    let (ahead, behind) = (p + 1 + gap, p - gap - len);
-    let (fits_ahead, fits_behind) = (ahead + len <= hi, behind >= lo);
-    match (before, fits_ahead, fits_behind) {
-        (false, true, _) | (true, true, false) => ahead,
-        (true, _, true) | (false, false, true) => behind,
-        _ => ahead.min(hi - len).max(lo),
-    }
 }
 
 /// Paints the aids in `shown` that fall in `rp`, each pixel once: `base(hdc, r, org)` draws what's

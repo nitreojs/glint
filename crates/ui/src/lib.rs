@@ -2,9 +2,7 @@
 pub mod audio;
 #[cfg(windows)]
 pub mod capture;
-#[cfg(windows)]
 pub mod diagnostics;
-#[cfg(windows)]
 pub mod gallery;
 pub mod naming;
 pub mod screenshot;

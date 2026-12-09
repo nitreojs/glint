@@ -135,8 +135,20 @@ if a previous ad-hoc build still appears enabled after changing the signing iden
 
 look for the glint icon in the menu bar. when a screen capture needs permission, glint opens screen & system audio recording in system settings. allow glint there and reopen it. microphone access is needed only if you turn on the microphone in recording settings.
 
-- `ctrl+shift+4` selects a screenshot region. `ctrl+shift+3` captures the monitor under the pointer. add `option` to capture all displays and open a preview.
-- `ctrl+option+shift+4` selects a recording region. press the same shortcut again to stop. use **record window…** in the menu for a single window.
+- `ctrl+shift+4` selects a screenshot region. the editor stays on the frozen screen with its toolbar next to the selection. drag the selection handles to reframe, or use the toolbar to draw, add text, or blur part of the image. `enter` uses your screenshot settings, `cmd+c` copies, `cmd+s` saves, and `esc` closes the editor.
+- `ctrl+shift+3` captures the monitor under the pointer. add `option` to capture all displays and open a preview.
+- `ctrl+option+shift+4` selects a recording region. press the same shortcut again to stop. use **record window…** in the menu for a single window. a countdown can be set in recording settings. pause or resume with **ctrl+option+shift+p**. system sound and the microphone are saved as separate tracks.
 - screenshots can go to the clipboard, disk, or both. recordings save to mp4. the default folder is `~/Pictures/glint`. **recent** in the menu opens saved captures.
 
-macos support covers capture, the menu bar, hotkeys, and settings. the annotation and video editors, gallery, uploads, updater, and afterglow are still windows-only.
+macos support covers capture, screenshot editing, the menu bar, hotkeys, settings, diagnostics, and the gallery. the screenshot toolbar, selection geometry and snapping, magnifier placement, undo history, clipboard strip layout, and blur/pixelate brushes share code with windows. the clipboard strip shows the current clipboard image and recent glint screenshots. the crosshair and pixel magnifier can be turned on in general settings. **draw first** and **pin to screen** are available on macos. settings, diagnostics, and gallery use the same views on both platforms. on macos, gallery recordings open in the system player. gallery files can be dragged out, and screenshots and recordings can be uploaded using the same upload settings. the video editor, updater, and afterglow are still windows-only.
+
+the same script can package a notarized release. use a developer id application certificate and a `notarytool` keychain profile. use a separate target directory to keep the development app and its screen recording grant.
+
+```sh
+GLINT_TARGET_DIR="$PWD/target/distribution" \
+  GLINT_SIGN_IDENTITY="Developer ID Application: …" \
+  GLINT_NOTARY_PROFILE="glint-release" \
+  ./tools/macos-app.sh release
+```
+
+the notarized zip is written under `target/distribution/macos`. set `GLINT_MACOS_TARGET` to `aarch64-apple-darwin` or `x86_64-apple-darwin` to build for a specific architecture.

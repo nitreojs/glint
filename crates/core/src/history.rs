@@ -82,6 +82,19 @@ pub fn recent(n: usize) -> Vec<Entry> {
     read(&file()).into_iter().rev().filter(|e| e.url.is_some() || e.exists()).take(n).collect()
 }
 
+pub fn recent_shots() -> impl Iterator<Item = PathBuf> {
+    recent(64)
+        .into_iter()
+        .filter(|entry| entry.kind == Kind::Shot)
+        .filter_map(|entry| entry.path)
+        .filter(|path| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ["png", "jpg", "jpeg", "bmp", "gif", "webp"].contains(&ext.to_ascii_lowercase().as_str()))
+        })
+        .take(6)
+}
+
 pub fn last_recording() -> Option<PathBuf> {
     read(&file()).into_iter().rev().find(|e| e.kind == Kind::Recording && e.is_mp4() && e.exists())?.path
 }

@@ -98,15 +98,8 @@ impl Editor {
     }
 
     /// A `w`×`h` panel next to the bar, on the side away from the selection, on the bar's monitor.
-    pub(super) fn place_panel(&self, (w, h): (i32, i32)) -> Rect {
-        let (b, m, gap) = (self.bar, self.bar_monitor, self.px(6.0) as i32);
-        let below = self.below_bar();
-        let mut y = if below { b.bottom() + gap } else { b.y - gap - h };
-        if y < m.y || y + h > m.bottom() {
-            y = if below { b.y - gap - h } else { b.bottom() + gap };
-        }
-        let x = (b.x + b.w / 2 - w / 2).clamp(m.x, (m.right() - w).max(m.x));
-        Rect { x, y, w, h }
+    pub(super) fn place_panel(&self, size: (i32, i32)) -> Rect {
+        glint_core::markup::toolbar::place_panel(self.bar, self.bar_monitor, self.below_bar(), size, self.px(6.0) as i32)
     }
 
     /// The panel's box and its buttons.

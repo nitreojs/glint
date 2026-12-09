@@ -17,6 +17,7 @@ use glint_core::history;
 use glint_core::log::log;
 use glint_core::paths::appdata;
 use glint_core::record::mp4;
+#[cfg(windows)]
 use glint_shell::explorer::{documents, videos};
 
 use super::play;
@@ -66,15 +67,24 @@ impl Library {
 /// Where each app's captures are: `own`'s always, the other's once it ran here.
 pub fn sources(own: Maker) -> Vec<Source> {
     let appdata = appdata();
+    #[cfg(windows)]
     let user = |name: &str| std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join(name);
     Maker::ALL
         .into_iter()
         .filter(|&m| m == own || m.installed(&appdata))
         .map(|m| {
-            Source::read(m, &appdata, || match m {
+            #[cfg(windows)]
+            return Source::read(m, &appdata, || match m {
                 Maker::Glint => documents().unwrap_or_else(|| user("Documents")).join("glint"),
                 Maker::Afterglow => videos().unwrap_or_else(|| m.dir(&appdata)).join("afterglow"),
-            })
+            });
+            #[cfg(target_os = "macos")]
+            {
+                let home = std::env::home_dir().unwrap_or_else(std::env::temp_dir);
+                let mut source = Source::read(m, &appdata, || home.join("Pictures").join(m.name()));
+                source.root = home.join(source.root.strip_prefix("~").unwrap_or(&source.root));
+                source
+            }
         })
         .collect()
 }

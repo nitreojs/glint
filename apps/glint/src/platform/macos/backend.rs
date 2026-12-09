@@ -2,8 +2,8 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 
 use glint_core::config::audio::SourceKind;
-use glint_core::config::{CodecName, Config, ShotFormat};
-use glint_shell::macos::{self as shell, Action, Image, RecordingEvent, RecordingOptions};
+use glint_core::config::{CodecName, Config, ShotFormat, ShotStyle};
+use glint_shell::macos::{self as shell, Action, Image, RecordingEvent, RecordingOptions, ShotOptions};
 
 use crate::output::ScreenshotImage;
 use crate::platform::{Clipboard, RecorderBackend, RecordingSession, ScreenCapture, ScreenshotTarget};
@@ -20,7 +20,13 @@ impl ScreenCapture for MacCapture {
             ScreenshotTarget::Monitor => Action::Monitor,
             ScreenshotTarget::AllScreens => Action::AllScreens,
         };
-        shell::shot(action, cfg.screenshot_cursor, self.0);
+        let options = ShotOptions {
+            cursor: cfg.screenshot_cursor,
+            draw_first: cfg.screenshot_style == ShotStyle::Sharex,
+            crosshair: cfg.crosshair,
+            magnifier: cfg.magnifier,
+        };
+        shell::shot(action, options, self.0);
         Ok(())
     }
 }
@@ -67,6 +73,8 @@ impl RecorderBackend for MacRecorder<'_> {
         };
         let options = RecordingOptions {
             fps: cfg.fps,
+            countdown: cfg.countdown,
+            quality: cfg.quality,
             cursor: cfg.draw_cursor,
             audio: enabled(SourceKind::Desktop),
             mic: enabled(SourceKind::Mic),
