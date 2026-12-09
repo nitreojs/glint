@@ -2,6 +2,17 @@ pub mod palette;
 pub mod selection;
 pub mod toolbar;
 
+/// What the shot does when it's finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    /// Enter / done: whatever the settings say (copy, save or both).
+    Default,
+    Copy,
+    Save,
+    Upload,
+    Pin,
+}
+
 use crate::geom::rect::Rect;
 
 pub const PALETTE: [[u8; 3]; 5] = [

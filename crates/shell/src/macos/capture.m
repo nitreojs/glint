@@ -41,14 +41,12 @@ static GlintEditorArea pixel_rect(NSRect rect, NSRect frame, NSSize pixels) {
     };
 }
 
-void *glint_mac_snap_targets(NSRect frame, NSSize pixels) {
-    NSMutableData *screens = [NSMutableData data];
+static void target_rects(NSRect frame, NSSize pixels, GlintReadTarget read, void *context) {
     for (NSScreen *screen in NSScreen.screens) {
         if (NSIsEmptyRect(NSIntersectionRect(screen.frame, frame))) continue;
         GlintEditorArea area = pixel_rect(screen.frame, frame, pixels);
-        [screens appendBytes:&area length:sizeof(area)];
+        read(context, true, area);
     }
-    NSMutableData *windows = [NSMutableData data];
     CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
     NSArray *info = CFBridgingRelease(CGWindowListCopyWindowInfo(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
@@ -57,14 +55,51 @@ void *glint_mac_snap_targets(NSRect frame, NSSize pixels) {
             || [window[(id)kCGWindowLayer] intValue] != 0
             || [window[(id)kCGWindowAlpha] doubleValue] < 0.1) continue;
         CGRect bounds;
-        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) continue;
+        CFDictionaryRef extent = (__bridge CFDictionaryRef)window[(id)kCGWindowBounds];
+        if (!extent || !CGRectMakeWithDictionaryRepresentation(extent, &bounds)) continue;
         NSRect rect = NSMakeRect(bounds.origin.x, top - CGRectGetMaxY(bounds), bounds.size.width, bounds.size.height);
         if (NSIsEmptyRect(NSIntersectionRect(rect, frame))) continue;
         GlintEditorArea area = pixel_rect(rect, frame, pixels);
-        [windows appendBytes:&area length:sizeof(area)];
+        read(context, false, area);
     }
+}
+
+typedef struct {
+    void *screens;
+    void *windows;
+} GlintSnapRects;
+
+static void append_snap_rect(void *context, bool screen, GlintEditorArea area) {
+    GlintSnapRects *rects = context;
+    NSMutableData *data = (__bridge NSMutableData *)(screen ? rects->screens : rects->windows);
+    [data appendBytes:&area length:sizeof(area)];
+}
+
+void *glint_mac_snap_targets(NSRect frame, NSSize pixels) {
+    NSMutableData *screens = [NSMutableData data], *windows = [NSMutableData data];
+    GlintSnapRects rects = { (__bridge void *)screens, (__bridge void *)windows };
+    target_rects(frame, pixels, append_snap_rect, &rects);
     return glint_editor_snap_new(windows.bytes, windows.length / sizeof(GlintEditorArea),
         screens.bytes, screens.length / sizeof(GlintEditorArea));
+}
+
+bool glint_mac_editor_geometry(const GlintShotRegion *shot, uint32_t width, uint32_t height,
+    GlintEditorGeometry *out, GlintReadTarget read, void *context) {
+    NSPanel *panel = shot ? (__bridge NSPanel *)shot->panel : nil;
+    if (!panel) return false;
+    NSRect frame = panel.frame;
+    if (NSIsEmptyRect(frame)) return false;
+    NSSize pixels = NSMakeSize(width, height);
+    NSPoint mouse = NSEvent.mouseLocation;
+    NSRect selected = shot->region;
+    double sx = width / NSWidth(frame), sy = height / NSHeight(frame);
+    int32_t x = lround(NSMinX(selected) * sx), y = lround(NSMinY(selected) * sy);
+    out->region = (GlintEditorArea){ x, y, lround(NSMaxX(selected) * sx) - x, lround(NSMaxY(selected) * sy) - y };
+    out->desktop = (GlintPinLocation){ frame.origin.x, frame.origin.y, frame.size.width, frame.size.height };
+    out->pointer = (GlintEditorPixel){ lround((mouse.x - NSMinX(frame)) * sx), lround((NSMaxY(frame) - mouse.y) * sy) };
+    out->options = shot->options;
+    target_rects(frame, pixels, read, context);
+    return true;
 }
 
 NSPoint glint_mac_aid_corner(NSRect selection, NSPoint cursor, bool left, bool top) {

@@ -79,7 +79,11 @@ fn handle_shot(result: Result<Option<Image<'_>>, String>) {
             && target == ScreenshotTarget::Region
         {
             app.set_state(State::Editing(target));
-            image.edit(&app.cfg.toolbar, app.cfg.toolbar_keys, handle_edit);
+            let create = |setup| crate::shot::editor::macos::create(setup, &app.cfg.toolbar, app.cfg.toolbar_keys);
+            if let Err(error) = image.edit(create, handle_edit) {
+                app.set_state(State::Idle);
+                show_error(&error);
+            }
             return;
         }
         app.set_state(State::Idle);

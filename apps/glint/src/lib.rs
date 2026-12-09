@@ -12,7 +12,6 @@ mod output;
 mod session;
 pub mod platform;
 pub mod settings;
-#[cfg(windows)]
 mod shot;
 mod upload;
 

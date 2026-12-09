@@ -2,7 +2,7 @@ use glint_core::geom::rect::Rect;
 use glint_core::markup::{Brush, box_blur, paint_brush, pixelate};
 
 use super::marks::Mark;
-use glint_shell::gfx::Dib;
+use super::native::Surface as Dib;
 
 /// Applies a blur / pixelate mark to `dib`, which shows the screen area `sel`.
 pub(super) fn apply_effect(dib: &mut Dib, m: &Mark, sel: Rect, scale: f32) {

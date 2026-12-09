@@ -35,26 +35,26 @@ use glint_core::config::toolbar::{Slot, ToolKeys};
 use glint_core::geom::rect::Rect;
 use glint_core::geom::snap;
 use glint_core::markup::selection::{snap_moved, snap_resized};
-use glint_media::rect::WinRect;
-use windows::Win32::Foundation::RECT;
-use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
-use windows::Win32::UI::WindowsAndMessaging::{
-    IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
-};
-use windows::core::PCWSTR;
+use crate::shot::CursorImage;
+use native::{Cursor, Surface as Dib, ring};
 
-use crate::platform::cursor::CursorImage;
-use glint_shell::gfx::Dib;
-use crate::platform::rect::ring;
-
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod checks;
 mod effects;
+#[cfg(windows)]
+mod fonts;
+#[cfg(target_os = "macos")]
+#[path = "fonts_macos.rs"]
 mod fonts;
 mod marks;
+mod native;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
 mod palette;
 mod paste;
 mod render;
+#[cfg(windows)]
+pub(crate) use render::DIM;
 mod text;
 mod textbar;
 mod toolbar;
@@ -63,8 +63,11 @@ mod typing;
 use marks::{Edges, Grip, Ink, MIN_SIDE, Mark, PALETTE, Sprite, Strength, TOOLS, Tool, dist, resize, shift_within};
 use palette::{Part, Picker};
 use paste::{Clip, Load};
+#[cfg(windows)]
 pub(crate) use fonts::{start as start_fonts, unwake as unwake_fonts, wake as wake_on_fonts, woken as fonts_seen};
-pub(crate) use paste::{Recent, load_recents};
+pub(crate) use paste::Recent;
+#[cfg(windows)]
+pub(crate) use paste::load_recents;
 use text::{Style, Typesetter};
 use textbar::{FRAME, FontPicker, Panel};
 use toolbar::{Item, nearest};
@@ -77,16 +80,7 @@ const WHEEL_DELTA: i32 = 120;
 const VK_TAB: u32 = 0x09;
 const SUMMON_REACH: f32 = 120.0;
 
-/// What the shot does when it's finished.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Output {
-    /// Enter / done: whatever the settings say (copy, save or both).
-    Default,
-    Copy,
-    Save,
-    Upload,
-    Pin,
-}
+pub(crate) use glint_core::markup::Output;
 
 pub(crate) enum Event {
     None,
@@ -95,20 +89,20 @@ pub(crate) enum Event {
     Cancel,
 }
 
-fn edge_cursor(e: Edges) -> PCWSTR {
+fn edge_cursor(e: Edges) -> Cursor {
     match (e.l || e.r, e.t || e.b) {
-        (true, true) if (e.l && e.t) || (e.r && e.b) => IDC_SIZENWSE,
-        (true, true) => IDC_SIZENESW,
-        (true, false) => IDC_SIZEWE,
-        _ => IDC_SIZENS,
+        (true, true) if (e.l && e.t) || (e.r && e.b) => Cursor::DownRight,
+        (true, true) => Cursor::UpRight,
+        (true, false) => Cursor::Horizontal,
+        _ => Cursor::Vertical,
     }
 }
 
-fn grip_cursor(grip: Option<Grip>) -> PCWSTR {
+fn grip_cursor(grip: Option<Grip>) -> Cursor {
     match grip {
         Some(Grip::Edge(e)) => edge_cursor(e),
-        Some(Grip::From | Grip::To) => IDC_CROSS,
-        None => IDC_SIZEALL,
+        Some(Grip::From | Grip::To) => Cursor::Cross,
+        None => Cursor::Move,
     }
 }
 
@@ -182,6 +176,7 @@ pub(crate) struct Frame {
     pick: Option<Rect>,
     ink: Vec<Rect>,
     rev: u64,
+    #[cfg(windows)]
     marks: u64,
     chrome: Vec<Rect>,
     look: Look,
@@ -267,9 +262,11 @@ pub(crate) struct Editor {
     previews: u64,
     /// The last damage found an animation running.
     animated: Cell<bool>,
+    #[cfg(windows)]
     back: Option<Dib>,
     /// Toolbar cells (client coordinates).
     cells: Vec<(Item, Rect)>,
+    bar_dividers: Vec<(i32, i32)>,
     pub bar: Rect,
     pill: Option<(Rect, Item, String)>,
     /// Canvas mode: the toolbar is at the mouse instead of docked at the top of its monitor.
@@ -358,8 +355,10 @@ impl Editor {
             frame: FRAME,
             previews: 0,
             animated: Cell::new(false),
+            #[cfg(windows)]
             back: None,
             cells: Vec::new(),
+            bar_dividers: Vec::new(),
             bar: Rect::default(),
             pill: None,
             summoned: false,
@@ -418,6 +417,7 @@ impl Editor {
 
     /// The cursor as it was on screen, with its hotspot at `at` (client coordinates): a mark that
     /// can be moved, resized or deleted like the ones the cursor tool adds. Not an undo step.
+    #[cfg(windows)]
     pub(crate) fn add_cursor(&mut self, image: Arc<CursorImage>, at: (i32, i32)) {
         let at = (at.0 as f32, at.1 as f32);
         self.marks.push(Mark::Cursor { at, sprite: Sprite(image), size: 100.0 });
@@ -428,10 +428,12 @@ impl Editor {
         self.tool.is_some_and(Tool::picks_rects)
     }
 
+    #[cfg(windows)]
     pub(crate) fn set_element(&mut self, element: Option<Rect>) {
         self.element = element;
     }
 
+    #[cfg(windows)]
     pub(crate) fn refresh_pick(&mut self) -> Event {
         if self.drag.is_some() {
             return Event::None;
@@ -445,10 +447,12 @@ impl Editor {
     }
 
     /// The marks changed since `before` was taken: anything drawn from them is stale.
+    #[cfg(windows)]
     pub(crate) fn marks_changed(&self, before: &Frame) -> bool {
         self.marks_rev != before.marks
     }
 
+    #[cfg(windows)]
     pub(crate) fn has_marks(&self) -> bool {
         !self.marks.is_empty()
     }
@@ -477,6 +481,7 @@ impl Editor {
     }
 
     /// Everything the editor draws.
+    #[cfg(windows)]
     pub(crate) fn extent(&self) -> Vec<Rect> {
         let mut v = vec![self.drawn()];
         v.extend(self.picked_extent());
@@ -530,6 +535,7 @@ impl Editor {
     }
 
     /// The font thread read the families or loaded one: the font list shows them.
+    #[cfg(windows)]
     pub(crate) fn fonts_changed(&self) -> Event {
         if self.fonts_open.is_some() { Event::Repaint } else { Event::None }
     }
@@ -572,6 +578,7 @@ impl Editor {
             pick: self.pick,
             ink: self.ink(),
             rev: self.rev,
+            #[cfg(windows)]
             marks: self.marks_rev,
             chrome: self.chrome(),
             look: self.look(),
@@ -602,7 +609,7 @@ impl Editor {
         }
         if now.pick != before.pick {
             for r in before.pick.into_iter().chain(now.pick) {
-                v.extend(pick_ring(r).iter().map(Rect::from_win));
+                v.extend(ring(r, r.inflate(-2)));
             }
         }
         // a running animation moves with time, not with the call: every frame repaints the chrome
@@ -659,10 +666,15 @@ impl Editor {
     }
 
     fn tip(&self, item: Item) -> Option<String> {
-        match (item, self.current()) {
+        let tooltip = match (item, self.current()) {
             (Item::Size(n), Some((_, s, _))) => Some(format!("{}  ·  {}", s.name, s.presets[n])),
             (Item::Tool(t), _) => Some(toolbar::tool_tip(t, self.keys.0[t as usize])),
             _ => item.tip().map(str::to_owned),
+        };
+        if cfg!(target_os = "macos") {
+            tooltip.map(|text| text.replace("Ctrl+", "Cmd+"))
+        } else {
+            tooltip
         }
     }
 
@@ -781,30 +793,30 @@ impl Editor {
             .find(|&i| self.marks[i].hit(at, self.scale))
     }
 
-    pub(crate) fn cursor(&self, p: (i32, i32)) -> PCWSTR {
+    pub(crate) fn cursor(&self, p: (i32, i32)) -> Cursor {
         match &self.drag {
-            Some(Drag::Mark { .. }) => return IDC_CROSS,
+            Some(Drag::Mark { .. }) => return Cursor::Cross,
             Some(Drag::Edit { grip, .. }) => return grip_cursor(*grip),
-            Some(Drag::Select) => return IDC_IBEAM,
-            Some(Drag::Color { .. }) => return IDC_CROSS,
+            Some(Drag::Select) => return Cursor::Text,
+            Some(Drag::Color { .. }) => return Cursor::Cross,
             _ => {}
         }
         match self.hit(p) {
-            Hit::Bar(_) => IDC_HAND,
+            Hit::Bar(_) => Cursor::Hand,
             Hit::Grip(grip) => grip_cursor(Some(grip)),
             Hit::Handle(e) => edge_cursor(e),
-            Hit::Mark(i) if self.picked == Some(i) => IDC_SIZEALL,
-            Hit::Mark(i) if self.tool == Some(Tool::Text) && matches!(self.marks[i], Mark::Text { .. }) => IDC_IBEAM,
-            Hit::Mark(_) => IDC_HAND,
-            Hit::Typing => IDC_IBEAM,
+            Hit::Mark(i) if self.picked == Some(i) => Cursor::Move,
+            Hit::Mark(i) if self.tool == Some(Tool::Text) && matches!(self.marks[i], Mark::Text { .. }) => Cursor::Text,
+            Hit::Mark(_) => Cursor::Hand,
+            Hit::Typing => Cursor::Text,
             Hit::Inside => match self.tool {
-                Some(Tool::Text) => IDC_IBEAM,
-                Some(Tool::Image) => IDC_ARROW,
-                Some(_) => IDC_CROSS,
-                None if self.selected => IDC_SIZEALL,
-                None => IDC_ARROW,
+                Some(Tool::Text) => Cursor::Text,
+                Some(Tool::Image) => Cursor::Arrow,
+                Some(_) => Cursor::Cross,
+                None if self.selected => Cursor::Move,
+                None => Cursor::Arrow,
             },
-            Hit::Outside => IDC_ARROW,
+            Hit::Outside => Cursor::Arrow,
         }
     }
 
@@ -848,7 +860,7 @@ impl Editor {
 
     /// Whether a press at `p` completes a double-click.
     fn double_click(&mut self, p: (i32, i32)) -> bool {
-        let window = Duration::from_millis(unsafe { GetDoubleClickTime() } as u64);
+        let window = native::double_click_time();
         let slop = self.px(4.0) as i32;
         let double = self
             .last_click
@@ -1523,11 +1535,7 @@ fn far(r: Rect, (x, y): (i32, i32), reach: f32) -> bool {
     dx.hypot(dy) > reach
 }
 
-fn pick_ring(r: Rect) -> [RECT; 4] {
-    ring(r, r.inflate(-2))
-}
-
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use glint_shell::gfx::Painter;

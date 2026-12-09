@@ -6,19 +6,19 @@ pub(super) use glint_core::markup::selection::{Edges, GRIPS, edge_point, resize,
 use glint_core::markup::{self, HIGHLIGHTER_ALPHA, arrow_head, brush_radius};
 pub(super) use glint_core::markup::toolbar::{TOOLS, Tool};
 pub(super) use glint_core::markup::Strength;
-use glint_shell::paste::Image;
-use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use super::native::Image;
+use super::native::PaintColor;
 
 use super::text::{Back, Style, Typesetter, outline};
-use crate::platform::cursor::CursorImage;
-use glint_shell::gfx::{Canvas, Dib, rgba};
+use crate::shot::CursorImage;
+use super::native::{Canvas, Surface as Dib, rgba};
 
 /// A mark's colour: one of the palette's, or a custom one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Ink(pub(super) [u8; 3]);
 
 impl Ink {
-    pub(super) fn d2d(self) -> D2D1_COLOR_F {
+    pub(super) fn paint(self) -> PaintColor {
         let [r, g, b] = self.0;
         rgba(r, g, b, 1.0)
     }
@@ -29,7 +29,7 @@ impl Ink {
     }
 
     /// The letters that sit on it.
-    pub(super) fn ink_on(self) -> D2D1_COLOR_F {
+    pub(super) fn ink_on(self) -> PaintColor {
         if self.light() { STEP_INK } else { rgba(255, 255, 255, 1.0) }
     }
 }
@@ -38,7 +38,7 @@ impl Ink {
 pub(super) const PALETTE: [Ink; 5] = [
     Ink(markup::PALETTE[0]), Ink(markup::PALETTE[1]), Ink(markup::PALETTE[2]), Ink(markup::PALETTE[3]), Ink(markup::PALETTE[4]),
 ];
-pub(super) const STEP_INK: D2D1_COLOR_F = rgba(20, 20, 24, 1.0);
+pub(super) const STEP_INK: PaintColor = rgba(20, 20, 24, 1.0);
 pub(super) const MIN_SIDE: i32 = 3;
 
 /// A cursor picture shared by its marks and their undo copies; equal only to itself.
@@ -476,14 +476,14 @@ pub(super) fn draw_mark(
         Mark::Stroke { highlight, points, color, width } => {
             let pts: Vec<(f32, f32)> = points.iter().map(|&p| at(p)).collect();
             let a = if *highlight { HIGHLIGHTER_ALPHA } else { 1.0 };
-            c.polyline(&pts, ink_width(*width, scale), D2D1_COLOR_F { a, ..color.d2d() });
+            c.polyline(&pts, ink_width(*width, scale), PaintColor { a, ..color.paint() });
         }
         Mark::Arrow { from, to, color, width } => {
-            arrow(c, at(*from), at(*to), ink_width(*width, scale), color.d2d())
+            arrow(c, at(*from), at(*to), ink_width(*width, scale), color.paint())
         }
         Mark::Rectangle { rect, color, width } => {
             let (x, y) = at((rect.x as f32, rect.y as f32));
-            c.rect_outline(x, y, rect.w as f32, rect.h as f32, ink_width(*width, scale), color.d2d());
+            c.rect_outline(x, y, rect.w as f32, rect.h as f32, ink_width(*width, scale), color.paint());
         }
         Mark::Eraser { rect, fill } => {
             let (x, y) = at((rect.x as f32, rect.y as f32));
@@ -491,7 +491,7 @@ pub(super) fn draw_mark(
             c.fill(x, y, rect.w as f32, rect.h as f32, rgb);
         }
         Mark::Text { at: corner, text, color, size, style, width, height, .. } => {
-            fonts.draw(c, text, style, size * scale, (*width, *height), at(*corner), color.d2d(), color.ink_on());
+            fonts.draw(c, text, style, size * scale, (*width, *height), at(*corner), color.paint(), color.ink_on());
         }
         Mark::Step { at: centre, tail, color, r, .. } => {
             let o = at(*centre);
@@ -500,10 +500,10 @@ pub(super) fn draw_mark(
                 let len = dist(o, t);
                 if len > *r {
                     let from = (o.0 + (t.0 - o.0) * r / len, o.1 + (t.1 - o.1) * r / len);
-                    arrow(c, from, t, tail_width(*r), color.d2d());
+                    arrow(c, from, t, tail_width(*r), color.paint());
                 }
             }
-            c.circle(o, *r, color.d2d());
+            c.circle(o, *r, color.paint());
             let ink = color.ink_on();
             fonts.draw_centred(c, &step.to_string(), r * 1.15, o, ink);
         }
@@ -543,7 +543,7 @@ pub(super) fn draw_mark(
 }
 
 /// A shaft with a filled head whose size follows the stroke width.
-pub(super) fn arrow(c: &Canvas, from: (f32, f32), to: (f32, f32), width: f32, color: D2D1_COLOR_F) {
+pub(super) fn arrow(c: &Canvas, from: (f32, f32), to: (f32, f32), width: f32, color: PaintColor) {
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);
     let len = (dx * dx + dy * dy).sqrt();
     if len < 1.0 {

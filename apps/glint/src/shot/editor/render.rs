@@ -1,26 +1,29 @@
 use glint_core::geom::outline::{Sides, inward, outer};
 use glint_core::geom::rect::Rect;
+#[cfg(windows)]
 use glint_media::rect::WinRect;
-use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
-use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
-    BLACK_BRUSH, BitBlt, CombineRgn, CreateRectRgn, DeleteObject, ExtSelectClipRgn, FillRect, GdiFlush, GetStockObject,
+    BLACK_BRUSH, BitBlt, CombineRgn, CreateRectRgn, DeleteObject, ExtSelectClipRgn, FillRect, GetStockObject,
     HBRUSH, HDC, RGN_AND, RGN_OR, RestoreDC, SRCCOPY, SaveDC, WHITE_BRUSH,
 };
 
 use super::effects::apply_effect;
 use super::marks::{Edges, GRIPS, Mark, draw_mark, edge_point, numbered};
+use super::native::{Canvas, PaintColor, Painter, Surface as Dib, UiFont, copy_area, draw_area, rgba, ring};
 use super::text::Typesetter;
 use super::toolbar::{BAR_BG, WHITE};
 use super::textbar::Panel;
-use super::{Drag, Editor, hull};
-use crate::picker::DIM;
-use glint_shell::gfx::{Canvas, Dib, Painter, rgba};
-use crate::platform::rect::ring;
+use super::{Drag, Editor};
+#[cfg(windows)]
+use super::hull;
 
-const GRIP_EDGE: D2D1_COLOR_F = rgba(20, 20, 24, 0.9);
+pub(crate) const DIM: u32 = 150;
+const BLACK: PaintColor = rgba(0, 0, 0, 1.0);
+const OPAQUE_WHITE: PaintColor = rgba(255, 255, 255, 1.0);
+const GRIP_EDGE: PaintColor = rgba(20, 20, 24, 0.9);
 /// Selected text, over the letters.
-const SELECTED: D2D1_COLOR_F = rgba(10, 132, 255, 0.38);
+const SELECTED: PaintColor = rgba(10, 132, 255, 0.38);
 
 impl Editor {
     /// Brings `view` and the pills' placement up to date. `bright` is the frozen screen. Returns
@@ -29,7 +32,7 @@ impl Editor {
         &mut self,
         bright: &Dib,
         painter: &Painter,
-        font: &IDWriteTextFormat,
+        font: &UiFont,
     ) -> Result<Vec<Rect>, String> {
         if self.view_dirty {
             self.render_view(bright, painter, None)?;
@@ -42,7 +45,7 @@ impl Editor {
     }
 
     /// Places the tooltip; returns the pixels that changed.
-    pub(crate) fn render_chrome(&mut self, painter: &Painter, font: &IDWriteTextFormat) -> Vec<Rect> {
+    pub(crate) fn render_chrome(&mut self, painter: &Painter, font: &UiFont) -> Vec<Rect> {
         let mut moved = Vec::new();
         let want = self.pill_text();
         if self.pill.as_ref().map(|(_, item, text)| (*item, text)) != want.as_ref().map(|(item, text)| (*item, text)) {
@@ -65,10 +68,7 @@ impl Editor {
         let fresh = self.base.as_ref().is_some_and(|(r, fx, _)| *r == s && fx.iter().eq(committed()));
         if !fresh {
             let mut base = Dib::new(s.w, s.h)?;
-            unsafe {
-                let _ = BitBlt(base.dc, 0, 0, s.w, s.h, Some(bright.dc), s.x, s.y, SRCCOPY);
-                let _ = GdiFlush();
-            }
+            copy_area(&mut base, bright, (0, 0), s);
             for m in committed() {
                 apply_effect(&mut base, m, s, self.scale);
             }
@@ -84,10 +84,7 @@ impl Editor {
         }
         let l = r.offset(-s.x, -s.y);
         let view = self.view.as_mut().expect("allocated above");
-        unsafe {
-            let _ = BitBlt(view.dc, l.x, l.y, l.w, l.h, Some(base.dc), l.x, l.y, SRCCOPY);
-            let _ = GdiFlush();
-        }
+        copy_area(view, base, (l.x, l.y), l);
         // a grab being dragged only shows its source's outline
         let drawing = match &self.drag {
             Some(Drag::Mark { mark, .. }) if !matches!(mark, Mark::Grab { .. }) => Some(mark),
@@ -104,11 +101,8 @@ impl Editor {
         });
         let (shapes, scale, fonts) = (self.marks.iter().chain(drawing), self.scale, &self.fonts);
         let shift = (-r.x as f32, -r.y as f32);
-        painter.draw_on(view.dc, l.to_win(), |c| draw_shapes(c, shapes, shift, scale, fonts, bright))?;
+        draw_area(painter, view, l, |c| draw_shapes(c, shapes, shift, scale, fonts, bright))?;
         if let Some(cut) = &self.cutout {
-            unsafe {
-                let _ = GdiFlush();
-            }
             let (src, dst) = (base.pixels(), view.pixels_mut());
             rows_outside(r.intersect(&self.sel).unwrap_or_default(), cut, |y, x0, x1| {
                 let span = index(s, y, x0)..index(s, y, x1);
@@ -119,32 +113,30 @@ impl Editor {
     }
 
     /// The whole client area with every mark: what a re-pick shows.
+    #[cfg(windows)]
     pub(crate) fn flattened(&self, bright: &Dib, painter: &Painter) -> Result<Dib, String> {
         let a = self.area;
         let mut out = Dib::new(a.w, a.h)?;
-        unsafe {
-            let _ = BitBlt(out.dc, 0, 0, a.w, a.h, Some(bright.dc), a.x, a.y, SRCCOPY);
-            let _ = GdiFlush();
-        }
+        copy_area(&mut out, bright, (0, 0), a);
         for m in self.marks.iter().filter(|m| m.is_effect()) {
             apply_effect(&mut out, m, a, self.scale);
         }
         let shift = (-a.x as f32, -a.y as f32);
-        painter.draw(&out, |c| draw_shapes(c, self.marks.iter(), shift, self.scale, &self.fonts, bright))?;
-        unsafe {
-            let _ = GdiFlush();
-        }
+        draw_area(painter, &mut out, Rect { x: 0, y: 0, ..a }, |c| {
+            draw_shapes(c, self.marks.iter(), shift, self.scale, &self.fonts, bright)
+        })?;
         Ok(out)
     }
 
     /// Paints the editor's part of `rp` over `dim`, composed off-screen so each window pixel is written once.
+    #[cfg(windows)]
     pub(crate) fn paint(
         &mut self,
         hdc: HDC,
         rp: Rect,
         dim: &Dib,
         painter: &Painter,
-        font: &IDWriteTextFormat,
+        font: &UiFont,
     ) -> Result<(), String> {
         let extent = self.extent();
         let hit = extent[1..].iter().filter(|r| r.intersect(&rp).is_some());
@@ -175,118 +167,120 @@ impl Editor {
     }
 
     /// Draws the scene and selection onto `dc`, which shows client `area`, without editor chrome.
+    #[cfg(windows)]
     pub(crate) unsafe fn draw_canvas(
-        &self,
-        dc: HDC,
-        area: Rect,
-        rp: Rect,
-        painter: &Painter,
+        &self, dc: HDC, area: Rect, rp: Rect, painter: &Painter,
     ) -> Result<(), String> {
-        let local = |r: Rect| r.offset(-area.x, -area.y);
-        let visible = |r: Rect| r.intersect(&rp).is_some();
-        unsafe {
-            let (white, black) = (HBRUSH(GetStockObject(WHITE_BRUSH).0), HBRUSH(GetStockObject(BLACK_BRUSH).0));
-            if let Some(v) = &self.view {
-                let visible = self.drawn().intersect(&self.area).and_then(|r| r.intersect(&area));
-                if let Some(r) = visible {
-                    let dst = local(r);
-                    let _ = BitBlt(dc, dst.x, dst.y, r.w, r.h, Some(v.dc), r.x - self.area.x, r.y - self.area.y, SRCCOPY);
-                }
+        if let Some(view) = &self.view
+            && let Some(r) = self.drawn().intersect(&self.area).and_then(|r| r.intersect(&area))
+        {
+            unsafe {
+                let _ = BitBlt(dc, r.x - area.x, r.y - area.y, r.w, r.h, Some(view.dc),
+                    r.x - self.area.x, r.y - self.area.y, SRCCOPY);
             }
-            if self.selected {
-                // 1 px white inside 1 px black, outside the shot like the picker, except on
-                // sides at the edge of its monitors, where it goes just inside.
-                let o = local(outer(self.sel, inward(self.sel, &self.monitors, 2), 2));
-                for (outer, inner, brush) in [(o.inflate(-1), o.inflate(-2), white), (o, o.inflate(-1), black)] {
-                    for e in ring(outer, inner) {
-                        FillRect(dc, &e, brush);
-                    }
-                }
-                // Handles at the corners and edge midpoints.
-                let hs = self.px(7.0) as i32;
-                let sides = inward(self.sel, &self.monitors, hs / 2 + 1);
-                for e in GRIPS {
-                    let outer = local(handle_box(self.sel, e, hs, sides));
-                    FillRect(dc, &outer.to_win(), black);
-                    FillRect(dc, &outer.inflate(-1).to_win(), white);
-                }
-            }
-            if let Some(r) = self.pick {
-                let r = local(r);
-                for (outer, inner, brush) in [(r, r.inflate(-1), black), (r.inflate(-1), r.inflate(-2), white)] {
-                    for e in ring(outer, inner) {
-                        FillRect(dc, &e, brush);
-                    }
-                }
-            }
-            if let Some(m) = self.picked_mark() {
-                if let Mark::Stroke { .. } | Mark::Text { .. } | Mark::Step { .. } | Mark::Cursor { .. } = m {
-                    dashed_box(dc, local(self.outline(m)), white, black, self.px(4.0) as i32);
-                }
-                for r in self.selection_rects().into_iter().filter(|r| visible(*r)) {
-                    let (w, h) = (r.w as f32, r.h as f32);
-                    painter.draw_on(dc, local(r).to_win(), |c| c.fill(0.0, 0.0, w, h, SELECTED))?;
-                }
-                if let Some(c) = self.caret_rect() {
-                    FillRect(dc, &local(c).inflate(1).to_win(), black);
-                    FillRect(dc, &local(c).to_win(), white);
-                }
-                let (r, edge) = (4.5 * self.scale, 1.5 * self.scale);
-                for (_, q) in self.grips_of(m) {
-                    let gb = self.grip_box(q);
-                    if visible(gb) {
-                        let at = (q.0 - gb.x as f32, q.1 - gb.y as f32);
-                        painter.draw_on(dc, local(gb).to_win(), |c| {
-                            c.circle(at, r + edge, GRIP_EDGE);
-                            c.circle(at, r, WHITE);
-                        })?;
-                    }
-                }
-            }
-            Ok(())
         }
+        self.draw_handles(&WindowTarget { dc, origin: area, painter }, rp)
     }
 
-    /// Draws the toolbar and the pills onto `dc`, which shows client `area`; those not reaching
-    /// `rp` are skipped.
+    #[cfg(windows)]
     pub(crate) fn draw_chrome(
-        &self,
-        dc: HDC,
-        area: Rect,
-        rp: Rect,
-        painter: &Painter,
-        font: &IDWriteTextFormat,
+        &self, dc: HDC, area: Rect, rp: Rect, painter: &Painter, font: &UiFont,
     ) -> Result<(), String> {
-        let local = |r: Rect| r.offset(-area.x, -area.y);
+        self.draw_controls(&WindowTarget { dc, origin: area, painter }, rp, font)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn paint_macos(&self, canvas: &Canvas, dirty: Rect, font: &UiFont) -> Result<(), String> {
+        if let Some(view) = &self.view
+            && let Some(part) = self.area.intersect(&dirty)
+        {
+            let ix = index(self.area, part.y, part.x);
+            canvas.opaque_image(&view.pixels()[ix..], view.w as usize, (part.w as u32, part.h as u32),
+                [part.x as f32, part.y as f32, part.w as f32, part.h as f32]);
+        }
+        self.draw_handles(canvas, dirty)?;
+        self.draw_controls(canvas, dirty, font)
+    }
+
+    fn draw_handles(&self, target: &impl Target, rp: Rect) -> Result<(), String> {
+        let visible = |r: Rect| r.intersect(&rp).is_some();
+        let outline = |outer: Rect, inner: Rect, color| {
+            for strip in ring(outer, inner) {
+                target.solid(strip, color);
+            }
+        };
+        if self.selected {
+            let o = outer(self.sel, inward(self.sel, &self.monitors, 2), 2);
+            outline(o.inflate(-1), o.inflate(-2), OPAQUE_WHITE);
+            outline(o, o.inflate(-1), BLACK);
+            let hs = self.px(7.0) as i32;
+            let sides = inward(self.sel, &self.monitors, hs / 2 + 1);
+            for e in GRIPS {
+                let outer = handle_box(self.sel, e, hs, sides);
+                target.solid(outer, BLACK);
+                target.solid(outer.inflate(-1), OPAQUE_WHITE);
+            }
+        }
+        if let Some(r) = self.pick {
+            outline(r, r.inflate(-1), BLACK);
+            outline(r.inflate(-1), r.inflate(-2), OPAQUE_WHITE);
+        }
+        if let Some(m) = self.picked_mark() {
+            if let Mark::Stroke { .. } | Mark::Text { .. } | Mark::Step { .. } | Mark::Cursor { .. } = m {
+                dashed_box(target, self.outline(m), self.px(4.0) as i32);
+            }
+            for r in self.selection_rects().into_iter().filter(|r| visible(*r)) {
+                target.layer(r, |canvas| canvas.fill(0.0, 0.0, r.w as f32, r.h as f32, SELECTED))?;
+            }
+            if let Some(caret) = self.caret_rect() {
+                target.solid(caret.inflate(1), BLACK);
+                target.solid(caret, OPAQUE_WHITE);
+            }
+            let (r, edge) = (4.5 * self.scale, 1.5 * self.scale);
+            for (_, q) in self.grips_of(m) {
+                let bounds = self.grip_box(q);
+                if visible(bounds) {
+                    let at = (q.0 - bounds.x as f32, q.1 - bounds.y as f32);
+                    target.layer(bounds, |canvas| {
+                        canvas.circle(at, r + edge, GRIP_EDGE);
+                        canvas.circle(at, r, WHITE);
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_controls(&self, target: &impl Target, rp: Rect, font: &UiFont) -> Result<(), String> {
         let visible = |r: Rect| r.intersect(&rp).is_some();
         if visible(self.bar) {
-            painter.draw_on(dc, local(self.bar).to_win(), |c| self.draw_bar(c))?;
+            target.layer(self.bar, |canvas| self.draw_bar(canvas))?;
         }
         if let Some((panel, rect, cells)) = self.panel_layout()
             && visible(rect)
         {
-            painter.draw_on(dc, local(rect).to_win(), |c| match panel {
-                Panel::Text => self.draw_text_bar(c, rect, &cells),
-                Panel::Strip => self.draw_strip(c, rect, &cells),
+            target.layer(rect, |canvas| match panel {
+                Panel::Text => self.draw_text_bar(canvas, rect, &cells),
+                Panel::Strip => self.draw_strip(canvas, rect, &cells),
             })?;
         }
         if let Some(list) = self.font_list()
             && visible(list.rect)
         {
-            painter.draw_on(dc, local(list.rect).to_win(), |c| self.draw_font_list(c, &list))?;
+            target.layer(list.rect, |canvas| self.draw_font_list(canvas, &list))?;
         }
-        if let Some(l) = self.picker_layout()
-            && visible(l.rect)
+        if let Some(layout) = self.picker_layout()
+            && visible(layout.rect)
         {
-            painter.draw_on(dc, local(l.rect).to_win(), |c| self.draw_picker(c, &l))?;
+            target.layer(layout.rect, |canvas| self.draw_picker(canvas, &layout))?;
         }
         if let Some((r, _, text)) = &self.pill
             && visible(*r)
         {
             let (w, h, pad) = (r.w as f32, r.h as f32, self.px(10.0));
-            painter.draw_on(dc, local(*r).to_win(), |c| {
-                c.round_rect(0.0, 0.0, w, h, h / 2.0, BAR_BG);
-                c.text(text, font, [pad, 0.0, w - pad, h], WHITE);
+            target.layer(*r, |canvas| {
+                canvas.round_rect(0.0, 0.0, w, h, h / 2.0, BAR_BG);
+                canvas.text(text, font, [pad, 0.0, w - pad, h], WHITE);
             })?;
         }
         Ok(())
@@ -386,24 +380,63 @@ fn cut_alpha(px: &mut [u32], r: Rect, cutout: &[Rect]) {
     });
 }
 
-unsafe fn dashed_box(hdc: HDC, r: Rect, white: HBRUSH, black: HBRUSH, dash: i32) {
-    let outer = r.inflate(1);
-    let step = (2 * dash) as usize;
-    unsafe {
-        for e in ring(outer, r) {
-            FillRect(hdc, &e, black);
+trait Target {
+    fn solid(&self, rect: Rect, color: PaintColor);
+    fn layer(&self, rect: Rect, draw: impl FnOnce(&Canvas)) -> Result<(), String>;
+}
+
+#[cfg(windows)]
+struct WindowTarget<'a> {
+    dc: HDC,
+    origin: Rect,
+    painter: &'a Painter,
+}
+
+#[cfg(windows)]
+impl Target for WindowTarget<'_> {
+    fn solid(&self, rect: Rect, color: PaintColor) {
+        let local = rect.offset(-self.origin.x, -self.origin.y);
+        unsafe {
+            let brush = if color.r == 0.0 { BLACK_BRUSH } else { WHITE_BRUSH };
+            FillRect(self.dc, &local.to_win(), HBRUSH(GetStockObject(brush).0));
         }
-        for x in (outer.x..outer.right()).step_by(step) {
-            let w = dash.min(outer.right() - x);
-            for y in [outer.y, r.bottom()] {
-                FillRect(hdc, &Rect { x, y, w, h: 1 }.to_win(), white);
-            }
+    }
+
+    fn layer(&self, rect: Rect, draw: impl FnOnce(&Canvas)) -> Result<(), String> {
+        self.painter.draw_on(self.dc, rect.offset(-self.origin.x, -self.origin.y).to_win(), draw)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Target for Canvas<'_> {
+    fn solid(&self, rect: Rect, color: PaintColor) {
+        if rect.w > 0 && rect.h > 0 {
+            self.fill(rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32, color);
         }
-        for y in (outer.y..outer.bottom()).step_by(step) {
-            let h = dash.min(outer.bottom() - y);
-            for x in [outer.x, r.right()] {
-                FillRect(hdc, &Rect { x, y, w: 1, h }.to_win(), white);
-            }
+    }
+
+    fn layer(&self, rect: Rect, draw: impl FnOnce(&Canvas)) -> Result<(), String> {
+        self.with_area(rect, draw);
+        Ok(())
+    }
+}
+
+fn dashed_box(target: &impl Target, rect: Rect, dash: i32) {
+    let outer = rect.inflate(1);
+    let step = (2 * dash.max(1)) as usize;
+    for strip in ring(outer, rect) {
+        target.solid(strip, BLACK);
+    }
+    for x in (outer.x..outer.right()).step_by(step) {
+        let w = dash.min(outer.right() - x);
+        for y in [outer.y, rect.bottom()] {
+            target.solid(Rect { x, y, w, h: 1 }, OPAQUE_WHITE);
+        }
+    }
+    for y in (outer.y..outer.bottom()).step_by(step) {
+        let h = dash.min(outer.bottom() - y);
+        for x in [outer.x, rect.right()] {
+            target.solid(Rect { x, y, w: 1, h }, OPAQUE_WHITE);
         }
     }
 }

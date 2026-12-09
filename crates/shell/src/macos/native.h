@@ -68,80 +68,54 @@ void glint_mac_pin_image(void *image, GlintPinLocation frame, GlintPinHandler ha
 bool glint_mac_animations(void);
 void glint_mac_activate(uint32_t pid);
 
-typedef struct {
-    uint32_t index;
-    const char *label;
-    const char *sizeLabel;
-    uint8_t digit;
-    uint8_t letter;
-    float size;
-    float presets[3];
-    float min;
-    float max;
-    float step;
-} GlintEditorTool;
-
 typedef struct { int32_t x, y, w, h; } GlintEditorArea;
-uint32_t glint_selection_edges(GlintEditorArea selection, int32_t x, int32_t y, int32_t radius);
 typedef struct { int32_t x, y; } GlintEditorPixel;
+typedef struct { float r, g, b, a; } GlintToolbarColor;
+
+typedef struct {
+    GlintEditorArea region;
+    GlintPinLocation desktop;
+    GlintEditorPixel pointer;
+    GlintShotOptions options;
+} GlintEditorGeometry;
+
+typedef void (*GlintReadTarget)(void *, bool, GlintEditorArea);
+bool glint_mac_editor_geometry(const GlintShotRegion *shot, uint32_t width, uint32_t height,
+    GlintEditorGeometry *out, GlintReadTarget read, void *context);
+
+typedef struct {
+    uint32_t kind, value;
+    GlintEditorPixel point;
+    uint32_t mods;
+    int32_t delta;
+} GlintEditorInput;
+
+typedef struct {
+    bool redraw, close, text;
+    uint32_t cursor, tickMillis;
+    bool guide, left, top;
+    GlintEditorPixel aim;
+    GlintEditorArea clear, dirty;
+} GlintEditorUpdate;
+
+typedef void (*GlintReadControl)(void *, GlintEditorArea, const char *, bool);
+typedef struct {
+    GlintEditorUpdate (*send)(void *, GlintEditorInput);
+    bool (*paint)(void *, void *, GlintEditorArea);
+    void (*controls)(void *, GlintReadControl, void *);
+    void (*closed)(void *);
+} GlintEditorCallbacks;
+
+bool glint_mac_open_editor(CGImageRef image, const GlintShotRegion *shot, GlintEditorCallbacks callbacks, void *context);
+
+void *glint_editor_snap_new(const GlintEditorArea *windows, size_t windowCount, const GlintEditorArea *screens, size_t screenCount);
+void glint_editor_snap_free(void *targets);
+GlintEditorPixel glint_editor_snap_point(GlintEditorPixel point, const void *targets, float scale, bool enabled);
+GlintEditorArea glint_loupe_layout(GlintEditorPixel at, GlintEditorArea screen, bool left, bool top, int32_t *cells);
+void *glint_mac_snap_targets(NSRect frame, NSSize pixels);
 NSPoint glint_mac_aid_corner(NSRect selection, NSPoint cursor, bool left, bool top);
 void glint_mac_draw_selection_aids(NSView *view, NSImage *source, GlintShotOptions options,
     NSPoint at, NSRect clear, bool left, bool top);
-GlintEditorArea glint_loupe_layout(GlintEditorPixel at, GlintEditorArea screen, bool left, bool top, int32_t *cells);
-void *glint_editor_snap_new(const GlintEditorArea *windows, size_t windowCount, const GlintEditorArea *screens, size_t screenCount);
-void glint_editor_snap_free(void *targets);
-void *glint_mac_snap_targets(NSRect frame, NSSize pixels);
-GlintEditorPixel glint_editor_snap_point(GlintEditorPixel point, const void *targets, float scale, bool enabled);
-GlintEditorArea glint_selection_drag(GlintEditorArea selection, GlintEditorArea bounds, GlintEditorPixel start,
-    GlintEditorPixel point, uint32_t drag, const void *targets, float scale, bool enabled);
-typedef void (*GlintEditorEffect)(uint32_t *, size_t, size_t, GlintEditorArea, bool, uint32_t);
-typedef void (*GlintEditorBrush)(uint32_t *, size_t, size_t, GlintEditorArea, const float (*)[2], size_t, bool, float);
-float glint_brush_radius(bool blur, float strength);
-void *glint_editor_history_new(void);
-void glint_editor_history_free(void *history);
-uint32_t glint_editor_history_flags(const void *history);
-void glint_editor_history_record(void *history, void *previous);
-void *glint_editor_history_travel(void *history, void *current, bool back);
-typedef void (*GlintEditorHandler)(void *, uint32_t, void *, const GlintPinLocation *, const char *);
-
-typedef struct { uint32_t id; GlintEditorArea rect; } GlintToolbarCell;
-typedef struct { float r, g, b, a; } GlintToolbarColor;
-
-typedef struct { GlintEditorArea rect, square, strip, swatch, hex; } GlintPaletteLayout;
-typedef struct { float hue, sat, val; } GlintHsv;
-
-GlintPaletteLayout glint_palette_layout(GlintEditorArea anchor, GlintEditorArea bar, GlintEditorArea screen, bool below);
-GlintHsv glint_palette_hsv(uint32_t rgb);
-uint32_t glint_palette_rgb(GlintHsv hsv);
-void glint_palette_gradient(void *context, GlintEditorArea rect, float hue, bool strip);
-
-int32_t glint_mac_selection_width(const GlintShotRegion *selection);
-bool glint_mac_draw_first(const GlintShotRegion *selection);
-GlintEditorArea glint_toolbar_placement(GlintEditorArea selection, const GlintEditorArea *screens, size_t count,
-    int32_t width, int32_t height, bool selected, int32_t mouseX, int32_t mouseY);
-GlintEditorArea glint_editor_strip_layout(size_t count, bool clipboard, GlintEditorArea bar,
-    GlintEditorArea screen, bool below, GlintEditorArea *cells, size_t *shown);
-void glint_toolbar_icon(void *context, uint32_t id, bool enabled, uint32_t rgb);
-
-typedef struct {
-    const GlintEditorTool *tools;
-    size_t count;
-    const uint8_t *palette;
-    const char *const *recentShots;
-    size_t recentCount;
-    const GlintToolbarCell *cells;
-    size_t cellCount;
-    const int32_t (*dividers)[2];
-    size_t dividerCount;
-    int32_t toolbarSize[2];
-    float highlightAlpha;
-    float (*arrowHead)(float, float);
-    GlintEditorEffect effect;
-    GlintEditorBrush brush;
-} GlintEditorOptions;
-
-void glint_mac_edit_image(void *image, const GlintShotRegion *selection, const GlintEditorOptions *options,
-    GlintEditorHandler handler, void *context);
 
 typedef void (*GlintVideoFrameHandler)(void *, uint32_t, uint32_t, const uint8_t *, size_t);
 void *glint_mac_video_reader(const char *path, uint32_t width, uint32_t height);
@@ -173,3 +147,5 @@ bool glint_mac_drag_file(void *view, const char *path, double width, double heig
 typedef void (*GlintStartupResult)(void *, const char *);
 void glint_mac_autostart(bool enabled, GlintStartupResult result, void *context);
 void glint_mac_pick_folder(const char *current, GlintPickedFile picked, void *context);
+
+CGImageRef glint_cg_finished_image(const uint32_t *pixels, size_t width, size_t height, bool opaque) CF_RETURNS_RETAINED;

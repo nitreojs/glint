@@ -3,11 +3,11 @@ fn main() {
         return;
     }
     let source = "src/macos";
-    for file in ["native.h", "movie.h", "shell.m", "capture.m", "editor.m", "movie.m", "http.m"] {
+    for file in ["native.h", "movie.h", "shell.m", "capture.m", "editor.m", "graphics.m", "movie.m", "http.m"] {
         println!("cargo:rerun-if-changed={source}/{file}");
     }
     cc::Build::new()
-        .files(["src/macos/shell.m", "src/macos/capture.m", "src/macos/editor.m", "src/macos/movie.m", "src/macos/http.m"])
+        .files(["src/macos/shell.m", "src/macos/capture.m", "src/macos/editor.m", "src/macos/graphics.m", "src/macos/movie.m", "src/macos/http.m"])
         .flag("-fobjc-arc")
         .flag("-fblocks")
         .flag("-mmacosx-version-min=15.2")

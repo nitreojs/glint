@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use glint_core::geom::rect::Rect;
-use glint_shell::gfx::{Canvas, rgba};
-use glint_shell::paste::Image;
+use super::native::{Canvas, rgba};
+use super::native::Image;
 
 use super::marks::{MIN_SIDE, Mark, Picture, Tool};
 use super::text::Style;
@@ -17,6 +17,7 @@ use super::toolbar::{BAR_BG, Item, nearest};
 use super::{Drag, Editor, Event};
 
 /// Pictures the strip shows from the clipboard history, and from the screenshots.
+#[cfg(windows)]
 const FROM_HISTORY: usize = 8;
 /// The largest a thumbnail gets, in pixels.
 const THUMB: (u32, u32) = (176, 112);
@@ -33,6 +34,7 @@ pub(crate) struct Recent {
 /// Where a recent picture's full size comes from, read when it's pasted.
 #[derive(Clone)]
 pub(crate) enum Full {
+    #[cfg(windows)]
     Bytes(Arc<Vec<u8>>),
     File(PathBuf),
     #[cfg_attr(not(test), allow(dead_code))]
@@ -42,6 +44,7 @@ pub(crate) enum Full {
 impl Recent {
     fn image(&self) -> Option<Arc<Image>> {
         match &self.full {
+            #[cfg(windows)]
             Full::Bytes(b) => Image::decode(b).map(Arc::new),
             Full::File(p) => Image::decode(&std::fs::read(p).ok()?).map(Arc::new),
             Full::Ready(img) => Some(img.clone()),
@@ -92,7 +95,9 @@ pub(super) fn shrunk(img: &Image, w: u32, h: u32) -> Image {
 /// Reads the strip's pictures: the clipboard history's, then the latest screenshots', calling
 /// `each` with the list so far after every one (the same picture only once). Blocks: run it
 /// off the UI thread, in a COM apartment.
-pub(crate) fn load_recents(mut each: impl FnMut(&[Recent])) {
+pub(crate) fn load_recents(
+    #[cfg(target_os = "macos")] clipboard: Option<Image>, mut each: impl FnMut(&[Recent]),
+) {
     let mut out: Vec<Recent> = Vec::new();
     let mut add = |out: &mut Vec<Recent>, img: Image, full: Full, shot: bool| {
         let thumb = thumbnail(&img, THUMB);
@@ -101,10 +106,15 @@ pub(crate) fn load_recents(mut each: impl FnMut(&[Recent])) {
             each(out);
         }
     };
+    #[cfg(windows)]
     for bytes in glint_shell::paste::history_images(FROM_HISTORY) {
         if let Some(img) = Image::decode(&bytes) {
             add(&mut out, img, Full::Bytes(Arc::new(bytes)), false);
         }
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(img) = clipboard {
+        add(&mut out, img.clone(), Full::Ready(Arc::new(img)), false);
     }
     for path in glint_core::history::recent_shots() {
         if let Some(img) = std::fs::read(&path).ok().and_then(|b| Image::decode(&b)) {
@@ -121,8 +131,8 @@ pub(crate) trait Clip {
     fn set_text(&self, text: &str);
 }
 
-/// The Windows clipboard.
-#[cfg_attr(test, allow(dead_code))]
+/// The system clipboard.
+#[cfg(not(test))]
 pub(crate) struct System;
 
 /// What a new editor pastes from: the Windows clipboard, and in tests an empty stand-in, so no
@@ -137,17 +147,18 @@ pub(super) fn default_clip() -> Box<dyn Clip> {
     Box::new(std::rc::Rc::new(tests::Fake::default()))
 }
 
+#[cfg(not(test))]
 impl Clip for System {
     fn image(&self) -> Option<Image> {
-        glint_shell::paste::read_image()
+        super::native::read_picture()
     }
 
     fn text(&self) -> Option<String> {
-        glint_shell::paste::read_text().filter(|t| !t.is_empty())
+        super::native::read_text().filter(|t| !t.is_empty())
     }
 
     fn set_text(&self, text: &str) {
-        if let Err(e) = glint_shell::clipboard::copy_text(None, text) {
+        if let Err(e) = super::native::copy_text(text) {
             glint_core::log::log(&format!("copying text: {e}"));
         }
     }

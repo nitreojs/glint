@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glint_core::geom::rect::Rect;
-use glint_shell::gfx::{Canvas, ease_out, rgba};
-use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use super::native::{Canvas, ease_out, rgba};
+use super::native::PaintColor;
 
 use super::marks::{Ink, Mark, Tool};
 use super::fonts;
@@ -56,8 +56,8 @@ pub(super) fn progress(since: Instant, ms: f32) -> f32 {
     ease_out((since.elapsed().as_secs_f32() * 1000.0 / ms).min(1.0))
 }
 
-pub(super) fn faded(c: D2D1_COLOR_F, a: f32) -> D2D1_COLOR_F {
-    D2D1_COLOR_F { a: c.a * a, ..c }
+pub(super) fn faded(c: PaintColor, a: f32) -> PaintColor {
+    PaintColor { a: c.a * a, ..c }
 }
 
 /// The font list's parts: its box, the search row, the rows (with the families they show and
@@ -193,7 +193,7 @@ impl Editor {
     }
 
     /// The font list shows rows whose families are still loading (or none yet).
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn fonts_pending(&self) -> bool {
         self.font_list().is_some_and(|l| l.loading || l.rows.iter().any(|r| fonts::ready(r.3).is_none()))
     }
@@ -439,7 +439,7 @@ impl Editor {
                 self.fonts.draw_glyph(c, "A", &look, px, mid, faded(WHITE, a));
             }
             Back::Tag => {
-                pill(faded(color.d2d(), a));
+                pill(faded(color.paint(), a));
                 self.fonts.draw_glyph(c, "A", &look, px, mid, faded(color.ink_on(), a));
             }
             Back::None => self.fonts.draw_glyph(c, "A", &look, px, mid, faded(WHITE, 0.75 * a)),

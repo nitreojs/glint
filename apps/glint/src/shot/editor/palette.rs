@@ -9,7 +9,7 @@ use std::time::Instant;
 use glint_core::config::color::{hsv_to_rgb, rgb_to_hsv, rgb_to_hsv_near};
 use glint_core::markup::palette::{Layout, hue_at, hue_pixels, layout, sv_at, sv_pixels};
 use glint_core::geom::rect::Rect;
-use glint_shell::gfx::{Canvas, rgba};
+use super::native::{Canvas, rgba};
 
 use super::marks::{Ink, Mark, PALETTE};
 use super::text::Style;
@@ -246,16 +246,16 @@ impl Editor {
         let ink = Ink(hsv_to_rgb(picker.hsv));
         c.circle(at, 7.5 * s, rgba(0, 0, 0, 0.45 * a));
         c.circle(at, 6.5 * s, faded(WHITE, a));
-        c.circle(at, 4.5 * s, faded(ink.d2d(), a));
+        c.circle(at, 4.5 * s, faded(ink.paint(), a));
         let [x, y, qw, qh] = local(l.strip);
         let hx = x + hue * (qw - 1.0);
         let pure = Ink(hsv_to_rgb([hue, 1.0, 1.0]));
         c.round_rect(hx - 4.5 * s, y - 3.5 * s, 9.0 * s, qh + 7.0 * s, 3.0 * s, rgba(0, 0, 0, 0.45 * a));
         c.round_rect(hx - 3.5 * s, y - 2.5 * s, 7.0 * s, qh + 5.0 * s, 2.5 * s, faded(WHITE, a));
-        c.round_rect(hx - 2.0 * s, y - 1.0 * s, 4.0 * s, qh + 2.0 * s, 1.5 * s, faded(pure.d2d(), a));
+        c.round_rect(hx - 2.0 * s, y - 1.0 * s, 4.0 * s, qh + 2.0 * s, 1.5 * s, faded(pure.paint(), a));
         // the colour itself, and its hex (what's being typed, with a caret)
         let [x, y, qw, qh] = local(l.swatch);
-        c.round_rect(x, y, qw, qh, 6.0 * s, faded(ink.d2d(), a));
+        c.round_rect(x, y, qw, qh, 6.0 * s, faded(ink.paint(), a));
         c.round_rect_outline([x, y, qw, qh], 6.0 * s, 1.0, rgba(255, 255, 255, 0.25 * a));
         let [x, y, qw, qh] = local(l.hex);
         let lit = if picker.hex_focus || self.hover == Some(Item::Hex) { 0.12 } else { 0.07 };

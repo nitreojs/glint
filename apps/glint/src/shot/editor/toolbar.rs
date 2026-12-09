@@ -4,16 +4,16 @@ use glint_core::config::toolbar::{Slot, ToolKeys, default_slots};
 use glint_core::markup::toolbar::{self, Color, Point, groups, place};
 pub(super) use glint_core::markup::toolbar::{Item, nearest, tool_tip};
 use glint_core::geom::rect::Rect;
-use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
-use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
+use super::native::PaintColor;
+use super::native::UiFont;
 
 use super::{Editor, hull};
 
 use super::text::Typesetter;
-use glint_shell::gfx::{Canvas, Painter, rgba};
+use super::native::{Canvas, Painter, rgba};
 
-pub(super) const BAR_BG: D2D1_COLOR_F = rgba(16, 16, 20, 0.92);
-pub(super) const WHITE: D2D1_COLOR_F = rgba(255, 255, 255, 0.96);
+pub(super) const BAR_BG: PaintColor = rgba(16, 16, 20, 0.92);
+pub(super) const WHITE: PaintColor = rgba(255, 255, 255, 0.96);
 /// The toolbar the next editor opens with: what the settings say, or the default.
 static LAYOUT: Mutex<Option<(Vec<Slot>, ToolKeys)>> = Mutex::new(None);
 
@@ -34,9 +34,17 @@ impl Editor {
     /// no selection, docked at the top of the monitor under the mouse, or summoned to the mouse.
     pub(super) fn place_bar(&mut self) {
         let groups = groups(self.region, self.customs.len(), &self.slots, &[Item::Upload, Item::Pin]);
-        let layout = toolbar::layout(&groups, self.scale, i32::MAX);
-        let (w, h) = layout.size;
         let margin = self.px(10.0) as i32;
+        let width = if self.selected {
+            let cx = self.sel.x + self.sel.w / 2;
+            let top = nearest(&self.monitors, (cx, self.sel.y));
+            let bottom = nearest(&self.monitors, (cx, self.sel.bottom() - 1));
+            top.w.min(bottom.w)
+        } else {
+            nearest(&self.monitors, self.mouse).w
+        };
+        let layout = toolbar::layout(&groups, self.scale, width - 2 * margin);
+        let (w, h) = layout.size;
         let (bar, monitor) = if self.selected {
             place(self.sel, (w, h), margin, &self.monitors)
         } else if self.summoned {
@@ -46,11 +54,13 @@ impl Editor {
         };
         self.bar_monitor = monitor;
         let (x, y) = (bar.x, bar.y);
-        if bar == self.bar && !self.cells.is_empty() {
+        let cells = layout.cells.into_iter().map(|(item, rect)| (item, rect.offset(x, y))).collect();
+        if bar == self.bar && cells == self.cells && layout.dividers == self.bar_dividers {
             return;
         }
         self.bar = bar;
-        self.cells = layout.cells.into_iter().map(|(item, rect)| (item, rect.offset(x, y))).collect();
+        self.cells = cells;
+        self.bar_dividers = layout.dividers;
         self.pill = None;
     }
 
@@ -62,7 +72,7 @@ impl Editor {
 
     /// Tooltip for the hovered button, beyond the bar and its panels on the side away from the
     /// selection.
-    pub(super) fn place_pill(&self, item: Item, text: &str, painter: &Painter, font: &IDWriteTextFormat) -> Rect {
+    pub(super) fn place_pill(&self, item: Item, text: &str, painter: &Painter, font: &UiFont) -> Rect {
         let (tw, _) = painter.measure(text, font);
         let (w, h) = ((tw.ceil() + self.px(20.0)) as i32, self.px(26.0) as i32);
         let b = self.panel_rects().into_iter().fold(self.bar, hull);
@@ -78,21 +88,24 @@ impl Editor {
         Rect { x, y, w, h }
     }
 
+    pub(super) fn item_enabled(&self, item: Item) -> bool {
+        match item {
+            Item::Undo => self.history.depth().0 != 0,
+            Item::Redo => self.history.depth().1 != 0,
+            Item::Size(_) => self.current().is_some(),
+            _ => true,
+        }
+    }
+
     pub(super) fn draw_bar(&self, c: &Canvas) {
         let (b, s) = (self.bar, self.scale);
         let (pressed, size, color) = (self.pressed(), self.current(), self.shown_ink());
-        let (undo, redo) = self.history.depth();
-        let (can_undo, can_redo) = (undo != 0, redo != 0);
-        let groups = groups(self.region, self.customs.len(), &self.slots, &[Item::Upload, Item::Pin]);
         let (w, h) = (b.w as f32, b.h as f32);
         c.round_rect(0.0, 0.0, w, h, 10.0 * s, BAR_BG);
-        // Separators between groups.
-        let mut i = 0;
-        for g in &groups[..groups.len() - 1] {
-            i += g.len();
-            let (_, before) = self.cells[i - 1];
-            let x = (before.right() - b.x) as f32 + (4.0 * s).round() + 0.5;
-            c.line((x, h * 0.28), (x, h * 0.72), 1.0, rgba(255, 255, 255, 0.16));
+        let row_height = self.px(32.0) + 2.0 * self.px(4.0);
+        for &(x, y) in &self.bar_dividers {
+            let (x, y) = (x as f32 + 0.5, y as f32);
+            c.line((x, y + row_height * 0.28), (x, y + row_height * 0.72), 1.0, rgba(255, 255, 255, 0.16));
         }
         let customs: Vec<_> = self.customs.iter().map(|ink| ink.0).collect();
         for &(item, r) in &self.cells {
@@ -117,12 +130,7 @@ impl Editor {
             if bg > 0.0 {
                 c.round_rect(x + 2.0 * s, y + 2.0 * s, cw - 4.0 * s, ch - 4.0 * s, 7.0 * s, rgba(255, 255, 255, bg));
             }
-            let enabled = match item {
-                Item::Undo => can_undo,
-                Item::Redo => can_redo,
-                Item::Size(_) => size.is_some(),
-                _ => true,
-            };
+            let enabled = self.item_enabled(item);
             let ink = if enabled { toolbar::WHITE } else { Color::rgb([255; 3], 0.3) };
             toolbar::draw_icon(&IconCanvas(c, &self.fonts), item, (x + cw / 2.0, y + ch / 2.0), s, ink, (color.0, &customs));
         }
@@ -150,34 +158,34 @@ fn summon((x, y): (i32, i32), (w, h): (i32, i32), margin: i32, monitors: &[Rect]
 
 struct IconCanvas<'a, 'b>(&'a Canvas<'b>, &'a Typesetter);
 
-fn d2d(Color { r, g, b, a }: Color) -> D2D1_COLOR_F {
-    D2D1_COLOR_F { r, g, b, a }
+fn paint(Color { r, g, b, a }: Color) -> PaintColor {
+    PaintColor { r, g, b, a }
 }
 
 impl toolbar::Painter for IconCanvas<'_, '_> {
     fn polyline(&self, points: &[Point], width: f32, color: Color) {
-        self.0.polyline(points, width, d2d(color));
+        self.0.polyline(points, width, paint(color));
     }
     fn polygon(&self, points: &[Point], color: Color) {
-        self.0.polygon(points, d2d(color));
+        self.0.polygon(points, paint(color));
     }
     fn round_rect(&self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color) {
-        self.0.round_rect(x, y, w, h, radius, d2d(color));
+        self.0.round_rect(x, y, w, h, radius, paint(color));
     }
     fn round_rect_outline(&self, rect: [f32; 4], radius: f32, width: f32, color: Color) {
-        self.0.round_rect_outline(rect, radius, width, d2d(color));
+        self.0.round_rect_outline(rect, radius, width, paint(color));
     }
     fn circle(&self, centre: Point, radius: f32, color: Color) {
-        self.0.circle(centre, radius, d2d(color));
+        self.0.circle(centre, radius, paint(color));
     }
     fn ring(&self, centre: Point, radius: f32, width: f32, color: Color) {
-        self.0.ring(centre, radius, width, d2d(color));
+        self.0.ring(centre, radius, width, paint(color));
     }
     fn label(&self, label: &str, size: f32, centre: Point, color: Color) {
-        self.1.draw_centred(self.0, label, size, centre, d2d(color));
+        self.1.draw_centred(self.0, label, size, centre, paint(color));
     }
     fn rect_outline(&self, x: f32, y: f32, w: f32, h: f32, width: f32, color: Color) {
-        self.0.rect_outline(x, y, w, h, width, d2d(color));
+        self.0.rect_outline(x, y, w, h, width, paint(color));
     }
 }
 

@@ -4,7 +4,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
-mod editor;
+pub mod editor;
+pub mod graphics;
 pub mod media;
 pub use editor::EditOutput;
 
