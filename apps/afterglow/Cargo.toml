@@ -5,7 +5,7 @@ edition.workspace = true
 repository.workspace = true
 
 [dependencies]
-containr = { version = "0.1.1", features = ["mp4"] }
+containr = { version = "0.1.2", features = ["mp4"] }
 eframe.workspace = true
 glint-core.workspace = true
 glint-media.workspace = true

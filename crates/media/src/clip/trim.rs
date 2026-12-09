@@ -806,6 +806,7 @@ pub(super) unsafe fn video_stream(
         let (subtype, profile) = match codec {
             Codec::H264 => (MFVideoFormat_H264, eAVEncH264VProfile_High.0 as u32),
             Codec::Hevc => (MFVideoFormat_HEVC, eAVEncH265VProfile_Main_420_8.0 as u32),
+            Codec::Av1 => (MFVideoFormat_AV1, eAVEncAV1VProfile_Main_420_8.0 as u32),
         };
         let out_t = MFCreateMediaType().ctx("MFCreateMediaType")?;
         out_t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ctx("mt")?;

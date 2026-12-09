@@ -25,6 +25,7 @@ const WHY_GAP: f32 = 6.0;
 const WHY_LINE: f32 = 18.0;
 const CLICK_COLORS: [([u8; 3], &str); 3] = [([0xFF, 0xD6, 0x0A], "yellow"), ([0x34, 0xC7, 0x59], "green"), ([0x0A, 0x84, 0xFF], "blue")];
 const HEVC_TIP: &str = "hevc makes smaller files, but some pcs need the free “hevc video extensions” to play them";
+const AV1_TIP: &str = "av1 makes the smallest files, but older pcs need the free “av1 video extension” to play them";
 
 fn label(ui: &mut Ui, look: &Look, text: &str) {
     ui.label(RichText::new(text).font(sans(12.0)).color(look.p.t3));
@@ -149,6 +150,7 @@ fn codec_name(c: Codec) -> &'static str {
     match c {
         Codec::H264 => "h.264",
         Codec::Hevc => "hevc",
+        Codec::Av1 => "av1",
     }
 }
 
@@ -643,11 +645,17 @@ impl ClipApp {
         if self.hevc || s.codec == CodecChoice::Hevc {
             choices.push((CodecChoice::Hevc, "hevc".into()));
         }
+        if self.av1 || s.codec == CodecChoice::Av1 {
+            choices.push((CodecChoice::Av1, "av1".into()));
+        }
         let rows: Vec<(&str, &str)> = choices.iter().map(|(_, n)| (n.as_str(), "")).collect();
         let current = choices.iter().find(|(c, _)| *c == s.codec).map_or(choices[0].1.clone(), |(_, n)| n.clone());
         let d = widgets::dropdown_detail(ui, look, &current, &rows, width, width);
         ui.ctx().accesskit_node_builder(d.response.id, |n| n.set_label("codec"));
-        d.response.on_hover_text(HEVC_TIP);
+        d.response.on_hover_text(match (s.codec, source) {
+            (CodecChoice::Av1, _) | (CodecChoice::Same, Some(Codec::Av1)) => AV1_TIP,
+            _ => HEVC_TIP,
+        });
         if let Some(i) = d.picked {
             s.codec = choices[i].0;
         }

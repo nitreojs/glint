@@ -243,8 +243,8 @@ impl ClipApp {
         fresh.trimmed = std::mem::take(&mut self.trimmed);
         fresh.adding = self.adding.take();
         fresh.strip_single = self.strip_single;
-        (fresh.hwnd, fresh.live, fresh.hevc, fresh.light, fresh.keyboard, fresh.now) =
-            (self.hwnd, self.live, self.hevc, self.light, self.keyboard, self.now);
+        (fresh.hwnd, fresh.live, fresh.hevc, fresh.av1, fresh.light, fresh.keyboard, fresh.now) =
+            (self.hwnd, self.live, self.hevc, self.av1, self.light, self.keyboard, self.now);
         if let Some(edit) = restore {
             fresh.trim = [Glide::new(edit.range.start), Glide::new(edit.range.end)];
             fresh.edit = edit;

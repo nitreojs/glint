@@ -515,7 +515,7 @@ fn check_route_sized(which: Via, codec: Codec, force: Force, want: Route, pointe
     let pointer_ = if pointer { " + pointer" } else { "" };
     let what = format!("{which:?} {codec:?} {:?} {} {}x{}{pointer_}", want.engine, want.input.name(), size.0, size.1);
     eprintln!("{what}: {:.0} fps", r.fps);
-    assert!(!colours.is_empty() || codec == Codec::Hevc, "{what}: H.264 always decodes");
+    assert!(!colours.is_empty() || matches!(codec, Codec::Hevc | Codec::Av1), "{what}: H.264 always decodes");
     for (by, worst, magenta) in colours {
         eprintln!("    {by}: worst patch error {worst} levels, pointer magenta: {magenta}");
         assert!(worst <= 6, "{what}: {by} reads the patches off by {worst} levels");
@@ -550,6 +550,29 @@ fn the_hardware_encoder_on_nv12_from_the_video_processor() {
             check_route(which, codec, forced(None, Some("nv12")), HW_NV12, true);
             check_route(which, codec, forced(None, Some("nv12")), HW_NV12, false);
         }
+    }
+}
+
+#[test]
+#[ignore = "needs a hardware av1 encoder"]
+fn av1_headers_are_obus_with_a_sequence_header() {
+    let size = (640, 360);
+    let path = temp_mp4("av1-headers");
+    let config = video_config(&params(Codec::Av1, size, &path));
+    let mut enc = MfVideoEncoder::new(&gpu_sized(size), Force::parse(None, Some("nv12")));
+    let Stream::Video { headers, .. } = glint_core::record::pipeline::VideoEncoder::configure(&mut enc, &config).unwrap() else {
+        panic!("not a video stream")
+    };
+    assert!(!headers.is_empty(), "the encoder names its sequence header");
+    assert_eq!((headers[0] >> 3) & 0x0F, 1, "the first OBU is a sequence header");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+#[ignore = "needs a hardware av1 encoder"]
+fn av1_records_through_both_paths() {
+    for which in [Via::SinkWriter, Via::Packets] {
+        check_route(which, Codec::Av1, forced(None, Some("nv12")), HW_NV12, false);
     }
 }
 

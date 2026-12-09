@@ -343,6 +343,7 @@ impl SinkWriter {
             let (subtype, profile) = match config.codec {
                 Codec::H264 => (MFVideoFormat_H264, eAVEncH264VProfile_High.0 as u32),
                 Codec::Hevc => (MFVideoFormat_HEVC, eAVEncH265VProfile_Main_420_8.0 as u32),
+                Codec::Av1 => (MFVideoFormat_AV1, eAVEncAV1VProfile_Main_420_8.0 as u32),
             };
             // Only a header hint in constant-QP mode (~0.1 bit per pixel).
             let nominal_bps = config.nominal_bps();
@@ -414,7 +415,7 @@ unsafe fn encoder_settings(config: &VideoConfig) -> Result<IMFAttributes, String
             _ => {
                 let mode = eAVEncCommonRateControlMode_Quality.0 as u32;
                 enc.SetUINT32(&CODECAPI_AVEncCommonRateControlMode, mode).ctx("enc")?;
-                enc.SetUINT64(&CODECAPI_AVEncVideoEncodeQP, config.qp.min(51) as u64).ctx("enc")?;
+                enc.SetUINT64(&CODECAPI_AVEncVideoEncodeQP, config.qp.min(config.codec.max_qp()) as u64).ctx("enc")?;
             }
         }
         enc.SetUINT32(&CODECAPI_AVEncCommonQualityVsSpeed, config.effort.min(100)).ctx("enc")?;

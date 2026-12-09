@@ -92,6 +92,7 @@ pub(crate) const BAD_NAME_CHARS: &[char] = &['\\', '/', ':', '*', '?', '"', '<',
 pub enum CodecName {
     H264,
     Hevc,
+    Av1,
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,6 +208,7 @@ impl CodecName {
         match self {
             CodecName::H264 => Codec::H264,
             CodecName::Hevc => Codec::Hevc,
+            CodecName::Av1 => Codec::Av1,
         }
     }
 }
@@ -374,6 +376,7 @@ impl Config {
         let codec = match self.codec {
             CodecName::H264 => "h264",
             CodecName::Hevc => "hevc",
+            CodecName::Av1 => "av1",
         };
         let format = match self.screenshot_format {
             ShotFormat::Png => "png",

@@ -289,7 +289,7 @@ impl Failed {
                 _ => text += &format!("\n· {} frames: {why}", t.route.input.name()),
             }
         }
-        if missing && codec == Codec::Hevc {
+        if missing && codec != Codec::H264 {
             text += "\nChoose H.264 in settings.";
         }
         text

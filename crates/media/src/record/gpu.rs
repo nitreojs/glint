@@ -85,6 +85,7 @@ pub(super) fn codec_subtype(codec: Codec) -> GUID {
     match codec {
         Codec::H264 => MFVideoFormat_H264,
         Codec::Hevc => MFVideoFormat_HEVC,
+        Codec::Av1 => MFVideoFormat_AV1,
     }
 }
 

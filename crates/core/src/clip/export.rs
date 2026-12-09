@@ -30,6 +30,17 @@ const MIN_BPS: f64 = 150_000.0;
 const MIN_GIF: u32 = 64;
 /// hevc keeps the look of h.264 at about this share of its bitrate.
 const HEVC_SHARE: f64 = 0.7;
+/// av1 keeps the look of h.264 at about this share of its bitrate.
+const AV1_SHARE: f64 = 0.55;
+
+/// The bitrate each codec needs for the look h.264 gets at 1.
+fn codec_share(codec: Codec) -> f64 {
+    match codec {
+        Codec::H264 => 1.0,
+        Codec::Hevc => HEVC_SHARE,
+        Codec::Av1 => AV1_SHARE,
+    }
+}
 /// The most an automatic h.264 bitrate spends on 1080p60. Fast game footage already looks clean
 /// there at ~12 Mbps, so carrying a near-lossless recording's rate any higher only grows the file.
 /// Other sizes and frame rates scale like [`bitrate_scaled`].
@@ -56,6 +67,7 @@ pub enum CodecChoice {
     Same,
     H264,
     Hevc,
+    Av1,
 }
 
 impl CodecChoice {
@@ -64,6 +76,7 @@ impl CodecChoice {
             CodecChoice::Same => source.unwrap_or(Codec::H264),
             CodecChoice::H264 => Codec::H264,
             CodecChoice::Hevc => Codec::Hevc,
+            CodecChoice::Av1 => Codec::Av1,
         }
     }
 }
@@ -488,11 +501,7 @@ pub(super) fn carried_bitrate(bps: f64, info: &Info, out: (u32, u32), fps: Optio
     let size = info.size;
     let pixels = out.0 as f64 * out.1 as f64 / (size.0.max(1) as f64 * size.1.max(1) as f64);
     let rate = fps.map_or(1.0, |f| f as f64 / info.fps.max(1.0));
-    let share = match (info.codec.unwrap_or(Codec::H264), codec) {
-        (Codec::H264, Codec::Hevc) => HEVC_SHARE,
-        (Codec::Hevc, Codec::H264) => 1.0 / HEVC_SHARE,
-        _ => 1.0,
-    };
+    let share = codec_share(codec) / codec_share(info.codec.unwrap_or(Codec::H264));
     bitrate_scaled(bps, pixels.min(1.0), rate.min(1.0)) * share
 }
 
@@ -500,8 +509,7 @@ pub(super) fn carried_bitrate(bps: f64, info: &Info, out: (u32, u32), fps: Optio
 fn ceiling(src: &Source, out: (u32, u32), fps: Option<u32>, codec: Codec) -> f64 {
     let out_pixels = out.0 as f64 * out.1 as f64;
     let out_fps = fps.map_or(src.info.fps, f64::from).max(1.0);
-    let codec_share = if codec == Codec::Hevc { HEVC_SHARE } else { 1.0 };
-    bitrate_scaled(CEILING_BPS, out_pixels / (1920.0 * 1080.0), out_fps / 60.0) * codec_share
+    bitrate_scaled(CEILING_BPS, out_pixels / (1920.0 * 1080.0), out_fps / 60.0) * codec_share(codec)
 }
 
 pub(super) fn sane_bps(bps: f64) -> u32 {
@@ -1045,6 +1053,11 @@ pub(super) mod tests {
         let held = Video::Encode { crop: None, size: (1920, 1080), bitrate: 8_400_000, fps: None, codec: Codec::Hevc, qp: Some(KEEP_QP) };
         assert_eq!(v.video, held, "under the ceiling a re-encode holds a quality");
         assert_eq!(v.pieces[0].lead, 3 * S);
+
+        let Job::Video(v) = plan(&e, &Settings { codec: CodecChoice::Av1, ..Settings::default() }, &source) else { panic!() };
+        let Video::Encode { bitrate, codec, qp, .. } = v.video else { panic!() };
+        assert_eq!((codec, qp), (Codec::Av1, Some(KEEP_QP)));
+        assert!(bitrate < 8_400_000, "av1 carries less than hevc's bitrate ({bitrate})");
 
         let Job::Video(v) = plan(&e, &Settings { fps: Some(30), ..Settings::default() }, &source) else { panic!() };
         let Video::Encode { bitrate, fps, codec, qp, .. } = v.video else { panic!() };

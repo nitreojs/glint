@@ -276,7 +276,7 @@ fn tag_entry(entry: &[u8], matrix: Matrix) -> Result<Vec<u8>, String> {
 
 fn tag_moov(moov: &[u8], matrix: Matrix) -> Result<Vec<u8>, String> {
     let is = |k: &'static [u8; 4]| move |kind: &[u8; 4]| kind == k;
-    let video = |kind: &[u8; 4]| matches!(kind, b"avc1" | b"avc3" | b"hvc1" | b"hev1");
+    let video = |kind: &[u8; 4]| matches!(kind, b"avc1" | b"avc3" | b"hvc1" | b"hev1" | b"av01");
     let mut out = Vec::with_capacity(moov.len() + 64);
     for a in atoms(moov)? {
         let body = &moov[a.body..a.end];

@@ -9,7 +9,7 @@ use glint_core::icon::icon_rgba;
 use glint_core::paths::app_dir_for;
 use glint_media::clip::media::{self, Com};
 use glint_shell::{explorer, monitors, window};
-use windows::Win32::Media::MediaFoundation::MFVideoFormat_HEVC;
+use windows::Win32::Media::MediaFoundation::{MFVideoFormat_AV1, MFVideoFormat_HEVC};
 use glint_ui::audio::AudioEditor;
 use glint_ui::capture::{Recorder, held_names, key_names};
 use glint_ui::naming;
@@ -70,6 +70,8 @@ pub struct Settings {
     last_bitrate: u32,
     /// Windows can decode hevc: the clips can be played and trimmed here.
     plays_hevc: bool,
+    /// Windows can decode av1.
+    plays_av1: bool,
     audio: AudioEditor,
     /// The tray app's update status.
     updater: Updater,
@@ -159,12 +161,24 @@ impl Settings {
         screens.extend(outputs.iter().enumerate().map(|(i, o)| screen(format!("{} · {}", i + 1, size(o)), i as u32 + 1, Some(o))));
         let last_bitrate = if cfg.bitrate > 0 { cfg.bitrate } else { BITRATE };
         let keys = Recorder::new(release_tray_hotkey);
-        let plays_hevc = {
+        let (plays_hevc, plays_av1) = {
             let _com = Com::init();
-            media::has_decoder(MFVideoFormat_HEVC)
+            (media::has_decoder(MFVideoFormat_HEVC), media::has_decoder(MFVideoFormat_AV1))
         };
         let audio = AudioEditor::default();
-        Settings { saved: cfg.clone(), cfg, error, keys, licences: false, screens, last_bitrate, plays_hevc, audio, updater }
+        Settings {
+            saved: cfg.clone(),
+            cfg,
+            error,
+            keys,
+            licences: false,
+            screens,
+            last_bitrate,
+            plays_hevc,
+            plays_av1,
+            audio,
+            updater,
+        }
     }
 
     /// The monitor the buffer keeps: the chosen one, or the primary one it falls back to.
@@ -240,16 +254,21 @@ impl Settings {
             }
         });
         row(ui, look, "codec", 7.0, |ui| {
-            let codecs = [(CodecName::H264, "h.264"), (CodecName::Hevc, "hevc")];
-            widgets::segmented(ui, look, &mut self.cfg.codec, &codecs, Some(168.0));
+            let codecs = [(CodecName::H264, "h.264"), (CodecName::Hevc, "hevc"), (CodecName::Av1, "av1")];
+            widgets::segmented(ui, look, &mut self.cfg.codec, &codecs, Some(224.0));
             let text = match self.cfg.codec {
                 CodecName::H264 => "plays everywhere, discord included",
                 CodecName::Hevc => "smaller files, newer players only",
+                CodecName::Av1 => "smallest files, newest players only",
             };
             hint(ui, text, p.t3);
-            let stuck = self.cfg.codec == CodecName::Hevc && !self.plays_hevc;
-            widgets::reveal(ui, Id::unique("no-hevc-decoder"), stuck, |ui| {
+            let hevc_stuck = self.cfg.codec == CodecName::Hevc && !self.plays_hevc;
+            widgets::reveal(ui, Id::unique("no-hevc-decoder"), hevc_stuck, |ui| {
                 hint(ui, "this pc can't play hevc: get \"hevc video extensions\" from the microsoft store", p.warn);
+            });
+            let av1_stuck = self.cfg.codec == CodecName::Av1 && !self.plays_av1;
+            widgets::reveal(ui, Id::unique("no-av1-decoder"), av1_stuck, |ui| {
+                hint(ui, "this pc can't play av1: get \"av1 video extension\" from the microsoft store", p.warn);
             });
         });
         let current = Some(self.cfg.quality).filter(|q| self.cfg.bitrate == 0 && PRESETS.iter().any(|(p, _)| p == q));

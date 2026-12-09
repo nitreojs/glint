@@ -70,6 +70,8 @@ fn record(codec: Codec, data: &[u8]) -> Option<Vec<&[u8]>> {
                 }
             }
         }
+        // AV1 carries its sequence header as an OBU, not NAL units
+        Codec::Av1 => return None,
     }
     Some(out)
 }
@@ -86,6 +88,7 @@ fn kind(codec: Codec, unit: &[u8]) -> u8 {
     match codec {
         Codec::H264 => unit[0] & 0x1F,
         Codec::Hevc => (unit[0] >> 1) & 0x3F,
+        Codec::Av1 => 0,
     }
 }
 
@@ -93,11 +96,16 @@ fn is_parameter_set(codec: Codec, unit: &[u8]) -> bool {
     match codec {
         Codec::H264 => matches!(kind(codec, unit), 7 | 8),
         Codec::Hevc => matches!(kind(codec, unit), 32..=34),
+        Codec::Av1 => false,
     }
 }
 
 fn is_delimiter(codec: Codec, unit: &[u8]) -> bool {
-    kind(codec, unit) == if codec == Codec::H264 { 9 } else { 35 }
+    match codec {
+        Codec::H264 => kind(codec, unit) == 9,
+        Codec::Hevc => kind(codec, unit) == 35,
+        Codec::Av1 => false,
+    }
 }
 
 /// The access unit `sample` (Annex B) with `sets` as its parameter sets, after its delimiter and
@@ -132,10 +140,12 @@ const HEVC_HIDDEN: u8 = 29;
 pub fn hide(codec: Codec, set: &[u8]) -> Vec<u8> {
     let mut out = set.to_vec();
     let t = kind(codec, set);
-    out[0] = match codec {
-        Codec::H264 => (set[0] & 0xE0) | (t + H264_HIDDEN),
-        Codec::Hevc => (set[0] & 0x81) | ((t + HEVC_HIDDEN) << 1),
-    };
+    match codec {
+        Codec::H264 => out[0] = (set[0] & 0xE0) | (t + H264_HIDDEN),
+        Codec::Hevc => out[0] = (set[0] & 0x81) | ((t + HEVC_HIDDEN) << 1),
+        // an OBU has no NAL header to disguise it in
+        Codec::Av1 => {}
+    }
     out
 }
 
@@ -160,6 +170,7 @@ pub fn reveal(codec: Codec, sample: &mut [u8], len_size: usize) -> bool {
                 sample[head] = (sample[head] & 0x81) | ((t - HEVC_HIDDEN) << 1);
                 any = true;
             }
+            Codec::Av1 => break,
             _ => {}
         }
         at = head + len;
@@ -173,6 +184,7 @@ pub fn starts_anew(codec: Codec, sample: &[u8]) -> bool {
     units(sample).iter().any(|u| match codec {
         Codec::H264 => kind(codec, u) == 5,
         Codec::Hevc => matches!(kind(codec, u), 16..=20),
+        Codec::Av1 => false,
     })
 }
 
@@ -192,6 +204,7 @@ pub fn setup(codec: Codec, header: &[u8]) -> Option<Setup> {
     match codec {
         Codec::H264 => h264(&raw),
         Codec::Hevc => hevc(&raw),
+        Codec::Av1 => None,
     }
 }
 

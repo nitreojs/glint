@@ -368,12 +368,14 @@ pub(super) fn set_video_output(reader: &IMFSourceReader, subtype: GUID, size: (u
         let set = reader.SetCurrentMediaType(VIDEO, None, &t);
         if let Err(e) = &set
             && e.code() == MF_E_TOPO_CODEC_NOT_FOUND
-            && reader
-                .GetNativeMediaType(VIDEO, 0)
-                .and_then(|n| n.GetGUID(&MF_MT_SUBTYPE))
-                .is_ok_and(|g| g == MFVideoFormat_HEVC)
+            && let Ok(subtype) = reader.GetNativeMediaType(VIDEO, 0).and_then(|n| n.GetGUID(&MF_MT_SUBTYPE))
         {
-            return Err("windows has no hevc decoder: install “hevc video extensions” from the microsoft store".into());
+            if subtype == MFVideoFormat_HEVC {
+                return Err("windows has no hevc decoder: install “hevc video extensions” from the microsoft store".into());
+            }
+            if subtype == MFVideoFormat_AV1 {
+                return Err("windows has no av1 decoder: install “av1 video extension” from the microsoft store".into());
+            }
         }
         set.ctx("the video can't be decoded")?;
         keep_frame_times(reader);

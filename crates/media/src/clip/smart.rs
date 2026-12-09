@@ -27,6 +27,7 @@ pub(super) fn codec(native: &IMFMediaType) -> Option<Codec> {
     match unsafe { native.GetGUID(&MF_MT_SUBTYPE) } {
         Ok(g) if g == MFVideoFormat_H264 => Some(Codec::H264),
         Ok(g) if g == MFVideoFormat_HEVC => Some(Codec::Hevc),
+        Ok(g) if g == MFVideoFormat_AV1 => Some(Codec::Av1),
         _ => None,
     }
 }
@@ -46,7 +47,11 @@ pub(super) fn blob(t: &IMFMediaType, key: &GUID) -> Vec<u8> {
 /// none when it can.
 pub(super) fn snap(reader: &IMFSourceReader, video: u32, native: &IMFMediaType) -> Option<Snap> {
     let Ok(rec) = Recorded::of(reader, video, native) else { return Some(Snap::Setup) };
-    let subtype = if rec.codec == Codec::H264 { MFVideoFormat_H264 } else { MFVideoFormat_HEVC };
+    let subtype = match rec.codec {
+        Codec::H264 => MFVideoFormat_H264,
+        Codec::Hevc => MFVideoFormat_HEVC,
+        Codec::Av1 => MFVideoFormat_AV1,
+    };
     (!media::has_decoder(subtype) || !media::has_encoder(subtype)).then_some(Snap::Codec)
 }
 
@@ -352,7 +357,11 @@ fn read_back(file: &Path, codec: Codec) -> Result<(Vec<IMFSample>, Sets), String
 unsafe fn stream(writer: &IMFSinkWriter, rec: &Recorded, info: &Info, bitrate: u32, frames: u32) -> Result<u32, String> {
     unsafe {
         let ((w, h), fps_milli) = (info.size, (info.fps * 1000.0).round() as u32);
-        let subtype = if rec.codec == Codec::H264 { MFVideoFormat_H264 } else { MFVideoFormat_HEVC };
+        let subtype = match rec.codec {
+            Codec::H264 => MFVideoFormat_H264,
+            Codec::Hevc => MFVideoFormat_HEVC,
+            Codec::Av1 => MFVideoFormat_AV1,
+        };
         let tags = |t: &IMFMediaType| -> Result<(), String> {
             for key in &COLOUR {
                 if let Ok(v) = rec.native.GetUINT32(key) {

@@ -91,6 +91,7 @@ impl Harness {
             dropped: Vec::new(),
         };
         h.app.hevc = true;
+        h.app.av1 = true;
         h.settle();
         h
     }
@@ -321,6 +322,10 @@ fn more_options_hold_bitrate_and_codec_and_a_bitrate_replaces_the_size_limit() {
     h.click(h.at("same as source (h.264)"));
     h.click(h.at("hevc"));
     assert_eq!(h.app.saved.export.codec, export::CodecChoice::Hevc);
+
+    h.click(h.at("hevc"));
+    h.click(h.at("av1"));
+    assert_eq!(h.app.saved.export.codec, export::CodecChoice::Av1);
 
     h.click(h.at("advanced encoding"));
     assert!(!h.app.saved.more);

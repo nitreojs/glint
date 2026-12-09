@@ -62,7 +62,7 @@ impl Default for Config {
             file_name: NAMES.default.into(),
             monitor: 0,
             fps: 60,
-            // hevc needs a decoder windows doesn't ship to be played or trimmed: opt in
+            // hevc and av1 need a decoder windows doesn't ship to be played or trimmed: opt in
             codec: CodecName::H264,
             // constant quality at glint's "balanced": the memory cap keeps busy scenes in check
             bitrate: 0,
@@ -171,6 +171,7 @@ impl Config {
         let codec = match self.codec {
             CodecName::H264 => "h264",
             CodecName::Hevc => "hevc",
+            CodecName::Av1 => "av1",
         };
         let update_mode = match self.update_mode {
             UpdateMode::Auto => "auto",
@@ -215,7 +216,8 @@ file_name = {file_name}
 # 0 is the primary monitor; 1, 2, … the monitors in the order Windows lists them.
 monitor = {monitor}
 
-# Frames per second (0: the monitor's refresh rate) and "h264" or "hevc" (about 30 % smaller).
+# Frames per second (0: the monitor's refresh rate) and "h264", "hevc" (about 30 % smaller) or
+# "av1" (about 50 % smaller; needs a GPU that encodes it).
 fps = {fps}
 codec = "{codec}"
 
@@ -274,7 +276,7 @@ const BUSY_STRETCH: f64 = 1.3;
 /// About how many Mbit/s busy game footage takes at constant quality `qp`: fitted to h.264
 /// recordings of 3440 × 1440 games captured at 144 fps (78 Mbit/s on average at qp 18, about
 /// ×0.89 a qp step up), scaled linearly by the pixels and sub-linearly by the frame rate (60 fps
-/// costs about 0.85× of 144); hevc takes about 0.6× of h.264.
+/// costs about 0.85× of 144); hevc takes about 0.6× of h.264, av1 about 0.45×.
 fn busy_game_mbps(pixels: f64, fps: f64, codec: CodecName, qp: u32) -> f64 {
     let pixels = pixels / (3440.0 * 1440.0);
     let fps = (fps.max(1.0) / 144.0).powf(0.186);
@@ -282,6 +284,7 @@ fn busy_game_mbps(pixels: f64, fps: f64, codec: CodecName, qp: u32) -> f64 {
     let codec = match codec {
         CodecName::H264 => 1.0,
         CodecName::Hevc => 0.6,
+        CodecName::Av1 => 0.45,
     };
     78.0 * pixels * fps * qp * codec
 }
@@ -412,6 +415,7 @@ mod tests {
         }
         assert!(near(mbps(18, 60.0, CodecName::H264) / 78.0, 0.85), "60 fps");
         assert!(near(mbps(18, 144.0, CodecName::Hevc) / 78.0, 0.6), "hevc");
+        assert!(near(mbps(18, 144.0, CodecName::Av1) / 78.0, 0.45), "av1");
         assert!(near(busy_game_mbps(1720.0 * 1440.0, 144.0, CodecName::H264, 18), 39.0), "half the pixels");
 
         let cfg = Config { bitrate: 0, quality: 18, fps: 0, audio_sources: vec![], ..Config::default() };

@@ -30,6 +30,7 @@ fn video_subtype(codec: Codec) -> (windows::core::GUID, u32) {
     match codec {
         Codec::H264 => (MFVideoFormat_H264, eAVEncH264VProfile_High.0 as u32),
         Codec::Hevc => (MFVideoFormat_HEVC, eAVEncH265VProfile_Main_420_8.0 as u32),
+        Codec::Av1 => (MFVideoFormat_AV1, eAVEncAV1VProfile_Main_420_8.0 as u32),
     }
 }
 
@@ -287,7 +288,7 @@ impl MfVideoEncoder {
                 _ => {
                     let quality = eAVEncCommonRateControlMode_Quality.0 as u32;
                     set(&CODECAPI_AVEncCommonRateControlMode, quality.into(), "rate control")?;
-                    set(&CODECAPI_AVEncVideoEncodeQP, (config.qp.min(51) as u64).into(), "qp")?;
+                    set(&CODECAPI_AVEncVideoEncodeQP, (config.qp.min(config.codec.max_qp()) as u64).into(), "qp")?;
                 }
             }
             // the rest are hints some encoders don't take

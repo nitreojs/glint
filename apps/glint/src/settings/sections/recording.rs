@@ -95,11 +95,12 @@ impl SettingsApp {
             hint(ui, text, t3);
         });
         row(ui, look, "codec", 7.0, |ui| {
-            let codecs = [(CodecName::H264, "h.264"), (CodecName::Hevc, "hevc")];
-            widgets::segmented(ui, look, &mut self.cfg.codec, &codecs, Some(168.0));
+            let codecs = [(CodecName::H264, "h.264"), (CodecName::Hevc, "hevc"), (CodecName::Av1, "av1")];
+            widgets::segmented(ui, look, &mut self.cfg.codec, &codecs, Some(224.0));
             let text = match self.cfg.codec {
                 CodecName::H264 => "plays everywhere",
                 CodecName::Hevc => "~30 % smaller files, newer players only",
+                CodecName::Av1 => "~50 % smaller files, best quality, newest players only",
             };
             hint(ui, text, t3);
         });

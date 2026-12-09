@@ -22,10 +22,12 @@ use super::Codec;
 pub fn fit(effort: u32, codec: Codec, w: u32, h: u32, fps: f64) -> u32 {
     let mpx = w as f64 * h as f64 * fps / 1e6;
     // megapixels per second the slowest and the middle presets take with afterglow alongside
-    // (H.264: ~450 and ~620; HEVC: ~295 and ~595)
+    // (H.264: ~450 and ~620; HEVC: ~295 and ~595; AV1's presets are slower again, so HEVC's
+    // figures less a fifth, not yet measured on the same card)
     let (slow, middle) = match codec {
         Codec::H264 => (400.0, 540.0),
         Codec::Hevc => (250.0, 500.0),
+        Codec::Av1 => (200.0, 400.0),
     };
     match mpx {
         m if m > middle => effort.min(25),

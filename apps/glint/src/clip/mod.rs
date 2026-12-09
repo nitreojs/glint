@@ -33,7 +33,7 @@ use glint_media::clip::{media, trim};
 use glint_ui::widgets::{self, BAR_H, Look, TitleAction};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Media::MediaFoundation::MFVideoFormat_HEVC;
+use windows::Win32::Media::MediaFoundation::{MFVideoFormat_AV1, MFVideoFormat_HEVC};
 
 mod actions;
 mod clicklane;
@@ -107,12 +107,12 @@ fn title(name: &str) -> String {
 
 /// Opens the editor on `path`, or on its start screen without one.
 pub fn run(path: Option<PathBuf>) {
-    let (file, hevc) = std::thread::spawn(move || {
+    let (file, hevc, av1) = std::thread::spawn(move || {
         let _com = Com::init();
-        (path.map(probe), media::has_encoder(MFVideoFormat_HEVC))
+        (path.map(probe), media::has_encoder(MFVideoFormat_HEVC), media::has_encoder(MFVideoFormat_AV1))
     })
     .join()
-    .unwrap_or((None, false));
+    .unwrap_or((None, false, false));
     let cfg = Config::load().unwrap_or_default();
     let accent = cfg.accent_rgb();
     let mut saved = Saved::load();
@@ -149,7 +149,7 @@ pub fn run(path: Option<PathBuf>) {
                 glint_ui::window::place(h, r);
             }
             let mut app = ClipApp::new(file, cfg.effort, cfg.after_trim, cfg.upload_destination.trim().to_string(), saved, accent);
-            (app.hwnd, app.live, app.hevc, app.strip_single) = (hwnd, true, hevc, true);
+            (app.hwnd, app.live, app.hevc, app.av1, app.strip_single) = (hwnd, true, hevc, av1, true);
             Ok(Box::new(app))
         }),
     );
@@ -337,6 +337,8 @@ struct ClipApp {
     custom_mbps: String,
     /// Windows can encode hevc.
     hevc: bool,
+    /// Windows can encode av1.
+    av1: bool,
     task: Option<Task>,
     upload: Option<Upload>,
     last_export: Option<share::SavedFile>,
@@ -487,6 +489,7 @@ impl ClipApp {
             custom_mb,
             custom_mbps,
             hevc: false,
+            av1: false,
             task: None,
             upload: None,
             last_export: None,
