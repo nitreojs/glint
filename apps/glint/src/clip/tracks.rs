@@ -1997,12 +1997,7 @@ impl ClipApp {
             }
         }
         if let Some((ed, to)) = trim_to {
-            let trimmed = self.change_project(|pr| {
-                pr.find(ed.key).is_some_and(|id| if ed.stretch { pr.stretch_clip(id, ed.start, to, min_len) } else { pr.trim_clip(id, ed.start, to, min_len) })
-            });
-            if trimmed && self.project.as_ref().is_some_and(|s| s.current == ed.key) {
-                self.take_project_edit();
-            }
+            self.commit_strip_trim(ed, to);
         }
         if let Some(key) = remove {
             self.remove_clip(&ctx, key);
@@ -2023,6 +2018,20 @@ impl ClipApp {
         self.strip_overlays(ui, look, &under);
         self.strip_adds(ui, look, under.adds);
         self.drag_sound_line(&ctx, look);
+    }
+
+    fn commit_strip_trim(&mut self, ed: Edging, to: i64) {
+        let min_len = self.frame_len();
+        let trimmed = self.change_project(|pr| {
+            pr.find(ed.key).is_some_and(|id| if ed.stretch {
+                pr.stretch_clip(id, ed.start, to, min_len)
+            } else {
+                pr.trim_clip(id, ed.start, to, min_len)
+            })
+        });
+        if trimmed && self.project.as_ref().is_some_and(|s| s.current == ed.key) {
+            self.take_project_edit();
+        }
     }
 
     /// The clicks and keys rows: each clip's where it plays, the editor's clip's to pick, move and
@@ -2194,6 +2203,19 @@ impl ClipApp {
         let p = look.p;
         let painter = ui.painter().with_clip_rect(under.area.expand2(vec2(HANDLE_W, 0.0)).union(under.rect));
         let shift = ui.input(|i| i.modifiers.shift);
+        // A quick drag can deliver the press, movement and release in one frame.
+        let quick = ui.input(|i| {
+            if !i.pointer.primary_pressed() || !i.pointer.primary_released() || i.pointer.primary_clicked() {
+                return None;
+            }
+            let from = i.events.iter().find_map(|event| match event {
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(*pos),
+                _ => None,
+            })?;
+            let to = i.pointer.interact_pos()?;
+            Some((from, to))
+        }).filter(|(from, _)| ui.ctx().layer_id_at(*from) == Some(ui.layer_id()));
+        let mut trim = None;
         for (k, x) in [left, right].into_iter().enumerate() {
             if x < under.area.left() - 1.0 || x > under.area.right() + 1.0 {
                 continue;
@@ -2206,8 +2228,11 @@ impl ClipApp {
                     .on_hover_cursor(CursorIcon::ResizeHorizontal)
                     .on_hover_text("drag to trim · shift-drag to change its speed");
                 lit |= grip.hovered() || grip.dragged();
-                if grip.drag_started() {
-                    state.edging = Some(Edging { key: state.current, start, stretch: shift });
+                let ed = Edging { key: state.current, start, stretch: shift };
+                if let Some((_, to)) = quick.filter(|(from, _)| grip.interact_rect.contains(*from)) {
+                    trim = Some((ed, to));
+                } else if grip.drag_started() {
+                    state.edging = Some(ed);
                 }
             }
             let h = ease(anim(ui, Id::unique(("clip-strip-handle-hov", k)), lit, 0.2));
@@ -2216,6 +2241,21 @@ impl ClipApp {
                 painter.rect_filled(bar.expand(2.0 + 2.0 * h), 3.0 + 2.0 * h, p.acc.gamma_multiply(0.15 + 0.07 * h));
                 painter.rect_filled(bar, 3, mix(p.acc, p.acch, h));
             }
+        }
+        if let Some((ed, to)) = trim
+            && let Some(id) = state.project.find(ed.key)
+        {
+            let per_px = under.span as f64 / under.area.width().max(1.0) as f64;
+            let at = |x: f32| under.start + ((x - under.area.left()) as f64 * per_px).round() as i64;
+            let to = if ui.input(|i| i.modifiers.ctrl) {
+                at(to.x)
+            } else {
+                let mut targets = state.project.edges(Some(id));
+                targets.push(at(under.playhead));
+                glint_core::clip::edit::snap_to(at(to.x), targets, (SNAP_PX as f64 * per_px) as i64)
+            };
+            state.edging = None;
+            self.commit_strip_trim(ed, to);
         }
     }
 
