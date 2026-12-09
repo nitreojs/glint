@@ -14,14 +14,20 @@ use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Event, Id, Key, Layout, Margin, Modifiers, Rect, RichText, Stroke, Ui, UiBuilder,
     pos2, vec2,
 };
+#[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+#[cfg(windows)]
 use windows::Win32::Foundation::HWND;
 
 use crate::theme::{FONT_LICENSE, fonts, visuals};
+#[cfg(windows)]
 use crate::updates::{self, Updater};
 use crate::widgets::{
-    self, BAR_H, CONTENT_X, FOOTER_H, Kind, Look, SIDEBAR_W, TitleAction, WINDOW, hint, mono, sans, semibold,
+    self, CONTENT_X, FOOTER_H, Kind, Look, SIDEBAR_W, WINDOW, hint, mono, sans, semibold,
 };
+#[cfg(windows)]
+use crate::widgets::{BAR_H, TitleAction};
+#[cfg(windows)]
 use crate::window::{self, frameless};
 
 /// The bright panel's rounding where it meets the darker frame.
@@ -71,6 +77,7 @@ pub trait Pages: 'static {
         false
     }
     /// The app's updates, for the update button at the bottom of the sidebar.
+    #[cfg(windows)]
     fn updater(&mut self) -> Option<&mut Updater> {
         None
     }
@@ -99,16 +106,16 @@ fn saved_size(path: &PathBuf) -> [f32; 2] {
 /// closed. `icon` is 64×64 RGBA.
 pub fn run<P: Pages>(title: &str, size_file: PathBuf, icon: Vec<u8>, pages: P) {
     let size = saved_size(&size_file);
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+    let viewport = egui::ViewportBuilder::default()
             .with_title(title)
             .with_inner_size(size)
             .with_min_inner_size(WINDOW)
             .with_resizable(true)
-            .with_decorations(false)
-            .with_transparent(window::transparent())
-            .with_active(!window::quiet())
-            .with_icon(egui::IconData { rgba: icon, width: 64, height: 64 }),
+            .with_icon(egui::IconData { rgba: icon, width: 64, height: 64 });
+    #[cfg(windows)]
+    let viewport = viewport.with_decorations(false).with_transparent(window::transparent()).with_active(!window::quiet());
+    let options = eframe::NativeOptions {
+        viewport,
         centered: true,
         ..Default::default()
     };
@@ -120,6 +127,7 @@ pub fn run<P: Pages>(title: &str, size_file: PathBuf, icon: Vec<u8>, pages: P) {
         Box::new(move |cc| {
             fonts(&cc.egui_ctx);
             let _ = CTX.set(cc.egui_ctx.clone());
+            #[cfg(windows)]
             if let Ok(RawWindowHandle::Win32(h)) = cc.window_handle().map(|h| h.as_raw()) {
                 frameless(HWND(h.hwnd.get() as _), true);
             }
@@ -239,6 +247,7 @@ impl<P: Pages> Drop for Frame<P> {
 }
 
 impl<P: Pages> eframe::App for Frame<P> {
+    #[cfg(windows)]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         crate::window::closing();
     }
@@ -251,6 +260,7 @@ impl<P: Pages> eframe::App for Frame<P> {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.pages.tick();
         let ctx = ui.ctx().clone();
+        #[cfg(windows)]
         window::shots(&ctx);
         let light = ctx.system_theme() == Some(egui::Theme::Light);
         let accent = self.pages.accent();
@@ -293,25 +303,34 @@ impl<P: Pages> eframe::App for Frame<P> {
             self.size.1 = [r.width(), r.height()];
         }
         let look = Look { p, keyboard: self.keyboard };
-        let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
-        let active = widgets::anim(ui, Id::unique("window-active"), focused, 0.15);
+        #[cfg(windows)]
         let radius = window::radius(&ctx);
+        #[cfg(not(windows))]
+        let radius = 0;
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
         let mut had_overlay = self.asking || egui::Popup::is_any_open(&ctx);
 
         // The bar and the sidebar share this fill: one darker L-shaped frame around the panel.
         let full = ui.max_rect();
         ui.painter().rect_filled(full, radius, p.side);
-        let bar = Rect::from_min_size(full.min, vec2(full.width(), BAR_H));
-        match widgets::title_bar(ui, &look, bar, P::APP, "settings", active, radius) {
-            TitleAction::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
-            TitleAction::Close => self.request_close(&ctx),
-            TitleAction::None => {}
-        }
+        #[cfg(windows)]
+        let top = {
+            let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+            let active = widgets::anim(ui, Id::unique("window-active"), focused, 0.15);
+            let bar = Rect::from_min_size(full.min, vec2(full.width(), BAR_H));
+            match widgets::title_bar(ui, &look, bar, P::APP, "settings", active, radius) {
+                TitleAction::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                TitleAction::Close => self.request_close(&ctx),
+                TitleAction::None => {}
+            }
+            bar.bottom()
+        };
+        #[cfg(not(windows))]
+        let top = full.top();
 
         let pages = self.pages.pages();
         let page = self.page();
-        let side = Rect::from_min_max(pos2(full.left(), bar.bottom()), pos2(full.left() + SIDEBAR_W, full.bottom()));
+        let side = Rect::from_min_max(pos2(full.left(), top), pos2(full.left() + SIDEBAR_W, full.bottom()));
         let item = |i: f32| Rect::from_min_size(pos2(side.left() + 8.0, side.top() + 6.0 + i * 34.0), vec2(SIDEBAR_W - 16.0, 32.0));
         let current = pages.iter().position(|&s| s == page).unwrap_or(0);
         let pos = widgets::glide(ui, Id::unique("nav-selection"), current as f32, 0.18);
@@ -324,6 +343,7 @@ impl<P: Pages> eframe::App for Frame<P> {
                 self.go(s);
             }
         }
+        #[cfg(windows)]
         if let Some(updater) = self.pages.updater() {
             updates::sidebar_button(ui, &look, side, updater);
         }
@@ -384,6 +404,7 @@ impl<P: Pages> eframe::App for Frame<P> {
             self.pages.show(page, content, &look);
         });
         self.footer(ui, &look, Rect::from_min_max(pos2(main.left(), body.bottom()), main.right_bottom()));
+        #[cfg(windows)]
         window::border(ui, full, p.line2);
         had_overlay |= self.pages.overlays(&ctx, &look);
         self.ask(&ctx, &look);
@@ -508,7 +529,7 @@ pub fn licences(ctx: &egui::Context, look: &Look, crates: &str) -> bool {
 }
 
 /// A modal in the window's look: the app's own dialogs use it too.
-pub fn dialog(ctx: &egui::Context, look: &Look) -> egui::Modal {
+pub fn dialog(_ctx: &egui::Context, look: &Look) -> egui::Modal {
     let p = look.p;
     let frame = egui::Frame::new()
         .fill(p.surf)
@@ -517,7 +538,11 @@ pub fn dialog(ctx: &egui::Context, look: &Look) -> egui::Modal {
         .inner_margin(egui::Margin::same(20))
         .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(80) });
     let modal = egui::Modal::new(Id::unique("dialog")).frame(frame);
-    window::backdrop(ctx, modal, Color32::from_black_alpha(90))
+    let color = Color32::from_black_alpha(90);
+    #[cfg(windows)]
+    return window::backdrop(_ctx, modal, color);
+    #[cfg(not(windows))]
+    modal.backdrop_color(color)
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 
-use glint_core::config::{ClickMode, Config, Keystrokes, ShotStyle, UpdateMode};
+use glint_core::config::{Config, UpdateMode};
 use glint_core::format::{human_duration, human_size};
 use glint_core::geom::rect::Rect;
 use glint_core::history::{self, Entry, Kind};
@@ -10,12 +10,12 @@ use glint_core::naming::Subject;
 use glint_core::record::pipeline::{Outcome, Recorder};
 use glint_core::update::notes_url;
 use glint_core::wide::wide;
-use glint_media::record::{self, ClickHighlights, KeyOverlay, Params, Source};
+use glint_media::record::Params;
 use glint_shell::identity::{front_window, identify};
 use glint_shell::instance::{self, Again};
 use glint_shell::start_menu::{self, Shortcut};
 use glint_shell::update::{self, Checked, Host, Updates};
-use glint_shell::{autostart, file_menu, monitors, window};
+use glint_shell::{autostart, file_menu, window};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
@@ -24,11 +24,13 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
 use crate::indicator::{self, Indicator};
+use crate::output::{self, Delivered};
 use crate::picker::{self, Picked, Purpose};
-use crate::platform::{capture, cursor};
+use crate::platform::{RecorderBackend, RecordingSession, ScreenCapture, ScreenshotTarget};
 use crate::platform::paths::{migrate_output_dir, unique_path};
+use crate::platform::windows_backend::{CaptureError, CaptureStarted, WindowsCapture, WindowsRecorder, recording_params};
 use crate::shot::editor::Output;
-use crate::shot::{self, Delivered, Shot};
+use crate::shot::{self, Shot};
 use crate::upload::{self, Done};
 
 mod hotkeys;
@@ -230,25 +232,17 @@ impl App {
         self.front = front_window();
         self.reload();
         crate::shot::editor::use_toolbar(self.cfg.toolbar.clone(), self.cfg.toolbar_keys);
-        let outputs = match monitors::enumerate() {
-            Ok(o) if !o.is_empty() => o,
-            Ok(_) => return self.notify("glint", "No monitors found.", true, ClickTarget::None),
-            Err(e) => return self.notify("glint: can't list monitors", &e.message(), true, ClickTarget::None),
+        let capture = self.capture_backend();
+        let started = if shot {
+            capture.capture(ScreenshotTarget::Region, &self.cfg)
+        } else {
+            capture.select(Purpose::Record { min: self.cfg.codec.codec().min_size() }, &self.cfg)
         };
-        let purpose = match shot {
-            true => Purpose::Shot { draw_first: self.cfg.screenshot_style == ShotStyle::Sharex },
-            false => Purpose::Record { min: self.cfg.codec.codec().min_size() },
-        };
-        let opts = picker::Options {
-            freeze: self.cfg.freeze_screen,
-            elements: self.cfg.ui_elements,
-            with_cursor: self.cfg.screenshot_cursor,
-            aids: picker::Aids { crosshair: self.cfg.crosshair, magnifier: self.cfg.magnifier },
-        };
-        match picker::open(self.hwnd, WM_APP_SELECTION, outputs, purpose, opts) {
-            Ok(h) => self.state = State::Selecting(h),
-            Err(e) => self.notify("glint: can't open the selection overlay", &e, true, ClickTarget::Log),
-        }
+        self.capture_started(started, Subject::Region);
+    }
+
+    fn capture_backend(&self) -> WindowsCapture {
+        WindowsCapture { owner: self.hwnd, selection_message: WM_APP_SELECTION }
     }
 
     /// Screenshots every monitor at once, or only the one under the mouse, without the picker;
@@ -257,22 +251,22 @@ impl App {
         if !matches!(self.state, State::Idle) {
             return;
         }
-        let pointer = if self.cfg.screenshot_cursor { cursor::current() } else { None };
-        let captured = if under_mouse { capture::monitor_under_mouse() } else { capture::virtual_screen() };
+        let target = if under_mouse { ScreenshotTarget::Monitor } else { ScreenshotTarget::AllScreens };
+        let started = self.capture_backend().capture(target, &self.cfg);
         self.reload();
-        match captured {
-            Ok((mut pixels, at)) => {
-                // nothing to edit it in: the cursor is drawn in
-                if let Some((img, p)) = pointer {
-                    cursor::stamp(&mut pixels, at.w, &img, (p.0 - at.x, p.1 - at.y));
-                }
-                let (w, h) = (at.w as u32, at.h as u32);
-                let shot = Shot { pixels, w, h, alpha: false, at, output: Output::Default, source: None };
-                self.finish_shot(shot, Subject::Screen)
-            }
-            Err(e) => {
-                log(&format!("screenshot: {e}"));
-                self.notify("glint: screenshot failed", &e, true, ClickTarget::Log);
+        self.capture_started(started, Subject::Screen);
+    }
+
+    fn capture_started(&mut self, started: Result<CaptureStarted, CaptureError>, subject: Subject<'_>) {
+        match started {
+            Ok(CaptureStarted::Ready(shot)) => self.finish_shot(shot, subject),
+            Ok(CaptureStarted::Selecting(picker)) => self.state = State::Selecting(picker),
+            Err(CaptureError::NoMonitors) => self.notify("glint", "No monitors found.", true, ClickTarget::None),
+            Err(CaptureError::ListMonitors(error)) => self.notify("glint: can't list monitors", &error, true, ClickTarget::None),
+            Err(CaptureError::Selection(error)) => self.notify("glint: can't open the selection overlay", &error, true, ClickTarget::Log),
+            Err(CaptureError::Screenshot(error)) => {
+                log(&format!("screenshot: {error}"));
+                self.notify("glint: screenshot failed", &error, true, ClickTarget::Log);
             }
         }
     }
@@ -298,34 +292,7 @@ impl App {
         let in_front = || self.front.take().filter(|(_, r)| r.contains(cx, cy)).and_then(|(h, _)| identify(h));
         let app = subject.source().cloned().or_else(in_front).filter(|s| !s.app.trim().is_empty());
         self.recording_app = app.map(|app| (path.clone(), app));
-        let params = Params {
-            sources: sel
-                .outputs
-                .iter()
-                .map(|o| Source { adapter_idx: o.adapter_idx, output_idx: o.output_idx, desktop: o.rect })
-                .collect(),
-            region: sel.rect,
-            fps,
-            codec: self.cfg.codec.codec(),
-            qp: self.cfg.quality,
-            effort: self.cfg.effort,
-            keyframe_secs: 2.0,
-            bitrate: None,
-            draw_cursor: self.cfg.draw_cursor,
-            clicks: self.cfg.click_highlights.then(|| ClickHighlights {
-                burn_in: self.cfg.clicks == ClickMode::BurnIn,
-                accent: self.cfg.accent_rgb(),
-            }),
-            keys: (self.cfg.keystrokes != Keystrokes::Off).then(|| KeyOverlay {
-                level: self.cfg.keystrokes,
-                burn_in: self.cfg.keystrokes_mode == ClickMode::BurnIn,
-                pos: self.cfg.keystroke_position,
-                accent: self.cfg.accent_rgb(),
-            }),
-            audio: self.cfg.audio_sources.clone(),
-            track_names: self.cfg.audio_track_names.clone(),
-            path,
-        };
+        let params = recording_params(&sel, &self.cfg, fps, path);
         let monitors: Vec<Rect> = sel.outputs.iter().map(|o| o.rect).collect();
         if self.cfg.countdown > 0 {
             picker::dismiss(picker);
@@ -400,7 +367,7 @@ impl App {
         };
         // The pipeline initializes while the picker or the countdown bubble fades out; capture
         // starts once they're gone.
-        let started = record::start(params, done);
+        let started = WindowsRecorder(done).start(params);
         if let Some(p) = picker {
             picker::dismiss(p);
         }
@@ -443,7 +410,7 @@ impl App {
             return;
         }
         let size = format!("{}×{}", shot.w, shot.h);
-        let Delivered { copied, saved, uploading } = match shot::deliver(&shot, &self.cfg, self.hwnd, subject) {
+        let (Delivered { copied, saved }, uploading) = match shot::deliver(&shot, &self.cfg, self.hwnd, subject) {
             Ok(delivered) => delivered,
             Err(text) => {
                 log(&format!("screenshot: {text}"));
@@ -454,7 +421,7 @@ impl App {
             Some((path, bytes)) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let title = if copied { "Screenshot copied and saved" } else { "Screenshot saved" };
-                let text = format!("{name}\n{} · {size}", human_size(bytes as u64));
+                let text = format!("{name}\n{} · {size}", human_size(bytes));
                 self.notify_done(title, &text, ClickTarget::Capture(path));
             }
             None if copied => self.notify_done("Screenshot copied", &format!("{size}, ready to paste"), ClickTarget::None),
@@ -475,7 +442,7 @@ impl App {
                 rec.abort();
                 self.tray.set_recording(true, "glint: discarding…");
             } else {
-                rec.stop();
+                RecordingSession::stop(&rec);
                 self.tray.set_recording(true, "glint: saving…");
             }
             self.state = State::Stopping { size, fps };
@@ -521,7 +488,7 @@ impl App {
                 }
                 let app = self.recording_app.take().filter(|(p, _)| *p == s.path).map(|(_, app)| app);
                 let ms = (s.duration_s * 1000.0).round() as u32;
-                history::add(Entry::new(Kind::Recording, Some(&s.path), bytes).with_source(app.as_ref()).with_duration(Some(ms)));
+                output::remember(Kind::Recording, &s.path, bytes, app.as_ref(), Some(ms));
                 let mut upload_failed = false;
                 if self.cfg.recording_upload
                     && let Err(e) = upload::start_file(&self.cfg, Kind::Recording, &s.path, self.hwnd)

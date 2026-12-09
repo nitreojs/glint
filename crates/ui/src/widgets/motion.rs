@@ -1,12 +1,15 @@
 use std::sync::LazyLock;
 
 use eframe::egui::{Color32, Context, Id, Rect, Ui, UiBuilder, pos2, vec2};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
+#[cfg(windows)]
 use windows::core::BOOL;
 
 /// Windows' "show animations in Windows" setting; when it's off every transition snaps.
+#[cfg(windows)]
 static MOTION: LazyLock<bool> = LazyLock::new(|| {
     let mut on = BOOL(1);
     let ok = unsafe {
@@ -19,6 +22,9 @@ static MOTION: LazyLock<bool> = LazyLock::new(|| {
     };
     ok.is_err() || on.as_bool()
 });
+
+#[cfg(target_os = "macos")]
+static MOTION: LazyLock<bool> = LazyLock::new(glint_shell::macos::animations);
 
 /// Whether transitions animate at all.
 pub fn motion() -> bool {

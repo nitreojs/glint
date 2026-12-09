@@ -1,10 +1,12 @@
 # glint
 
-screenshots and screen recording for windows, living in your tray
+screenshots and screen recording for windows and macos, living in your tray or menu bar
 
 **[download glint](https://github.com/nitreojs/glint/releases/latest)** · [afterglow](#afterglow)
 
-run the exe and look in your tray. glint checks for updates from there.
+on windows, run the exe and look in your tray. glint checks for updates from there.
+
+on macos, [build the menu bar app](#macos).
 
 <p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="docs/readme/hero-light.png"><img src="docs/readme/hero.png" alt="glint: grab it, record it, trim it, send it" width="880"></picture></p>
 
@@ -117,3 +119,24 @@ cargo build --release -p glint
 the exe ends up in `target/release/glint.exe`. use `-p afterglow` to build afterglow instead.
 
 </details>
+
+## macos
+
+macos 15.2 or newer. build with rust and the xcode command line tools.
+
+```sh
+./tools/macos-app.sh
+open target/macos/glint.app
+```
+
+to keep screen recording permission across rebuilds, sign with the same apple development identity. set it once with `GLINT_SIGN_IDENTITY="<certificate name or fingerprint>" ./tools/macos-app.sh`. builds reuse the selected identity from `target/macos/signing-identity`.
+
+if a previous ad-hoc build still appears enabled after changing the signing identity, reset the old screen recording grant with `tccutil reset ScreenCapture io.github.nitreojs.glint`. open the rebuilt app and grant access again.
+
+look for the glint icon in the menu bar. when a screen capture needs permission, glint opens screen & system audio recording in system settings. allow glint there and reopen it. microphone access is needed only if you turn on the microphone in recording settings.
+
+- `ctrl+shift+4` selects a screenshot region. `ctrl+shift+3` captures the monitor under the pointer. add `option` to capture all displays and open a preview.
+- `ctrl+option+shift+4` selects a recording region. press the same shortcut again to stop. use **record window…** in the menu for a single window.
+- screenshots can go to the clipboard, disk, or both. recordings save to mp4. the default folder is `~/Pictures/glint`. **recent** in the menu opens saved captures.
+
+macos support covers capture, the menu bar, hotkeys, and settings. the annotation and video editors, gallery, uploads, updater, and afterglow are still windows-only.

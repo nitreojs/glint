@@ -34,3 +34,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: test glint-core
         run: cargo test -p glint-core --locked
+      - name: check glint on macos
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '15.2'
+        run: cargo clippy -p glint --locked -- -D warnings

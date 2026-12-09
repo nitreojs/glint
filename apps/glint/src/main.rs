@@ -1,7 +1,17 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 fn main() {
     glint_shell::log::install("glint");
+    #[cfg(windows)]
+    run_windows();
+    #[cfg(target_os = "macos")]
+    glint::macos::run();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    compile_error!("glint supports Windows and macOS");
+}
+
+#[cfg(windows)]
+fn run_windows() {
     if std::env::args().any(|a| a == glint::settings::CAPTURE_ARG) {
         glint::settings::capture_keys();
         return;

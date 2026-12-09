@@ -1,15 +1,13 @@
-use std::path::PathBuf;
-
-use glint_core::config::{Config, ShotFormat};
+use glint_core::config::Config;
 use glint_core::geom::rect::Rect;
-use glint_core::history::{self, Entry, Kind};
+use glint_core::history::Kind;
 use glint_core::naming::{Source, Subject};
 use glint_core::upload::Payload;
-use glint_media::image::{ImageFormat, encode};
-use glint_shell::clipboard;
 use windows::Win32::Foundation::HWND;
 
-use crate::platform::paths::{file_name, unique_path};
+use crate::output::{self, Delivered, ShotActions, UploadScreenshot};
+use crate::platform::paths::output_dir;
+use crate::platform::windows_backend::WindowsClipboard;
 use crate::upload;
 
 pub(crate) mod editor;
@@ -31,64 +29,21 @@ pub(crate) struct Shot {
     pub source: Option<Source>,
 }
 
-pub(crate) struct Delivered {
-    pub copied: bool,
-    pub saved: Option<(PathBuf, usize)>,
-    pub uploading: bool,
-}
-
-/// Copies, saves and / or uploads a finished screenshot, as the editor's button or the settings
-/// say; `subject` names the file unless the shot is one app's window.
-pub(crate) fn deliver(shot: &Shot, cfg: &Config, owner: HWND, subject: Subject) -> Result<Delivered, String> {
+pub(crate) fn deliver(shot: &Shot, cfg: &Config, owner: HWND, subject: Subject<'_>) -> Result<(Delivered, bool), String> {
     let subject = shot.source.as_ref().map_or(subject, Subject::Window);
-    let (copy, save, upload) = match shot.output {
-        // With everything switched off in the settings, Enter still has to do something.
-        Output::Default if !cfg.screenshot_copy && !cfg.screenshot_save && !cfg.screenshot_upload => (true, false, false),
-        Output::Default => (cfg.screenshot_copy, cfg.screenshot_save, cfg.screenshot_upload),
-        Output::Copy => (true, false, false),
-        Output::Save => (false, true, false),
-        Output::Upload => (false, false, true),
-        Output::Pin => (false, false, false),
+    let uploading = match shot.output {
+        Output::Default => cfg.screenshot_upload,
+        Output::Upload => true,
+        _ => false,
     };
-    let mut errors = Vec::new();
-    if copy && let Err(e) = clipboard::copy_image(Some(owner), &shot.pixels, shot.w, shot.h, shot.alpha) {
-        errors.push(format!("couldn't copy: {e}"));
-    }
-    let mut saved = None;
-    let mut uploading = false;
-    if save || upload {
-        let format = match cfg.screenshot_format {
-            ShotFormat::Png => ImageFormat::Png,
-            ShotFormat::Jpg => ImageFormat::Jpg,
-        };
-        match encode(&shot.pixels, shot.w, shot.h, shot.alpha, format, cfg.screenshot_quality as u8) {
-            Ok(bytes) => {
-                if save {
-                    let path = unique_path(cfg, Kind::Shot, subject, format.extension());
-                    match std::fs::write(&path, &bytes) {
-                        Ok(()) => {
-                            history::add(Entry::new(Kind::Shot, Some(&path), bytes.len() as u64).with_source(subject.source()));
-                            saved = Some((path, bytes.len()));
-                        }
-                        Err(e) => errors.push(format!("couldn't save: {}: {e}", path.display())),
-                    }
-                }
-                if upload {
-                    let (path, name) = match &saved {
-                        Some((p, _)) => (Some(p.clone()), p.file_name().unwrap_or_default().to_string_lossy().into_owned()),
-                        None => (None, file_name(cfg, Kind::Shot, subject, format.extension())),
-                    };
-                    match upload::start(cfg, Kind::Shot, path, Payload::bytes(name, bytes), owner) {
-                        Ok(()) => uploading = true,
-                        Err(e) => errors.push(format!("couldn't upload: {e}")),
-                    }
-                }
-            }
-            Err(e) => errors.push(format!("couldn't encode: {e}")),
-        }
-    }
-    if !errors.is_empty() {
-        return Err(errors.join("\n"));
-    }
-    Ok(Delivered { copied: copy, saved, uploading })
+    let actions = match shot.output {
+        Output::Default => ShotActions::from_settings(cfg, uploading),
+        Output::Copy => ShotActions { copy: true, save: false },
+        Output::Save => ShotActions { copy: false, save: true },
+        Output::Upload | Output::Pin => ShotActions { copy: false, save: false },
+    };
+    let upload = |path, name, bytes| upload::start(cfg, Kind::Shot, path, Payload::bytes(name, bytes), owner);
+    output::deliver(shot, &WindowsClipboard(owner), cfg, &output_dir(cfg), subject, actions,
+        uploading.then_some(&upload as UploadScreenshot<'_>),
+    ).map(|delivered| (delivered, uploading))
 }
