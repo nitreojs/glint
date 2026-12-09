@@ -104,7 +104,7 @@ impl ClipApp {
         self.release_media();
         // Recheck after the dialog: a copy may have been moved/deleted while it was open.
         for original in originals_to_recycle(&self.trimmed) {
-            if let Err(e) = glint_shell::explorer::recycle(self.owner(), &original) {
+            if let Err(e) = super::backend::recycle(self.owner(), &original) {
                 log(&format!("clip: recycling {} failed: {e}", original.display()));
                 self.toast(Note::Failed(format!("couldn't recycle {}: {e}", original.display())));
                 self.confirm_cleanup = Some(originals_to_recycle(&self.trimmed));
@@ -116,7 +116,7 @@ impl ClipApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 

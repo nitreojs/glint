@@ -11,10 +11,14 @@ use glint_core::clip::edit::{GainRange, gain};
 use glint_core::clip::math::SECOND;
 use glint_core::clip::timeline_cache::Cache;
 use glint_core::log::log;
+#[cfg(windows)]
 use glint_core::record::mp4::AudioView;
+#[cfg(windows)]
 use glint_media::clip::media::{self, ALL, ANY, Com, Got};
+#[cfg(windows)]
 use glint_media::record::Ctx;
 use glint_ui::widgets::{Look, anim_ctx, ease, mix, motion};
+#[cfg(windows)]
 use windows::Win32::Media::MediaFoundation::IMFSourceReader;
 
 use super::overlay::danger;
@@ -24,6 +28,7 @@ const BATCH: usize = 25;
 const UNLOADED: u8 = 0;
 const SILENCE: u8 = 1;
 const MIN_SECTION: i64 = 10 * SECOND;
+#[cfg(windows)]
 const SEEK_PREROLL: i64 = SECOND / 4;
 
 pub(super) const WAVES: [Color32; 6] = [
@@ -178,7 +183,7 @@ impl Waves {
         Self::launch(path, streams, duration, sections, true, ctx)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn start_sections(
         path: PathBuf,
         streams: Vec<u32>,
@@ -217,25 +222,31 @@ impl Waves {
                 }
                 let _ = tx.send(chunk);
             };
-            let _com = Com::init();
-            let mut complete = false;
-            if compact {
-                let view = AudioView::open(&path)
-                    .and_then(|view| media::audio_view_reader(view, stop.clone()));
-                if let Ok((reader, order)) = view
-                    && order.len() == streams.len()
-                    && run(&reader, &order, 0..duration, &emit, &stop, &ctx).is_ok()
-                {
-                    complete = true;
+            #[cfg(windows)]
+            let complete = {
+                let _com = Com::init();
+                let mut complete = false;
+                if compact {
+                    let view = AudioView::open(&path)
+                        .and_then(|view| media::audio_view_reader(view, stop.clone()));
+                    if let Ok((reader, order)) = view
+                        && order.len() == streams.len()
+                        && run(&reader, &order, 0..duration, &emit, &stop, &ctx).is_ok()
+                    {
+                        complete = true;
+                    }
                 }
-            }
 
-            if !complete && !stop.load(Ordering::Relaxed) {
-                if let Some(saved) = &saved {
-                    saved.lock().unwrap().iter_mut().for_each(Vec::clear);
+                if !complete && !stop.load(Ordering::Relaxed) {
+                    if let Some(saved) = &saved {
+                        saved.lock().unwrap().iter_mut().for_each(Vec::clear);
+                    }
+                    complete = run_sections(&path, &streams, duration, sections, &emit, &stop, &ctx);
                 }
-                complete = run_sections(&path, &streams, duration, sections, &emit, &stop, &ctx);
-            }
+                complete
+            };
+            #[cfg(target_os = "macos")]
+            let complete = run_native(&path, &streams, duration, sections, &emit, &stop, &ctx);
             if complete && !stop.load(Ordering::Relaxed)
                 && let (Some(cache), Some(saved)) = (cache, saved)
             {
@@ -336,6 +347,7 @@ impl Peaks {
     }
 }
 
+#[cfg(windows)]
 struct Track {
     stream: u32,
     rate: u32,
@@ -344,6 +356,7 @@ struct Track {
     ended: bool,
 }
 
+#[cfg(windows)]
 fn run_sections(
     path: &Path,
     streams: &[u32],
@@ -383,6 +396,7 @@ fn run_sections(
     !failed.load(Ordering::Relaxed)
 }
 
+#[cfg(windows)]
 fn run(
     reader: &IMFSourceReader,
     streams: &[u32],
@@ -454,6 +468,59 @@ fn run(
     }
 
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn run_native(
+    path: &Path,
+    streams: &[u32],
+    duration: i64,
+    sections: i64,
+    emit: &(impl Fn(Chunk) + Sync),
+    stop: &AtomicBool,
+    ctx: &egui::Context,
+) -> bool {
+    let buckets = duration / BUCKET;
+    let failed = AtomicBool::new(false);
+    thread::scope(|scope| {
+        for section in 0..sections {
+            let start = buckets * section / sections * BUCKET;
+            let end = if section + 1 == sections { duration } else { buckets * (section + 1) / sections * BUCKET };
+            let failed = &failed;
+            scope.spawn(move || {
+                let range = start..end;
+                let mut shown = Instant::now();
+                for (track, &stream) in streams.iter().enumerate() {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let mut peaks = Peaks::default();
+                    let read = glint_shell::macos::clip::read_pcm(path, stream, range.clone(), |ts, rate, channels, samples| {
+                        if stop.load(Ordering::Relaxed) {
+                            return false;
+                        }
+                        let done = peaks.push(ts, rate, channels, samples, &range);
+                        if let Some((at, peaks)) = peaks.take(false) {
+                            emit(Chunk { track, at, peaks });
+                        }
+                        if shown.elapsed() > Duration::from_millis(60) {
+                            ctx.request_repaint();
+                            shown = Instant::now();
+                        }
+                        !done
+                    });
+                    if let Some((at, peaks)) = peaks.take(true) {
+                        emit(Chunk { track, at, peaks });
+                    }
+                    if let Err(error) = read {
+                        failed.store(true, Ordering::Relaxed);
+                        log(&format!("clip: waveform of stream {stream}: {error}"));
+                    }
+                }
+            });
+        }
+    });
+    !failed.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]

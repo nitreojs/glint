@@ -534,6 +534,7 @@ impl ClipApp {
         }));
     }
 
+    #[cfg(windows)]
     pub(super) fn track_context_menu(&mut self) {
         let Some(hwnd) = self.hwnd else { return };
         if !std::mem::take(&mut self.track_context) || self.edit.lanes.is_empty() {
@@ -546,6 +547,11 @@ impl ClipApp {
         if menu::track(hwnd, &menu, false, || None) == Some(1) {
             self.toggle_group();
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn track_context_menu(&mut self) {
+        self.track_context = false;
     }
 
     pub(super) fn select_timeline(&mut self, selected: Option<Selected>) {

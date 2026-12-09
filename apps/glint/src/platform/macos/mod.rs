@@ -40,17 +40,18 @@ pub fn run() {
     shell::run(handle_action);
 }
 
-pub(crate) fn instance(mode: &Launch) -> io::Result<File> {
+pub(crate) fn instance(mode: &Launch) -> io::Result<Option<File>> {
     let mode = match mode {
         Launch::Tray => "glint",
         Launch::Settings => "settings",
         Launch::Diagnostics => "diagnostics",
         Launch::Gallery(_) => "gallery",
+        Launch::Clip(_) => return Ok(None),
     };
     let path = app_dir().join(format!("{mode}.lock"));
     let file = OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        Ok(file)
+        Ok(Some(file))
     } else {
         Err(io::Error::last_os_error())
     }
@@ -151,6 +152,11 @@ fn handle_recording(event: RecordingEvent) {
         let result = match event {
             RecordingEvent::Saved(duration) => file.publish(None, Some(duration)).and_then(|(path, _)| {
                 app.status(&format!("saved {}", path.file_name().unwrap_or_default().to_string_lossy()));
+                if app.cfg.open_trimmer
+                    && let Err(error) = crate::clip::spawn(&path)
+                {
+                    show_error(&format!("couldn't open the trimmer: {error}"));
+                }
                 if app.cfg.recording_upload {
                     let payload = Payload::file(&path)?;
                     app.start_upload(Kind::Recording, Some(path), payload)?;
@@ -273,7 +279,7 @@ impl App {
                     countdown: matches!(self.state, State::Countdown(_)),
                     paused: match &self.state { State::Recording(recording) => Some(recording.paused), _ => None },
                     record_window: true,
-                    trim: None,
+                    trim: Some(history::last_recording().is_some()),
                     gallery: true,
                     recent: !recent.is_empty(),
                     update: false,
@@ -294,7 +300,8 @@ impl App {
                         Quit => Action::Quit,
                         Separator => Action::Separator,
                         Pause => Action::Pause,
-                        Trim | Update => return None,
+                        Trim => Action::Trim,
+                        Update => return None,
                     };
                     Some((action, item.label, item.enabled))
                 }));
@@ -310,6 +317,11 @@ impl App {
                 }
             }
             Action::Settings => Self::open_window(&mut self.settings, SETTINGS_ARG)?,
+            Action::Trim => {
+                if let Some(path) = history::last_recording() {
+                    crate::clip::spawn(&path).map_err(|e| format!("couldn't open the trimmer: {e}"))?;
+                }
+            }
             Action::Gallery => Self::open_window(&mut self.gallery, glint_ui::gallery::GALLERY_ARG)?,
             Action::Log => Self::open_window(&mut self.diagnostics, glint_ui::diagnostics::ARG)?,
             Action::Folder => {

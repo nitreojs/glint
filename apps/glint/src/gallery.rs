@@ -20,7 +20,6 @@ use crate::launch::SETTINGS_TITLE;
 
 pub(crate) const APP: &str = "glint";
 const UPLOAD: u32 = 1;
-#[cfg(windows)]
 const PLAYER: u32 = 2;
 
 pub fn run(select: Option<PathBuf>) {
@@ -45,26 +44,23 @@ fn uploadable() -> bool {
 }
 
 impl Host for Glint {
-    #[cfg(windows)]
     fn open_label(&self, item: &Item) -> &'static str {
         if item.kind == Kind::Recording { "trim…" } else { "open" }
     }
 
-    fn open(&mut self, item: &Item, _background: bool) -> Result<(), String> {
-        #[cfg(windows)]
+    fn open(&mut self, item: &Item, background: bool) -> Result<(), String> {
         if item.kind == Kind::Recording {
             let exe = std::env::current_exe();
-            return exe.and_then(|exe| gallery::open_editor(&exe, &item.path, _background))
+            return exe.and_then(|exe| gallery::open_editor(&exe, &item.path, background))
                 .map_err(|e| format!("can't open the trimmer: {e}"));
         }
         gallery::open_file(&item.path);
         Ok(())
     }
 
-    fn extras(&self, _item: &Item, busy: bool) -> Vec<Extra> {
+    fn extras(&self, item: &Item, busy: bool) -> Vec<Extra> {
         let mut out = Vec::new();
-        #[cfg(windows)]
-        if _item.kind == Kind::Recording {
+        if item.kind == Kind::Recording {
             out.push(Extra { key: PLAYER, name: "open in player", top: true });
         }
         if self.uploadable && !busy {
@@ -80,7 +76,6 @@ impl Host for Glint {
                 #[cfg(windows)]
                 owner,
             ).map(Some).map_err(|e| format!("couldn't upload: {e}")),
-            #[cfg(windows)]
             PLAYER => {
                 gallery::open_file(&item.path);
                 Ok(None)

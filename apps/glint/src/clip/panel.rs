@@ -220,7 +220,7 @@ impl ClipApp {
         let p = look.p;
         ui.painter().vline(rect.left() + 0.5, rect.y_range(), Stroke::new(1.0, p.line));
         let inner = rect.shrink(PAD);
-        let gif = self.saved.export.format == Format::Gif;
+        let gif = super::backend::ADVANCED && self.saved.export.format == Format::Gif;
         let save_row = Rect::from_min_max(pos2(inner.left(), inner.bottom() - SAVE_H), inner.max);
         let est_h = if gif { EST_H } else { EST_H + WHY_GAP + 3.0 * WHY_LINE };
         let est = Rect::from_min_max(pos2(inner.left(), save_row.top() - 14.0 - est_h), pos2(inner.right(), save_row.top() - 14.0));
@@ -239,7 +239,7 @@ impl ClipApp {
                 self.rows(ui, look);
                 let plan = self.plan();
                 let settings = self.saved.export;
-                if settings.format == Format::Video {
+                if super::backend::ADVANCED && settings.format == Format::Video {
                     let bitrate = match &plan {
                         Some((Job::Video(VideoJob { video: Video::Encode { bitrate, .. }, .. }), _)) => Some(*bitrate),
                         _ => None,
@@ -255,6 +255,12 @@ impl ClipApp {
         let mut lines = None;
         if self.composed() {
             self.project_estimate(ui, look, est);
+        } else if !super::backend::ADVANCED {
+            if let (Some((job, _)), Some(info)) = (&planned, self.info()) {
+                ui.painter().text(est.left_top(), Align2::LEFT_TOP, fmt_short(job.len()), semibold(26.0), p.t1);
+                let caption = format!("of {} · {}", fmt_short(info.duration), sound_line(job, info.tracks.len()));
+                ui.painter().text(est.left_top() + vec2(0.0, EST_H), Align2::LEFT_BOTTOM, caption, sans(12.0), p.t3);
+            }
         } else if let (Some((job, why)), Some(src)) = (&planned, self.source()) {
             let painter = ui.painter();
             if matches!(job, Job::Video(VideoJob { video: Video::Encode { qp: Some(_), .. }, .. })) {
@@ -437,8 +443,12 @@ impl ClipApp {
         ui.label(RichText::new("export").font(semibold(15.0)).color(p.t1));
         gap(ui);
 
-        let s = &mut self.saved.export;
         section(ui, look, Section::Output);
+        if !super::backend::ADVANCED {
+            label(ui, look, "MP4 · original size");
+            return;
+        }
+        let s = &mut self.saved.export;
         let formats = [(Format::Video, "video"), (Format::Gif, "gif")];
         widgets::segmented(ui, look, &mut s.format, &formats, Some(width));
         gap(ui);

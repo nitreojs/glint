@@ -9,7 +9,6 @@ pub enum Launch {
     Settings,
     Diagnostics,
     Gallery(Option<PathBuf>),
-    #[cfg(windows)]
     Clip(Option<PathBuf>),
     #[cfg(windows)]
     CaptureKeys,
@@ -29,7 +28,6 @@ impl Launch {
         if args.iter().any(|arg| arg == glint_ui::diagnostics::ARG) {
             return Self::Diagnostics;
         }
-        #[cfg(windows)]
         if let Some(path) = following(crate::clip::CLIP_ARG) {
             return Self::Clip(path);
         }

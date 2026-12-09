@@ -338,6 +338,9 @@ impl ClipApp {
     }
 
     fn crop_button(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
+        if !super::backend::ADVANCED {
+            return;
+        }
         let g = ui.painter().layout_no_wrap("crop".into(), sans(12.0), look.p.t1);
         let pill = Rect::from_min_size(pos2(rect.right() - 12.0 - g.size().x - 40.0, rect.bottom() - 12.0 - 28.0), vec2(g.size().x + 40.0, 28.0));
         let resp = ui

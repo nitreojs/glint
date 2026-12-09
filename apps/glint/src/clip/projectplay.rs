@@ -18,7 +18,7 @@ use glint_core::clip::compose::{Place, fit};
 use glint_core::clip::info::Info;
 use glint_core::clip::math::SECOND;
 use glint_core::clip::project::{Clip, ClipId, Project};
-use glint_media::clip::audio::Audio;
+use super::backend::Audio;
 
 use super::Playback;
 use super::player::{AHEAD, Cmd, NO_CLOCK, Player, Shown};
@@ -115,7 +115,7 @@ impl Engine {
     }
 
     /// The clips whose sound is playing.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     fn sounding(&self) -> Vec<u32> {
         let mut keys: Vec<u32> = self.voices.iter().filter(|(_, v)| v.audio_on && v.audio.is_some()).map(|(k, _)| *k).collect();
         keys.sort_unstable();
@@ -254,6 +254,7 @@ impl Engine {
         let audio = (!m.info.tracks.is_empty()).then(|| {
             let streams = m.info.tracks.iter().map(|t| t.stream).collect();
             let a = Audio::start(m.path.clone(), streams, self.volume);
+            #[cfg(windows)]
             for k in 0..m.info.tracks.len() {
                 let lane = c.edit.lanes.iter().find(|l| l.source == Some(k) && !l.muted);
                 a.gains.set_track(k, lane.map_or(0.0, |l| l.gain()));
@@ -293,7 +294,7 @@ fn blend(canvas: &mut ColorImage, over: &ColorImage, k: f32) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 

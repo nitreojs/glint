@@ -1,6 +1,5 @@
 #[cfg(windows)]
 pub mod app;
-#[cfg(windows)]
 pub mod clip;
 pub mod gallery;
 #[cfg(windows)]
@@ -45,7 +44,6 @@ pub fn run() {
         Launch::Settings => settings::run(),
         Launch::Diagnostics => glint_ui::diagnostics::run(Maker::Glint),
         Launch::Gallery(path) => gallery::run(path),
-        #[cfg(windows)]
         Launch::Clip(path) => clip::run(path),
         #[cfg(windows)]
         Launch::CaptureKeys => settings::capture_keys(),

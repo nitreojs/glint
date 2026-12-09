@@ -7,8 +7,7 @@ use std::thread::{self, JoinHandle};
 
 use eframe::egui::{self, Color32, ColorImage};
 use glint_core::clip::math::SECOND;
-use glint_media::clip::media::{self, Com, Decoded};
-use windows::Win32::Media::MediaFoundation::IMFSourceReader;
+use super::backend::{Decoded, Decoder};
 
 pub(super) const NO_CLOCK: i64 = i64::MIN;
 pub(super) const AHEAD: usize = 4;
@@ -45,7 +44,6 @@ impl Player {
         let clock = Arc::new(AtomicI64::new(NO_CLOCK));
         let (q, c) = (queued.clone(), clock.clone());
         let thread = thread::spawn(move || {
-            let _com = Com::init();
             let mut w = Worker {
                 size, out, queued: q, clock: c, ctx, epoch: 0,
                 head: None, ahead: None, sent: false, fresh: true, eof: false,
@@ -157,7 +155,7 @@ struct Worker {
 
 impl Worker {
     fn run(&mut self, path: &Path, cmds: &Receiver<Cmd>) -> Result<(), String> {
-        let reader = media::rgb_reader(path, self.size)?;
+        let reader = Decoder::new(path, self.size)?;
         let mut playing = false;
         let mut seek = None;
         let mut reposition = false;
@@ -208,7 +206,7 @@ impl Worker {
             let f = &self.head.as_ref().unwrap().decoded;
             match frame_action(t, f.ts, f.dur, self.ahead.as_ref().map(|f| f.ts), self.eof) {
                 FrameAction::Show => {
-                    self.show()?;
+                    self.show(&reader)?;
                     self.sent = true;
                     seek = None;
                 }
@@ -220,12 +218,12 @@ impl Worker {
         }
     }
 
-    fn seek(&mut self, reader: &IMFSourceReader, t: i64) -> Result<(), String> {
+    fn seek(&mut self, reader: &Decoder, t: i64) -> Result<(), String> {
         let near = |ts| ts <= t && t - ts < SECOND;
         if self.ahead.as_ref().is_some_and(|f| near(f.ts)) {
             self.advance(reader)?;
         } else if !(self.head.as_ref().is_some_and(|f| near(f.decoded.ts)) || self.fresh && t == 0) {
-            media::seek(reader, t)?;
+            reader.seek(t)?;
             self.head = None;
             self.ahead = None;
             self.eof = false;
@@ -236,7 +234,7 @@ impl Worker {
         Ok(())
     }
 
-    fn advance(&mut self, reader: &IMFSourceReader) -> Result<bool, String> {
+    fn advance(&mut self, reader: &Decoder) -> Result<bool, String> {
         let decoded = match self.ahead.take() {
             Some(f) => Some(f),
             None => self.read(reader)?,
@@ -248,23 +246,23 @@ impl Worker {
         Ok(true)
     }
 
-    fn read(&mut self, reader: &IMFSourceReader) -> Result<Option<Decoded>, String> {
+    fn read(&mut self, reader: &Decoder) -> Result<Option<Decoded>, String> {
         if self.eof {
             return Ok(None);
         }
         self.fresh = false;
-        let next = media::next_video(reader)?;
+        let next = reader.next()?;
         self.eof = next.is_none();
 
         Ok(next)
     }
 
-    fn show(&mut self) -> Result<(), String> {
+    fn show(&mut self, reader: &Decoder) -> Result<(), String> {
         let head = self.head.as_mut().unwrap();
         let f = &head.decoded;
         if head.image.is_none() {
             let (w, h) = (self.size.0 as usize, self.size.1 as usize);
-            let pixels = media::with_pixels(&f.sample, self.size.0, |rows| {
+            let pixels = reader.pixels(f, |rows| {
                 let mut px = Vec::with_capacity(w * h);
                 for y in 0..h {
                     px.extend(rows.row(y).chunks_exact(4).map(|c| Color32::from_rgb(c[2], c[1], c[0])));

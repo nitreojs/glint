@@ -4,6 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
+pub mod clip;
 pub mod editor;
 pub mod graphics;
 pub mod media;
@@ -27,6 +28,7 @@ pub enum Action {
     Quit,
     Separator,
     Gallery,
+    Trim,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

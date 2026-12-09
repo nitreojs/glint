@@ -5,7 +5,7 @@
 
 typedef enum : uint32_t {
     GlintScreenshot, GlintRecord, GlintMonitor, GlintAllScreens, GlintPause,
-    GlintRecordWindow, GlintSettings, GlintFolder, GlintLog, GlintRecent, GlintMenu, GlintReload, GlintQuit, GlintSeparator, GlintGallery,
+    GlintRecordWindow, GlintSettings, GlintFolder, GlintLog, GlintRecent, GlintMenu, GlintReload, GlintQuit, GlintSeparator, GlintGallery, GlintTrim,
 } GlintAction;
 
 typedef enum : uint32_t { GlintIdle, GlintSelecting, GlintStarting, GlintRecording, GlintSaving, GlintEditing, GlintCountdown } GlintState;
