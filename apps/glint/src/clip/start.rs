@@ -15,7 +15,6 @@ use glint_core::clip::edit::Edit;
 use glint_core::clip::glide::Glide;
 use glint_core::clip::math::fmt_short;
 use glint_core::gallery::{Item, Maker, path_id};
-use super::backend;
 use glint_ui::widgets::{self, Kind, Look, anim, ease, mix, mono, sans, semibold};
 
 use super::preview::GLASS;
@@ -161,7 +160,7 @@ impl ClipApp {
             )
         });
         // dropped on the timeline, a video joins the others; anywhere else it opens instead
-        let on_timeline = backend::ADVANCED && self.start.is_none() && self.drag_cursor(ctx).is_some_and(|at| self.line_rect.contains(at));
+        let on_timeline = self.start.is_none() && self.drag_cursor(ctx).is_some_and(|at| self.line_rect.contains(at));
         if !dropped.is_empty() {
             match dropped.into_iter().find(|p| is_video(p)) {
                 Some(path) if on_timeline => self.add_video(path),
@@ -194,7 +193,7 @@ impl ClipApp {
 
     #[cfg(target_os = "macos")]
     fn drag_cursor(&self, ctx: &egui::Context) -> Option<Pos2> {
-        ctx.input(|i| i.pointer.hover_pos())
+        self.hwnd.and_then(super::backend::mouse).or_else(|| ctx.input(|i| i.pointer.hover_pos()))
     }
 
     /// Asks for a video and opens it.

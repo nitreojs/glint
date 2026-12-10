@@ -10,7 +10,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -23,25 +22,19 @@ use glint_core::clip::clicks::Clicks;
 use glint_core::clip::compose::{self, ComposeJob};
 use glint_core::clip::edit::{Edit, MAX_VOLUME, TimedRange, Undo};
 use glint_core::clip::export::{self, Source};
-#[cfg(windows)]
 use glint_core::clip::export::Format;
 use glint_core::clip::index::Index;
 use glint_core::clip::info::{Info, Track};
 use glint_core::clip::keys::Keys;
 use glint_core::clip::math::{self, SECOND};
 use glint_core::clip::project::{Clip, ClipId, Project};
-#[cfg(windows)]
-use glint_media::clip::media::Com;
-#[cfg(windows)]
-use glint_media::clip::trim::Progress;
 use glint_ui::widgets::{Look, anim, ease, mix, mono, sans, semibold};
 
 use super::clicklane::{Axis, Clock};
 use super::timeline::{volume_at, volume_line, volume_y};
 use super::wave::{WAVES, Waveform, Waves};
 use super::scan::Stills;
-#[cfg(windows)]
-use super::Task;
+use super::{Progress, Task, backend};
 use super::{ClipApp, Note, Opened, Play, Then, is_video, probe};
 
 /// The time ruler over the tracks.
@@ -339,14 +332,6 @@ impl ClipApp {
         if let Some(c) = project.find(state.current).and_then(|id| project.clip_mut(id)) {
             c.edit = self.edit.clone();
         }
-        if !super::backend::ADVANCED && let [track] = project.tracks.as_mut_slice() {
-            track.clips.sort_by_key(|clip| clip.at);
-            let mut at = 0;
-            for clip in &mut track.clips {
-                clip.at = at;
-                at = clip.end();
-            }
-        }
         project.as_one_edit()
     }
 
@@ -386,7 +371,7 @@ impl ClipApp {
     /// A new edit of `info` as the editor starts one: remembered track volumes, clicks and keys.
     fn fresh_edit(&self, info: &Info) -> Edit {
         let mut edit = Edit { clicks: info.clicks.as_ref().map(Clicks::new), keys: info.keys.as_ref().map(Keys::new), ..Edit::new(info.duration, info.tracks.len()) };
-        for (lane, track) in edit.lanes.iter_mut().zip(&info.tracks).filter(|_| super::backend::ADVANCED) {
+        for (lane, track) in edit.lanes.iter_mut().zip(&info.tracks) {
             if let Some(&volume) = self.saved.track_volumes.get(&track.name.trim().to_lowercase()) {
                 lane.volume = volume.min(MAX_VOLUME);
             }
@@ -396,9 +381,6 @@ impl ClipApp {
 
     /// Asks for a video and adds it on a track of its own after the others.
     pub(super) fn browse_add(&mut self) {
-        if !super::backend::ADVANCED {
-            return;
-        }
         self.pause();
         let folder = self.path.parent().map(std::path::Path::to_path_buf);
         if let Some(path) = super::actions::open_dialog(self.owner(), folder.as_deref()) {
@@ -407,9 +389,6 @@ impl ClipApp {
     }
 
     pub(super) fn add_video(&mut self, path: PathBuf) {
-        if !super::backend::ADVANCED {
-            return;
-        }
         if !is_video(&path) {
             return self.toast(Note::Info(super::start::ONLY_VIDEOS.into()));
         }
@@ -769,12 +748,6 @@ impl ClipApp {
     }
 
     /// Saves all the clips together (or to `dest`), then does `then` with the file.
-    #[cfg(target_os = "macos")]
-    pub(super) fn export_project(&mut self, _: Option<PathBuf>, _: Then) {
-        self.toast(Note::Failed("open a single recording to save a trim".into()));
-    }
-
-    #[cfg(windows)]
     pub(super) fn export_project(&mut self, dest: Option<PathBuf>, then: Then) {
         if self.saved.export.format == Format::Gif {
             return self.toast(Note::Info("a gif takes one video: choose video, or remove the others".into()));
@@ -787,22 +760,41 @@ impl ClipApp {
         let srcs: Vec<PathBuf> = state.sources.iter().map(|m| m.path.clone()).collect();
         let infos: Vec<Info> = state.sources.iter().map(|m| m.info.clone()).collect();
         let first = srcs[0].clone();
+        #[cfg(windows)]
         let out = match &dest {
             Some(d) => math::unique_sibling(d, ".part", "mp4"),
             None => math::unique_sibling(&first, "_edit", "mp4"),
         };
+        #[cfg(target_os = "macos")]
+        let out_name = math::unique_sibling(&first, "_edit", "mp4");
+        #[cfg(target_os = "macos")]
+        let scratch = match super::stage_export(dest.as_deref().unwrap_or(&out_name)) {
+            Ok(scratch) => scratch,
+            Err(error) => return self.toast(Note::Failed(error)),
+        };
+        #[cfg(target_os = "macos")]
+        let out = scratch.path().join("clip.mp4");
         self.pause();
         let permille = Arc::new(AtomicU32::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         let (dst, effort) = (out.clone(), self.effort);
         let (pm, c) = (permille.clone(), cancel.clone());
         let thread = std::thread::spawn(move || {
-            let _com = Com::init();
             let p = Progress { permille: &pm, cancel: &c };
-            glint_media::clip::compose::export(&srcs, &infos, &job, &dst, effort, &p)
+            backend::export_project(&srcs, &infos, &job, &dst, effort, &p)
         });
         self.toast = None;
-        self.task = Some(Task { out, dest, then, copy: false, edit: None, before: None, permille, cancel, thread: Some(thread) });
+        self.task = Some(Task {
+            out, dest, then, copy: false, edit: None, before: None, permille, cancel, thread: Some(thread),
+            #[cfg(target_os = "macos")]
+            _scratch: scratch,
+            #[cfg(target_os = "macos")]
+            original: first,
+            #[cfg(target_os = "macos")]
+            suffix: "_edit",
+            #[cfg(target_os = "macos")]
+            ext: "mp4",
+        });
     }
 
     /// The tallest the strip is worth: its tracks at their fullest; more would only be empty.
@@ -855,9 +847,6 @@ impl ClipApp {
 
     /// A silent track in every clip, for editors and sites that expect a set number of tracks.
     pub(super) fn add_empty_track(&mut self) {
-        if !super::backend::ADVANCED {
-            return;
-        }
         self.row_action(String::new(), RowAct::AddEmpty);
     }
 
@@ -1019,9 +1008,6 @@ impl ClipApp {
         let sound = matches!(self.selected, Some(super::Selected::Audio { .. }));
         if !sound && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::S)) {
             self.split_here();
-        }
-        if !super::backend::ADVANCED && !self.multi() {
-            return;
         }
         let marks = !self.click_sel.is_empty() || !self.key_sel.is_empty();
         if !self.project.as_ref().is_some_and(|s| s.focus) || sound || marks {
@@ -1327,12 +1313,6 @@ impl ClipApp {
         let mut remove = None;
         let mut drop_at: Option<(u32, Target, i64)> = None;
         let mut fit_clip: Option<(i64, i64)> = None;
-        let advanced = super::backend::ADVANCED;
-        let clip_hint = if advanced {
-            "drag to move · drag an edge to trim, shift for speed · right-click removes"
-        } else {
-            "drag an edge to trim, shift for speed · right-click removes a split piece"
-        };
         let mut trim_to: Option<(Edging, i64)> = None;
         let mut dragging = state.drag;
         let mut handles: Vec<Rect> = Vec::new();
@@ -1353,9 +1333,9 @@ impl ClipApp {
             }
             let on = c.key == current;
             let resp = ui
-                .interact(block, Id::unique(("clip-block", c.key)), if advanced { Sense::click_and_drag() } else { Sense::click() })
-                .on_hover_cursor(if advanced { CursorIcon::Grab } else { CursorIcon::PointingHand })
-                .on_hover_text(clip_hint);
+                .interact(block, Id::unique(("clip-block", c.key)), Sense::click_and_drag())
+                .on_hover_cursor(CursorIcon::Grab)
+                .on_hover_text("drag to move · drag an edge to trim, shift for speed · right-click removes");
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, names[c.source].clone()));
             // the edges, over the block so they win near them
             let wide = block.width() > EDGE_PX * 3.0;
@@ -1386,7 +1366,7 @@ impl ClipApp {
             if resp.double_clicked() {
                 fit_clip = Some((c.at, c.len()));
             }
-            if resp.secondary_clicked() && (advanced || clips.len() > 1) {
+            if resp.secondary_clicked() {
                 remove = Some(c.key);
             }
             let lifted = dragging.is_some_and(|d| d.key == c.key && d.moved);
@@ -1522,11 +1502,6 @@ impl ClipApp {
             let muted = lanes_named.iter().all(|l| l.muted);
             let volume = lanes_named.first().map_or(glint_core::clip::edit::FULL_VOLUME, |l| l.volume);
             let head = Rect::from_min_max(r.min, pos2(area.left() - 4.0, r.bottom()));
-            if !advanced {
-                painter.text(pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, name, sans(12.0), p.t2);
-                painter.rect_filled(Rect::from_min_max(pos2(area.left(), r.top()), r.max), CornerRadius::same(4), p.field);
-                continue;
-            }
             let menu = ui.interact(head, Id::unique(("clip-sound-head", j)), Sense::click());
             if menu.secondary_clicked()
                 && let Some(at) = pointer
@@ -1618,13 +1593,9 @@ impl ClipApp {
                     handles.push(block);
                 }
                 let resp = ui
-                    .interact(block, Id::unique(("clip-sound-block", c.key, k)), if advanced { Sense::click_and_drag() } else { Sense::hover() });
-                let resp = if advanced {
-                    resp.on_hover_cursor(CursorIcon::Grab)
-                        .on_hover_text("drag to move · click, then S to cut · right-click to silence")
-                } else {
-                    resp
-                };
+                    .interact(block, Id::unique(("clip-sound-block", c.key, k)), Sense::click_and_drag())
+                    .on_hover_cursor(CursorIcon::Grab)
+                    .on_hover_text("drag to move · click, then S to cut · right-click to silence");
                 if resp.drag_started()
                     && let Some(pt) = pointer
                 {
@@ -1666,7 +1637,7 @@ impl ClipApp {
                 let quiet = held.as_ref().filter(|d| d.key == c.key && d.lane == k).map(|d| d.range);
                 // flat at 100 % the line only hints; it says how much once it moves
                 let line_fade = fade * if lane.gains.is_empty() { 0.45 } else { 1.0 };
-                let line_shown = advanced && (!lane.gains.is_empty() || quiet.is_some() || resp.contains_pointer() || (on && self.apart.contains(&track)));
+                let line_shown = !lane.gains.is_empty() || quiet.is_some() || resp.contains_pointer() || (on && self.apart.contains(&track));
                 for &(span, piece) in &played {
                     let pr = Rect::from_x_y_ranges(x_of(span.start)..=x_of(span.end), r.y_range());
                     if !pr.intersects(area) {
@@ -1700,9 +1671,6 @@ impl ClipApp {
                 }
                 // each stretch of the line (between cuts and piece edges, as in the editor below)
                 // drags up and down, wherever the clip plays it
-                if !advanced {
-                    continue;
-                }
                 for stretch in stretches(lane, info.duration) {
                     let (v, muted) = lane.piece_mix(stretch.start);
                     let y = volume_y(r, if muted { 0 } else { v });
@@ -2261,9 +2229,6 @@ impl ClipApp {
 
     /// The links under the tracks: a silent track in every clip, and another video.
     fn strip_adds(&mut self, ui: &mut Ui, look: &Look, row: Rect) {
-        if !super::backend::ADVANCED {
-            return;
-        }
         let p = look.p;
         let mut x = row.left();
         let links = [

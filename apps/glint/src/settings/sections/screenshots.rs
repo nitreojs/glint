@@ -13,7 +13,7 @@ impl SettingsApp {
             let text = match self.cfg.screenshot_style {
                 ShotStyle::Select => "pick an area, then edit it".to_string(),
                 ShotStyle::Sharex => {
-                    let frozen = if self.cfg.freeze_screen || cfg!(target_os = "macos") { "" } else { " · freezes the screen" };
+                    let frozen = if self.cfg.freeze_screen { "" } else { " · freezes the screen" };
                     format!("like sharex: release to capture, hold shift to edit{frozen}")
                 }
             };

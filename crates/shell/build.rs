@@ -12,7 +12,7 @@ fn main() {
         .flag("-fblocks")
         .flag("-mmacosx-version-min=15.2")
         .compile("glint_macos");
-    for framework in ["AppKit", "AudioToolbox", "Carbon", "CFNetwork", "CoreGraphics", "CoreImage", "CoreMedia", "CoreVideo", "ScreenCaptureKit", "ServiceManagement", "AVFoundation", "ImageIO", "UniformTypeIdentifiers"] {
+    for framework in ["AppKit", "ApplicationServices", "AudioToolbox", "Carbon", "CFNetwork", "CoreGraphics", "CoreImage", "CoreMedia", "CoreText", "CoreVideo", "ScreenCaptureKit", "ServiceManagement", "AVFoundation", "ImageIO", "UniformTypeIdentifiers", "VideoToolbox"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
 }

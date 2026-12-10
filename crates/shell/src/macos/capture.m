@@ -1,5 +1,7 @@
 #import "movie.h"
 #import <AVFoundation/AVFoundation.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h>
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
@@ -209,6 +211,63 @@ void glint_mac_draw_selection_aids(NSView *view, NSImage *source, GlintShotOptio
     [hex drawAtPoint:NSMakePoint(pen + 18, topLine) withAttributes:attrs];
 }
 
+static NSRect window_at(NSPoint mouse, pid_t *owner) {
+    CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    for (NSDictionary *window in windows) {
+        if ([window[(id)kCGWindowOwnerPID] intValue] == NSProcessInfo.processInfo.processIdentifier
+            || [window[(id)kCGWindowLayer] intValue] != 0 || [window[(id)kCGWindowAlpha] doubleValue] < 0.1) continue;
+        CGRect bounds;
+        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) continue;
+        NSRect rect = NSMakeRect(bounds.origin.x, top - CGRectGetMaxY(bounds), bounds.size.width, bounds.size.height);
+        if (NSPointInRect(mouse, rect)) {
+            if (owner) *owner = [window[(id)kCGWindowOwnerPID] intValue];
+            return rect;
+        }
+    }
+    return NSZeroRect;
+}
+
+static NSRect element_at(NSPoint mouse) {
+    if (!AXIsProcessTrusted()) return NSZeroRect;
+    CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
+    pid_t pid = 0;
+    NSRect window = window_at(mouse, &pid);
+    if (!pid) return NSZeroRect;
+    AXUIElementRef root = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(root, 0.04);
+    AXUIElementRef element = NULL;
+    AXError error = AXUIElementCopyElementAtPosition(root, mouse.x, top - mouse.y, &element);
+    CFRelease(root);
+    if (error != kAXErrorSuccess || !element) return NSZeroRect;
+    AXUIElementSetMessagingTimeout(element, 0.04);
+    CFTypeRef origin = NULL, size = NULL;
+    CGPoint p = CGPointZero;
+    CGSize s = CGSizeZero;
+    AXUIElementCopyAttributeValue(element, kAXPositionAttribute, &origin);
+    AXUIElementCopyAttributeValue(element, kAXSizeAttribute, &size);
+    if (origin && CFGetTypeID(origin) == AXValueGetTypeID()) AXValueGetValue(origin, kAXValueCGPointType, &p);
+    if (size && CFGetTypeID(size) == AXValueGetTypeID()) AXValueGetValue(size, kAXValueCGSizeType, &s);
+    if (origin) CFRelease(origin);
+    if (size) CFRelease(size);
+    CFRelease(element);
+    NSRect rect = NSMakeRect(p.x, top - p.y - s.height, s.width, s.height);
+    return NSPointInRect(mouse, rect) ? NSIntersectionRect(rect, window) : NSZeroRect;
+}
+
+bool glint_mac_editor_element(GlintPinLocation desktop, uint32_t width, uint32_t height,
+    GlintEditorPixel at, GlintEditorArea *out) {
+    NSRect frame = NSMakeRect(desktop.x, desktop.y, desktop.w, desktop.h);
+    if (width == 0 || height == 0 || NSIsEmptyRect(frame)) return false;
+    NSPoint mouse = NSMakePoint(NSMinX(frame) + at.x * NSWidth(frame) / width,
+        NSMaxY(frame) - at.y * NSHeight(frame) / height);
+    NSRect part = NSIntersectionRect(element_at(mouse), frame);
+    if (NSIsEmptyRect(part)) return false;
+    *out = pixel_rect(part, frame, NSMakeSize(width, height));
+    return true;
+}
+
 typedef void (^PickRegion)(NSPanel *panel, CGRect region);
 typedef void (^FinishDrag)(CGRect region);
 
@@ -220,6 +279,8 @@ typedef void (^FinishDrag)(CGRect region);
 @property GlintShotOptions options;
 @property void *snapTargets;
 @property NSRect selection;
+@property NSRect target;
+@property BOOL windowSelection;
 @property BOOL dragging;
 @property (copy) FinishDrag finish;
 @end
@@ -232,17 +293,19 @@ typedef void (^FinishDrag)(CGRect region);
 - (void)resetCursorRects { [self addCursorRect:self.bounds cursor:NSCursor.crosshairCursor]; }
 
 - (void)drawRect:(NSRect)dirty {
-    [self.background drawInRect:self.bounds fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1 respectFlipped:YES hints:nil];
+    if (self.options.live) NSRectFillUsingOperation(dirty, NSCompositingOperationClear);
+    else [self.background drawInRect:self.bounds fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1 respectFlipped:YES hints:nil];
+    NSRect clear = self.dragging ? self.selection : self.target;
     NSBezierPath *shade = [NSBezierPath bezierPathWithRect:self.bounds];
     shade.windingRule = NSWindingRuleEvenOdd;
-    if (self.dragging) [shade appendBezierPathWithRect:self.selection];
+    if (!NSIsEmptyRect(clear)) [shade appendBezierPathWithRect:clear];
     [[NSColor colorWithWhite:0 alpha:0.46] setFill];
     [shade fill];
-    if (self.dragging) {
+    if (!NSIsEmptyRect(clear)) {
         [NSColor.whiteColor setStroke];
-        NSFrameRectWithWidth(self.selection, 1);
+        NSFrameRectWithWidth(clear, 1);
     }
-    if (self.hasGuide) {
+    if (self.hasGuide && !self.options.live) {
         BOOL left = self.dragging && self.guide.x < self.anchor.x;
         BOOL top = self.dragging && self.guide.y < self.anchor.y;
         NSRect selected = self.dragging ? self.selection : NSZeroRect;
@@ -251,23 +314,59 @@ typedef void (^FinishDrag)(CGRect region);
     }
 }
 
+- (void)updateTarget:(NSEvent *)event {
+    if (!self.windowSelection || (event.modifierFlags & NSEventModifierFlagOption)) {
+        self.target = NSZeroRect;
+        return;
+    }
+    NSPoint mouse = NSEvent.mouseLocation;
+    bool element = self.options.elements == 2 || (self.options.elements == 1 && (event.modifierFlags & NSEventModifierFlagShift));
+    NSRect target = element ? element_at(mouse) : NSZeroRect;
+    if (NSIsEmptyRect(target)) target = window_at(mouse, NULL);
+    NSRect frame = self.window.frame;
+    target = NSIntersectionRect(target, frame);
+    self.target = NSIsEmptyRect(target) ? NSZeroRect
+        : NSMakeRect(NSMinX(target) - NSMinX(frame), NSMaxY(frame) - NSMaxY(target), NSWidth(target), NSHeight(target));
+}
+
 - (NSPoint)location:(NSEvent *)event {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    GlintEditorPixel point = { lround(p.x), lround(p.y) };
-    point = glint_editor_snap_point(point, self.snapTargets, 1, !(event.modifierFlags & NSEventModifierFlagOption));
+    GlintEditorPixel raw = { lround(p.x), lround(p.y) };
+    BOOL snap = !(event.modifierFlags & NSEventModifierFlagOption);
+    GlintEditorPixel point = glint_editor_snap_point(raw, self.snapTargets, 1, snap);
+    if (snap && !NSIsEmptyRect(self.target)) {
+        double bestX = point.x == raw.x ? 5 : fabs(p.x - point.x);
+        double bestY = point.y == raw.y ? 5 : fabs(p.y - point.y);
+        for (int i = 0; i < 2; ++i) {
+            double x = i == 0 ? NSMinX(self.target) : NSMaxX(self.target);
+            double y = i == 0 ? NSMinY(self.target) : NSMaxY(self.target);
+            double dx = fabs(p.x - x), dy = fabs(p.y - y);
+            if (dx <= bestX) { point.x = lround(x); bestX = dx; }
+            if (dy <= bestY) { point.y = lround(y); bestY = dy; }
+        }
+    }
     return NSMakePoint(fmax(0, fmin(self.bounds.size.width, point.x)), fmax(0, fmin(self.bounds.size.height, point.y)));
 }
 
 - (void)mouseDown:(NSEvent *)event {
+    [self updateTarget:event];
     self.anchor = [self location:event];
     self.dragging = YES;
     [self mouseDragged:event];
 }
 
 - (void)mouseMoved:(NSEvent *)event {
+    if (!self.dragging) [self updateTarget:event];
     self.hasGuide = YES;
     self.guide = [self location:event];
     self.needsDisplay = YES;
+}
+
+- (void)flagsChanged:(NSEvent *)event {
+    if (!self.dragging) {
+        [self updateTarget:event];
+        self.needsDisplay = YES;
+    }
 }
 
 - (void)mouseDragged:(NSEvent *)event {
@@ -282,6 +381,7 @@ typedef void (^FinishDrag)(CGRect region);
     if (!self.dragging) return;
     [self mouseDragged:event];
     CGRect region = CGRectIntegral(self.selection);
+    if (region.size.width < 2 && region.size.height < 2) region = CGRectIntegral(self.target);
     if (region.size.width >= 2 && region.size.height >= 2) {
         self.finish(region);
     } else {
@@ -300,11 +400,17 @@ static void select_region(NSRect frame, CGImageRef image, BOOL keepPanel, GlintS
     GlintRegion *view = [[GlintRegion alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
     view.background = [[NSImage alloc] initWithCGImage:image size:frame.size];
     view.options = options;
+    view.windowSelection = keepPanel;
     if (!options.drawFirst) view.snapTargets = glint_mac_snap_targets(frame, frame.size);
     overlay = [[GlintPanel alloc] initWithContentRect:frame styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
         backing:NSBackingStoreBuffered defer:NO];
     overlay.contentView = view;
-    overlay.acceptsMouseMovedEvents = options.crosshair || options.magnifier;
+    if (options.live) {
+        overlay.opaque = NO;
+        overlay.backgroundColor = NSColor.clearColor;
+        overlay.hasShadow = NO;
+    }
+    overlay.acceptsMouseMovedEvents = keepPanel || options.crosshair || options.magnifier;
     overlay.level = NSScreenSaverWindowLevel;
     overlay.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
     view.finish = ^(CGRect region) {
@@ -440,16 +546,36 @@ static void desktop_snapshot(BOOL cursor, DesktopCapture done) {
     }];
 }
 
-static void screenshot_region(NSRect frame, CGImageRef image, GlintShotOptions options, GlintShotHandler handler, void *context) {
+static void screenshot_region(NSRect frame, CGImageRef image, GlintShotOptions options, BOOL desktop,
+    GlintShotHandler handler, void *context) {
     CGImageRetain(image);
     select_region(frame, image, YES, options, ^(NSPanel *panel, CGRect region) {
         if (CGRectIsNull(region)) {
             handler(context, NULL, NULL, NULL);
-        } else {
+            CGImageRelease(image);
+            return;
+        }
+        DesktopCapture delivered = ^(NSRect actual, CGImageRef captured, NSString *error) {
+            if (!captured || !NSEqualRects(frame, actual)) {
+                handler(context, NULL, NULL, (error ?: @"the display layout changed").UTF8String);
+                return;
+            }
             NSView *picker = panel.contentView;
             GlintShotRegion selection = { (__bridge void *)panel, region, options };
-            handler(context, (void *)image, &selection, NULL);
+            handler(context, (void *)captured, &selection, NULL);
             if (panel.contentView == picker) [panel orderOut:nil];
+        };
+        if (options.live) {
+            [panel orderOut:nil];
+            if (desktop) {
+                desktop_snapshot(options.cursor, delivered);
+            } else {
+                display_snapshot(options.cursor, ^(NSScreen *screen, __unused SCContentFilter *filter, CGImageRef actual, NSString *error) {
+                    delivered(screen.frame, actual, error);
+                });
+            }
+        } else {
+            delivered(frame, image, nil);
         }
         CGImageRelease(image);
     });
@@ -464,13 +590,13 @@ void glint_mac_shot(GlintAction action, GlintShotOptions options, GlintShotHandl
             return desktop_snapshot(options.cursor, ^(NSRect frame, CGImageRef image, NSString *error) {
                 if (!image) return handler(context, NULL, NULL, error.UTF8String);
                 if (action == GlintAllScreens) return handler(context, (void *)image, NULL, NULL);
-                screenshot_region(frame, image, options, handler, context);
+                screenshot_region(frame, image, options, YES, handler, context);
             });
         }
         display_snapshot(options.cursor, ^(NSScreen *screen, __unused SCContentFilter *filter, CGImageRef image, NSString *error) {
             if (!image) return handler(context, NULL, NULL, (error ?: @"no screenshot returned").UTF8String);
             if (action == GlintMonitor) return handler(context, (void *)image, NULL, NULL);
-            screenshot_region(screen.frame, image, options, handler, context);
+            screenshot_region(screen.frame, image, options, NO, handler, context);
         });
     });
 }
@@ -484,8 +610,116 @@ void glint_mac_shot(GlintAction action, GlintShotOptions options, GlintShotHandl
 - (void)cancelOperation:(id)sender { if (self.cancel) self.cancel(); }
 @end
 
+void glint_mac_audio_sources(GlintAudioSource read, void *context) {
+    AVCaptureDeviceDiscoverySession *devices = [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:
+        @[AVCaptureDeviceTypeMicrophone] mediaType:AVMediaTypeAudio position:AVCaptureDevicePositionUnspecified];
+    for (AVCaptureDevice *device in devices.devices) {
+        read(context, true, device.uniqueID.UTF8String, device.localizedName.UTF8String);
+    }
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        if (app.activationPolicy != NSApplicationActivationPolicyRegular
+            || app.processIdentifier == NSProcessInfo.processInfo.processIdentifier
+            || !app.bundleIdentifier.length || !app.localizedName.length) continue;
+        read(context, false, app.bundleIdentifier.UTF8String, app.localizedName.UTF8String);
+    }
+}
+
+static NSString *overlay_key(NSEvent *event, uint8_t mode) {
+    if (event.isARepeat || IsSecureEventInputEnabled()) return nil;
+    NSEventModifierFlags flags = event.modifierFlags;
+    NSMutableString *label = [NSMutableString string];
+    if (flags & NSEventModifierFlagControl) [label appendString:@"⌃"];
+    if (flags & NSEventModifierFlagOption) [label appendString:@"⌥"];
+    if (flags & NSEventModifierFlagCommand) [label appendString:@"⌘"];
+    bool chord = label.length != 0;
+    if (flags & NSEventModifierFlagShift) [label appendString:@"⇧"];
+    NSString *key = nil;
+    switch (event.keyCode) {
+        case 36: case 76: key = @"↵"; break;
+        case 48: key = @"tab"; break;
+        case 51: key = @"⌫"; break;
+        case 53: key = @"esc"; break;
+        case 115: key = @"home"; break;
+        case 116: key = @"page up"; break;
+        case 117: key = @"del"; break;
+        case 119: key = @"end"; break;
+        case 121: key = @"page down"; break;
+        case 123: key = @"←"; break;
+        case 124: key = @"→"; break;
+        case 125: key = @"↓"; break;
+        case 126: key = @"↑"; break;
+        default: break;
+    }
+    NSString *raw = event.charactersIgnoringModifiers;
+    unichar unit = raw.length ? [raw characterAtIndex:0] : 0;
+    if (unit >= NSF1FunctionKey && unit <= NSF35FunctionKey) key = [NSString stringWithFormat:@"F%d", unit - NSF1FunctionKey + 1];
+    if (!key && chord && unit >= 0x20 && unit < 0xF700) key = raw.uppercaseString;
+    if (!key && mode == 2 && unit >= 0x20 && unit < 0xF700) {
+        AXUIElementRef root = AXUIElementCreateSystemWide();
+        CFTypeRef focus = NULL, role = NULL;
+        AXUIElementSetMessagingTimeout(root, 0.03);
+        if (AXUIElementCopyAttributeValue(root, kAXFocusedUIElementAttribute, &focus) == kAXErrorSuccess &&
+            AXUIElementCopyAttributeValue((AXUIElementRef)focus, kAXSubroleAttribute, &role) == kAXErrorSuccess &&
+            role && !CFEqual(role, kAXSecureTextFieldSubrole)) {
+            key = unit == ' ' ? @"space" : event.characters;
+        } else if (focus && !role) {
+            CFTypeRef standard = NULL;
+            if (AXUIElementCopyAttributeValue((AXUIElementRef)focus, kAXRoleAttribute, &standard) == kAXErrorSuccess &&
+                standard && CFEqual(standard, kAXTextAreaRole)) {
+                key = unit == ' ' ? @"space" : event.characters;
+            }
+            if (standard) CFRelease(standard);
+        }
+        if (role) CFRelease(role);
+        if (focus) CFRelease(focus);
+        CFRelease(root);
+    }
+    if (!key.length) return nil;
+    [label appendString:key];
+    return label;
+}
+
+static NSArray<NSPanel *> *recording_frame(NSRect capture) {
+    if (NSIsEmptyRect(capture)) return @[];
+    CGFloat stroke = 2;
+    NSRect edges[] = {
+        NSMakeRect(NSMinX(capture) - stroke, NSMinY(capture) - stroke, NSWidth(capture) + 2 * stroke, stroke),
+        NSMakeRect(NSMinX(capture) - stroke, NSMaxY(capture), NSWidth(capture) + 2 * stroke, stroke),
+        NSMakeRect(NSMinX(capture) - stroke, NSMinY(capture), stroke, NSHeight(capture)),
+        NSMakeRect(NSMaxX(capture), NSMinY(capture), stroke, NSHeight(capture)),
+    };
+    NSMutableArray *panels = [NSMutableArray array];
+    for (NSScreen *screen in NSScreen.screens) {
+        for (size_t edge = 0; edge < 4; ++edge) {
+            NSRect visible = NSIntersectionRect(screen.frame, edges[edge]);
+            if (NSIsEmptyRect(visible)) continue;
+            NSPanel *panel = [[NSPanel alloc] initWithContentRect:visible
+                styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                backing:NSBackingStoreBuffered defer:NO];
+            panel.releasedWhenClosed = NO;
+            panel.backgroundColor = NSColor.systemRedColor;
+            panel.hasShadow = NO;
+            panel.ignoresMouseEvents = YES;
+            panel.level = NSScreenSaverWindowLevel;
+            panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+            [panel orderFrontRegardless];
+            [panels addObject:panel];
+        }
+    }
+    return panels;
+}
+
 @interface GlintRecordingSession : NSObject <SCStreamDelegate, SCContentSharingPickerObserver>
 @property SCStream *stream;
+@property NSArray<SCStream *> *audioStreams;
+@property NSDictionary<NSString *, NSString *> *audioApps;
+@property NSString *micDevice;
+@property NSRect captureFrame;
+@property CGWindowID captureWindow;
+@property NSTimer *frameUpdate;
+@property NSArray<NSPanel *> *framePanels;
+@property id keyMonitor;
+@property id localKeyMonitor;
 @property GlintMovie *movie;
 @property uint32_t duration;
 @property NSURL *url;
@@ -502,6 +736,7 @@ void glint_mac_shot(GlintAction action, GlintShotOptions options, GlintShotHandl
 @property uint32_t secondsToGo;
 - (void)begin:(SCContentFilter *)filter region:(CGRect)region;
 - (void)complete:(NSString *)error;
+- (void)stopStreams:(NSError *)error;
 @end
 
 static GlintRecordingSession *activeRecording;
@@ -524,9 +759,12 @@ static GlintRecordingSession *activeRecording;
     if (!CGRectIsNull(region)) configuration.sourceRect = region;
     if (self.options.fps) configuration.minimumFrameInterval = CMTimeMake(1, MIN(240, self.options.fps));
     configuration.showsCursor = self.options.cursor;
+    configuration.showMouseClicks = self.options.clicks;
+    configuration.pixelFormat = kCVPixelFormatType_32BGRA;
     configuration.capturesAudio = self.options.audio;
     configuration.excludesCurrentProcessAudio = YES;
     configuration.captureMicrophone = self.options.mic;
+    if (self.options.mic && self.micDevice.length) configuration.microphoneCaptureDeviceID = self.micDevice;
     configuration.ignoreShadowsSingleWindow = YES;
 
     NSError *error = nil;
@@ -535,13 +773,115 @@ static GlintRecordingSession *activeRecording;
     if (!self.movie || ![self.movie attach:self.stream error:&error]) {
         return [self complete:error.localizedDescription ?: @"couldn't configure recording"];
     }
-    [self.stream startCaptureWithCompletionHandler:^(NSError *failure) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (activeRecording != self || self.stopping) return;
-            if (failure) [self complete:failure.localizedDescription];
-            else self.handler(self.context, 1, 0, NULL);
-        });
-    }];
+    if (!self.audioApps.count) {
+        [self startStreams];
+        return;
+    }
+    [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO
+        completionHandler:^(SCShareableContent *content, NSError *failure) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (activeRecording != self || self.stopping) return;
+                SCDisplay *display = content.displays.firstObject;
+                if (!display) return [self complete:failure.localizedDescription ?: @"no display for app audio"];
+                NSMutableArray *streams = [NSMutableArray array];
+                for (NSString *bundle in [self.audioApps.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+                    NSMutableArray *matches = [NSMutableArray array];
+                    for (SCRunningApplication *app in content.applications) {
+                        if ([app.bundleIdentifier isEqualToString:bundle]) [matches addObject:app];
+                    }
+                    if (!matches.count) {
+                        return [self complete:[NSString stringWithFormat:@"open %@ to record its audio", self.audioApps[bundle]]];
+                    }
+                    SCContentFilter *audioFilter = [[SCContentFilter alloc] initWithDisplay:display includingApplications:matches exceptingWindows:@[]];
+                    SCStreamConfiguration *audioConfig = [SCStreamConfiguration new];
+                    audioConfig.width = audioConfig.height = 16;
+                    audioConfig.capturesAudio = YES;
+                    audioConfig.excludesCurrentProcessAudio = YES;
+                    audioConfig.sampleRate = 48000;
+                    audioConfig.channelCount = 2;
+                    SCStream *stream = [[SCStream alloc] initWithFilter:audioFilter configuration:audioConfig delegate:self];
+                    NSError *error = nil;
+                    if (![self.movie attachAudio:stream name:self.audioApps[bundle] error:&error]) {
+                        return [self complete:error.localizedDescription ?: @"couldn't configure app audio"];
+                    }
+                    [streams addObject:stream];
+                }
+                self.audioStreams = streams;
+                [self startStreams];
+            });
+        }];
+}
+
+- (NSArray<SCStream *> *)streams {
+    return self.stream ? [@[self.stream] arrayByAddingObjectsFromArray:self.audioStreams ?: @[]] : @[];
+}
+
+- (void)startStreams {
+    dispatch_group_t started = dispatch_group_create();
+    __block NSError *error = nil;
+    for (SCStream *stream in self.streams) {
+        dispatch_group_enter(started);
+        [stream startCaptureWithCompletionHandler:^(NSError *failure) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (failure && !error) error = failure;
+                dispatch_group_leave(started);
+            });
+        }];
+    }
+    dispatch_group_notify(started, dispatch_get_main_queue(), ^{
+        if (activeRecording != self || self.stopping) return;
+        if (error) return [self complete:error.localizedDescription];
+        if (self.options.frame) {
+            self.framePanels = recording_frame(self.captureFrame);
+            if (self.captureWindow) {
+                __weak GlintRecordingSession *weak = self;
+                self.frameUpdate = [NSTimer scheduledTimerWithTimeInterval:0.2 repeats:YES block:^(__unused NSTimer *timer) {
+                    GlintRecordingSession *recording = weak;
+                    if (recording != activeRecording) return;
+                    NSArray *info = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, recording.captureWindow));
+                    NSDictionary *window = info.firstObject;
+                    CGRect rect;
+                    NSRect frame = NSZeroRect;
+                    if ([window[(id)kCGWindowIsOnscreen] boolValue] &&
+                        CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &rect)) {
+                        frame = NSMakeRect(rect.origin.x, NSMaxY(NSScreen.screens.firstObject.frame) - CGRectGetMaxY(rect),
+                            rect.size.width, rect.size.height);
+                    }
+                    if (!NSEqualRects(frame, recording.captureFrame)) {
+                        for (NSPanel *panel in recording.framePanels) [panel close];
+                        recording.captureFrame = frame;
+                        recording.framePanels = recording_frame(frame);
+                    }
+                }];
+            }
+        }
+        if (self.options.keys) {
+            __weak GlintRecordingSession *weak = self;
+            void (^record)(NSEvent *) = ^(NSEvent *event) {
+                GlintRecordingSession *recording = weak;
+                if (!recording || recording != activeRecording || recording.stopping) return;
+                NSString *key = overlay_key(event, recording.options.keys);
+                if (key) [recording.movie key:key];
+            };
+            self.keyMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:record];
+            self.localKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+                record(event);
+                return event;
+            }];
+        }
+        self.handler(self.context, 1, 0, NULL);
+    });
+}
+
+- (void)closeOverlays {
+    [self.frameUpdate invalidate];
+    self.frameUpdate = nil;
+    for (NSPanel *panel in self.framePanels) [panel close];
+    self.framePanels = nil;
+    if (self.keyMonitor) [NSEvent removeMonitor:self.keyMonitor];
+    if (self.localKeyMonitor) [NSEvent removeMonitor:self.localKeyMonitor];
+    self.keyMonitor = nil;
+    self.localKeyMonitor = nil;
 }
 
 - (void)closeCountdown {
@@ -618,6 +958,12 @@ static GlintRecordingSession *activeRecording;
 }
 
 - (void)begin:(SCContentFilter *)filter region:(CGRect)region {
+    if (self.options.keys && !CGPreflightListenEventAccess() && !CGRequestListenEventAccess()) {
+        return [self complete:@"allow glint under input monitoring to record keystrokes, or turn the overlay off"];
+    }
+    if (self.options.keys == 2 && !AXIsProcessTrusted()) {
+        return [self complete:@"allow glint under accessibility to record typed keys safely, or select shortcuts only"];
+    }
     if (self.options.mic && [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] != AVAuthorizationStatusAuthorized) {
         [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -634,9 +980,10 @@ static GlintRecordingSession *activeRecording;
     if (activeRecording != self) return;
     activeRecording = nil;
     [self closeCountdown];
+    [self closeOverlays];
     if (self.discarding) error = cancelled;
     if (self.usesPicker) [self closePicker];
-    if (!self.stopping && self.stream) [self.stream stopCaptureWithCompletionHandler:nil];
+    if (!self.stopping) for (SCStream *stream in self.streams) [stream stopCaptureWithCompletionHandler:nil];
     if (error) [self.movie discard];
     self.handler(self.context, error ? (error.length ? 3 : 0) : 2, self.duration, error.UTF8String);
 }
@@ -652,8 +999,26 @@ static GlintRecordingSession *activeRecording;
     }];
 }
 
+- (void)stopStreams:(NSError *)initial {
+    if (activeRecording != self || self.stopping) return;
+    self.stopping = YES;
+    [self closeOverlays];
+    __block NSError *error = initial;
+    dispatch_group_t stopped = dispatch_group_create();
+    for (SCStream *stream in self.streams) {
+        dispatch_group_enter(stopped);
+        [stream stopCaptureWithCompletionHandler:^(NSError *failure) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (failure && !error) error = failure;
+                dispatch_group_leave(stopped);
+            });
+        }];
+    }
+    dispatch_group_notify(stopped, dispatch_get_main_queue(), ^{ [self finishAfterStop:error]; });
+}
+
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
-    dispatch_async(dispatch_get_main_queue(), ^{ [self finishAfterStop:error]; });
+    dispatch_async(dispatch_get_main_queue(), ^{ [self stopStreams:error]; });
 }
 
 - (void)contentSharingPicker:(SCContentSharingPicker *)picker didCancelForStream:(SCStream *)stream {
@@ -664,6 +1029,13 @@ static GlintRecordingSession *activeRecording;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!self.pickingWindow) return;
         self.pickingWindow = NO;
+        SCWindow *window = filter.includedWindows.firstObject;
+        if (window) {
+            self.captureWindow = window.windowID;
+            CGRect frame = window.frame;
+            self.captureFrame = NSMakeRect(frame.origin.x, NSMaxY(NSScreen.screens.firstObject.frame) - CGRectGetMaxY(frame),
+                frame.size.width, frame.size.height);
+        }
         [self begin:filter region:CGRectNull];
     });
 }
@@ -673,10 +1045,15 @@ static GlintRecordingSession *activeRecording;
 }
 @end
 
-void glint_mac_record(bool window, const char *path, GlintRecordingOptions options, GlintRecordingHandler handler, void *context) {
+void glint_mac_record(bool window, const char *path, GlintRecordingOptions options, const char *mic,
+    const GlintAudioApp *apps, size_t count, GlintRecordingHandler handler, void *context) {
     GlintRecordingSession *recording = [[GlintRecordingSession alloc] init];
     recording.url = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
     recording.options = options;
+    recording.micDevice = @(mic);
+    NSMutableDictionary *sources = [NSMutableDictionary dictionary];
+    for (size_t i = 0; i < count; ++i) sources[@(apps[i].id)] = @(apps[i].name);
+    recording.audioApps = sources;
     recording.usesPicker = window;
     recording.handler = handler;
     recording.context = context;
@@ -700,7 +1077,11 @@ void glint_mac_record(bool window, const char *path, GlintRecordingOptions optio
                 if (!image) return [recording complete:error ?: @"no display found"];
                 select_region(screen.frame, image, NO, (GlintShotOptions){0}, ^(__unused NSPanel *panel, CGRect region) {
                     if (CGRectIsNull(region)) [recording complete:cancelled];
-                    else [recording begin:filter region:region];
+                    else {
+                        recording.captureFrame = NSMakeRect(NSMinX(screen.frame) + region.origin.x,
+                            NSMaxY(screen.frame) - CGRectGetMaxY(region), region.size.width, region.size.height);
+                        [recording begin:filter region:region];
+                    }
                 });
             });
         }
@@ -724,16 +1105,14 @@ void glint_mac_cancel_recording_start(void) {
 
 void glint_mac_pause_recording(bool pause) {
     GlintRecordingSession *recording = activeRecording;
-    if (recording && !recording.stopping) [recording.movie pause:pause];
+    if (recording && !recording.stopping) {
+        [recording.movie pause:pause];
+        for (NSPanel *panel in recording.framePanels) panel.backgroundColor = pause ? NSColor.systemOrangeColor : NSColor.systemRedColor;
+    }
 }
 
 void glint_mac_stop_recording(void) {
-    GlintRecordingSession *recording = activeRecording;
-    if (!recording || recording.stopping) return;
-    recording.stopping = YES;
-    [recording.stream stopCaptureWithCompletionHandler:^(NSError *error) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [recording finishAfterStop:error]; });
-    }];
+    [activeRecording stopStreams:nil];
 }
 
 bool glint_mac_encode_image(void *image, bool jpg, uint32_t quality, GlintImageDataHandler handler, void *context) {

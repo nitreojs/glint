@@ -90,18 +90,19 @@ void glint_mac_http(const GlintHTTP *options, GlintHTTPProgress progress, GlintH
         NSURLSessionTask *task = options->body
             ? [session uploadTaskWithRequest:request fromFile:[NSURL fileURLWithFileSystemRepresentation:options->body isDirectory:NO relativeToURL:nil]]
             : [session dataTaskWithRequest:request];
-        [task resume];
-        uint64_t last = 0;
+        bool cancelled = !progress(context, 0);
+        if (cancelled) [task cancel];
+        else [task resume];
         while (dispatch_semaphore_wait(delegate.finished, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC))) {
-            uint64_t sent = delegate.sent;
-            if (sent != last) {
-                progress(context, sent);
-                last = sent;
+            if (!cancelled && !progress(context, delegate.sent)) {
+                cancelled = true;
+                [task cancel];
             }
         }
-        if (delegate.sent != last) progress(context, delegate.sent);
+        if (!cancelled) cancelled = !progress(context, delegate.sent);
         [session finishTasksAndInvalidate];
 
+        if (cancelled) return done(context, 0, NULL, NULL, NULL, 0, "upload cancelled");
         NSHTTPURLResponse *response = delegate.response;
         if (delegate.error || !response) {
             NSString *error = delegate.tooBig ? @"the http response is too large" : delegate.error.localizedDescription;

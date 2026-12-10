@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-use glint_core::clip::edit::TimedRange;
+use glint_core::clip::edit::{GainRange, TimedRange};
 use glint_core::log::log;
 use glint_shell::macos::clip::Audio as NativeAudio;
 
@@ -21,15 +21,44 @@ enum Command {
     Stop,
 }
 
-pub(crate) struct Gains(AtomicU32);
+type TrackMix = (f32, Arc<[GainRange]>);
+
+pub(crate) struct Gains {
+    volume: AtomicU32,
+    tracks: Mutex<(u64, Vec<TrackMix>)>,
+}
 
 impl Gains {
     pub(crate) fn set_volume(&self, volume: f32) {
-        self.0.store(volume.to_bits(), Ordering::Relaxed);
+        self.volume.store(volume.to_bits(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_track(&self, index: usize, gain: f32) {
+        let (revision, tracks) = &mut *self.tracks.lock().unwrap();
+        if let Some(track) = tracks.get_mut(index) && track.0 != gain {
+            track.0 = gain;
+            *revision = revision.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn set_ranges(&self, index: usize, ranges: Arc<[GainRange]>) {
+        let (revision, tracks) = &mut *self.tracks.lock().unwrap();
+        if let Some(track) = tracks.get_mut(index) && track.1 != ranges {
+            track.1 = ranges;
+            *revision = revision.wrapping_add(1);
+        }
+    }
+
+    fn update(&self, player: &NativeAudio, pieces: &[TimedRange], applied: &mut Option<u64>) {
+        let (revision, tracks) = &*self.tracks.lock().unwrap();
+        if *applied != Some(*revision) {
+            player.mix(pieces, tracks);
+            *applied = Some(*revision);
+        }
     }
 
     fn volume(&self) -> f32 {
-        f32::from_bits(self.0.load(Ordering::Relaxed))
+        f32::from_bits(self.volume.load(Ordering::Relaxed))
     }
 }
 
@@ -43,7 +72,10 @@ impl Audio {
     pub(crate) fn start(path: PathBuf, streams: Vec<u32>, volume: f32) -> Self {
         let (tx, rx) = mpsc::channel();
         let clock = Arc::new(Mutex::new((0, Clock::Waiting)));
-        let gains = Arc::new(Gains(AtomicU32::new(volume.to_bits())));
+        let gains = Arc::new(Gains {
+            volume: AtomicU32::new(volume.to_bits()),
+            tracks: Mutex::new((0, vec![(1.0, Arc::default()); streams.len()])),
+        });
         let (shared, gain) = (clock.clone(), gains.clone());
         std::thread::spawn(move || {
             let player = match NativeAudio::new(&path) {
@@ -56,6 +88,8 @@ impl Audio {
             };
             let (mut epoch, mut ready, mut playing, mut length) = (0, false, false, 0);
             let mut last_volume = -1.0;
+            let mut prepared = Arc::new(Vec::new());
+            let mut applied = None;
             loop {
                 let cmd = if playing {
                     rx.recv_timeout(Duration::from_millis(12))
@@ -70,6 +104,11 @@ impl Audio {
                         length = pieces.iter().map(|p| p.len()).sum();
                         let result = player.prepare(&pieces, &streams);
                         ready = result.is_ok();
+                        prepared = pieces;
+                        applied = None;
+                        if ready {
+                            gain.update(&player, &prepared, &mut applied);
+                        }
                         if let Err(error) = result {
                             log(&format!("clip: preparing audio: {error}"));
                         }
@@ -89,6 +128,7 @@ impl Audio {
                     Err(RecvTimeoutError::Timeout) => {}
                 }
                 if playing {
+                    gain.update(&player, &prepared, &mut applied);
                     let volume = gain.volume();
                     if volume != last_volume {
                         player.volume(volume);

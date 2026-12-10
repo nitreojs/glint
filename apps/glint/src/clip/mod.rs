@@ -245,6 +245,12 @@ struct Task {
     dest: Option<PathBuf>,
     #[cfg(target_os = "macos")]
     _scratch: tempfile::TempDir,
+    #[cfg(target_os = "macos")]
+    original: PathBuf,
+    #[cfg(target_os = "macos")]
+    suffix: &'static str,
+    #[cfg(target_os = "macos")]
+    ext: &'static str,
     then: Then,
     copy: bool,
     /// The exact edit being saved, only when original cleanup is enabled.
@@ -418,6 +424,27 @@ fn decode_size(info: &Info, px: egui::Vec2, fitted: bool) -> (u32, u32) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn stage_export(path: &Path) -> Result<tempfile::TempDir, String> {
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    tempfile::Builder::new().prefix(".glint-export-").tempdir_in(dir)
+        .map_err(|error| format!("couldn't stage {}: {error}", path.display()))
+}
+
+#[cfg(target_os = "macos")]
+fn publish_export(task: &Task) -> Result<PathBuf, String> {
+    let mut file = tempfile::TempPath::try_from_path(&task.out)
+        .map_err(|error| error.to_string())?;
+    loop {
+        let out = math::unique_sibling(&task.original, task.suffix, task.ext);
+        match file.persist_noclobber(&out) {
+            Ok(()) => return Ok(out),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => file = error.path,
+            Err(error) => return Err(format!("can't write {}: {}", out.display(), error.error)),
+        }
+    }
+}
+
 impl ClipApp {
     /// The editor on `file`, or on the start screen without one.
     fn new(file: Option<Opened>, effort: u32, after_trim: AfterTrim, host: String, saved: Saved, accent: [u8; 3]) -> Self {
@@ -430,7 +457,7 @@ impl ClipApp {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let file_bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
         let mut edit = Edit { clicks, keys, ..Edit::new(duration, tracks) };
-        if backend::ADVANCED && let Ok(info) = &info {
+        if let Ok(info) = &info {
             for (lane, track) in edit.lanes.iter_mut().zip(&info.tracks) {
                 if let Some(&volume) = saved.track_volumes.get(&track.name.trim().to_lowercase()) {
                     lane.volume = volume.min(glint_core::clip::edit::MAX_VOLUME);
@@ -582,7 +609,6 @@ impl ClipApp {
     fn sync_gains(&self) {
         let Some(a) = &self.audio else { return };
         a.gains.set_volume(self.saved.volume);
-        #[cfg(windows)]
         for k in 0..self.info().map_or(0, |i| i.tracks.len()) {
             let lane = self.edit.lanes.iter().find(|l| l.source == Some(k) && !l.muted);
             a.gains.set_track(k, lane.map_or(0.0, |l| l.gain()));
@@ -734,9 +760,6 @@ impl ClipApp {
     }
 
     fn toggle_crop(&mut self) {
-        if !backend::ADVANCED {
-            return;
-        }
         let Some(size) = self.info().map(|i| i.size) else { return };
         if self.cropping.take().is_some() {
             if self.edit.crop.is_some_and(|c| c.is_full(size)) {
@@ -974,16 +997,12 @@ impl ClipApp {
             None => self.default_out(gif),
         };
         #[cfg(target_os = "macos")]
-        let scratch = {
-            let path = dest.clone().unwrap_or_else(|| self.default_out(gif));
-            let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-            match tempfile::Builder::new().prefix(".glint-trim-").tempdir_in(folder) {
-                Ok(scratch) => scratch,
-                Err(error) => return self.toast(Note::Failed(format!("couldn't stage {}: {error}", path.display()))),
-            }
+        let scratch = match stage_export(dest.as_deref().unwrap_or(&self.default_out(gif))) {
+            Ok(scratch) => scratch,
+            Err(error) => return self.toast(Note::Failed(error)),
         };
         #[cfg(target_os = "macos")]
-        let out = scratch.path().join("clip.mp4");
+        let out = scratch.path().join(if gif { "clip.gif" } else { "clip.mp4" });
         self.forget_trim();
         // several clips saved as one recording: the original stays, whatever the setting
         let edit = (self.after_trim != AfterTrim::KeepBoth && !whole && !self.multi()).then(|| self.edit.clone());
@@ -1005,6 +1024,12 @@ impl ClipApp {
             out, dest, then, copy: whole, edit, before, permille, cancel, thread: Some(thread),
             #[cfg(target_os = "macos")]
             _scratch: scratch,
+            #[cfg(target_os = "macos")]
+            original: self.path.clone(),
+            #[cfg(target_os = "macos")]
+            suffix: if gif { "" } else { "_trim" },
+            #[cfg(target_os = "macos")]
+            ext: if gif { "gif" } else { "mp4" },
         });
     }
 
@@ -1028,7 +1053,7 @@ impl ClipApp {
             #[cfg(windows)]
             (Ok(true), None) => Ok(task.out.clone()),
             #[cfg(target_os = "macos")]
-            (Ok(true), None) => self.publish_trim(&task),
+            (Ok(true), None) => publish_export(&task),
             (Ok(false), _) => {
                 let _ = std::fs::remove_file(&task.out);
                 self.toast(Note::Info("cancelled, nothing was saved".into()));
@@ -1069,20 +1094,6 @@ impl ClipApp {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    fn publish_trim(&self, task: &Task) -> Result<PathBuf, String> {
-        let mut file = tempfile::TempPath::try_from_path(&task.out)
-            .map_err(|error| error.to_string())?;
-        loop {
-            let out = self.default_out(false);
-            match file.persist_noclobber(&out) {
-                Ok(()) => return Ok(out),
-                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => file = error.path,
-                Err(error) => return Err(format!("can't write {}: {}", out.display(), error.error)),
-            }
-        }
-    }
-
     fn finish_export(&mut self, path: PathBuf, then: Then, size: Option<u64>, before: Option<u64>) {
         let file = share::SavedFile::new(path, size, before);
         match then {
@@ -1101,7 +1112,12 @@ impl ClipApp {
         let started = Destination::from_config(&cfg).and_then(|dest| {
             let payload = Payload::file(&path)?;
             let (host, size) = (dest.name.clone(), payload.size);
-            let thread = std::thread::spawn(move || crate::upload::upload(&dest, payload).map(|u| u.url));
+            #[cfg(target_os = "macos")]
+            let uploaded = path.clone();
+            let thread = std::thread::spawn(move || crate::upload::upload(&dest, payload,
+                #[cfg(target_os = "macos")]
+                &uploaded,
+            ).map(|u| u.url));
             Ok(Upload { path, size, host, copy_link: cfg.upload_copy_link, thread: Some(thread) })
         });
         match started {
@@ -1127,6 +1143,8 @@ impl ClipApp {
                 let copied = up.copy_link && backend::copy_text(self.hwnd, &url).is_ok();
                 Note::Uploaded { url, copied }
             }
+            #[cfg(target_os = "macos")]
+            Err(e) if e == crate::upload::CANCELLED => Note::Info(e),
             Err(e) => {
                 log(&format!("clip: upload to {} failed: {e}", up.host));
                 Note::Failed(format!("couldn't upload to {}: {e}", up.host))
@@ -1143,7 +1161,7 @@ impl ClipApp {
         if self.busy() {
             return;
         }
-        let gif = backend::ADVANCED && self.saved.export.format == Format::Gif;
+        let gif = self.saved.export.format == Format::Gif;
         self.pause();
         let suggested = self.default_out(gif);
         let Some(dest) = actions::save_dialog(self.owner(), &suggested, if gif { "gif" } else { "mp4" }) else {
@@ -1236,7 +1254,7 @@ impl ClipApp {
 
             pressed
         });
-        if backend::ADVANCED && group && !self.edit.lanes.is_empty() && self.drag.is_none() {
+        if group && !self.edit.lanes.is_empty() && self.drag.is_none() {
             self.lane_menu = None;
             self.toggle_group();
         }

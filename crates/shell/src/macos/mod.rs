@@ -29,6 +29,7 @@ pub enum Action {
     Separator,
     Gallery,
     Trim,
+    CancelUpload,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,6 +73,23 @@ pub struct RecordingOptions {
     pub audio: bool,
     pub mic: bool,
     pub hevc: bool,
+    pub frame: bool,
+    pub clicks: bool,
+    pub keys: u8,
+    pub key_position: u8,
+}
+
+#[repr(C)]
+struct AudioApp {
+    id: *const c_char,
+    name: *const c_char,
+}
+
+#[derive(Clone, Debug)]
+pub struct AudioChoice {
+    pub mic: bool,
+    pub id: String,
+    pub name: String,
 }
 
 pub enum RecordingEvent {
@@ -147,8 +165,10 @@ unsafe extern "C" {
     fn glint_mac_status(message: *const c_char);
     fn glint_mac_shot(action: Action, options: ShotOptions,
         callback: unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void, *const c_char), context: *mut c_void);
-    fn glint_mac_record(window: bool, path: *const c_char, options: RecordingOptions,
-        callback: unsafe extern "C" fn(*mut c_void, u32, u32, *const c_char), context: *mut c_void);
+    fn glint_mac_record(window: bool, path: *const c_char, options: RecordingOptions, mic: *const c_char,
+        apps: *const AudioApp, count: usize, callback: unsafe extern "C" fn(*mut c_void, u32, u32, *const c_char), context: *mut c_void);
+    fn glint_mac_audio_sources(callback: unsafe extern "C" fn(*mut c_void, bool, *const c_char, *const c_char),
+        context: *mut c_void);
     fn glint_mac_stop_recording();
     fn glint_mac_pause_recording(pause: bool);
     fn glint_mac_cancel_recording_start();
@@ -160,6 +180,7 @@ unsafe extern "C" {
     fn glint_mac_pin_image(image: *mut c_void, location: PinLocation, handler: unsafe extern "C" fn(*mut c_void, u32));
     fn glint_mac_animations() -> bool;
     fn glint_mac_activate(pid: u32);
+    fn glint_mac_mouse_in_view(view: *mut c_void, x: *mut f64, y: *mut f64) -> bool;
     fn glint_mac_drag_file(view: *mut c_void, path: *const c_char, width: f64, height: f64) -> bool;
     fn glint_mac_pick_files(extension: *const c_char, callback: unsafe extern "C" fn(*mut c_void, *const c_char), context: *mut c_void);
     fn glint_mac_pick_folder(current: *const c_char, callback: unsafe extern "C" fn(*mut c_void, *const c_char), context: *mut c_void);
@@ -237,6 +258,8 @@ pub struct ShotOptions {
     pub draw_first: bool,
     pub crosshair: bool,
     pub magnifier: bool,
+    pub live: bool,
+    pub elements: u8,
 }
 
 pub fn shot(action: Action, options: ShotOptions, handler: ShotHandler) {
@@ -251,7 +274,8 @@ pub fn shot(action: Action, options: ShotOptions, handler: ShotHandler) {
     unsafe { glint_mac_shot(action, options, dispatch, Box::into_raw(Box::new(handler)).cast()) }
 }
 
-pub fn record(window: bool, path: &Path, options: RecordingOptions, handler: RecordingHandler) -> Result<(), String> {
+pub fn record(window: bool, path: &Path, options: RecordingOptions, mic: &str,
+    apps: &[(String, String)], handler: RecordingHandler) -> Result<(), String> {
     unsafe extern "C" fn dispatch(context: *mut c_void, event: u32, duration: u32, error: *const c_char) {
         if event == 1 || event == 4 {
             let handler = unsafe { *context.cast::<RecordingHandler>() };
@@ -266,8 +290,26 @@ pub fn record(window: bool, path: &Path, options: RecordingOptions, handler: Rec
         }
     }
     let path = path_string(path)?;
-    unsafe { glint_mac_record(window, path.as_ptr(), options, dispatch, Box::into_raw(Box::new(handler)).cast()) }
+    let mic = CString::new(mic).map_err(|error| error.to_string())?;
+    let apps = apps.iter().map(|(id, name)| Ok((CString::new(id.as_str())?, CString::new(name.as_str())?)))
+        .collect::<Result<Vec<_>, std::ffi::NulError>>().map_err(|error| error.to_string())?;
+    let native: Vec<_> = apps.iter().map(|(id, name)| AudioApp { id: id.as_ptr(), name: name.as_ptr() }).collect();
+    unsafe {
+        glint_mac_record(window, path.as_ptr(), options, mic.as_ptr(), native.as_ptr(), native.len(),
+            dispatch, Box::into_raw(Box::new(handler)).cast())
+    }
     Ok(())
+}
+
+pub fn audio_sources() -> Vec<AudioChoice> {
+    unsafe extern "C" fn read(ctx: *mut c_void, mic: bool, id: *const c_char, name: *const c_char) {
+        unsafe { &mut *ctx.cast::<Vec<AudioChoice>>() }.push(AudioChoice {
+            mic, id: unsafe { message_text(id) }, name: unsafe { message_text(name) },
+        });
+    }
+    let mut list = Vec::new();
+    unsafe { glint_mac_audio_sources(read, (&mut list as *mut Vec<AudioChoice>).cast()) };
+    list
 }
 
 pub fn cancel_recording_start() {
@@ -325,6 +367,13 @@ pub fn autostart(enabled: bool) -> Result<(), String> {
     let mut error = None;
     unsafe { glint_mac_autostart(enabled, finished, (&mut error as *mut Option<String>).cast()) };
     error.map_or(Ok(()), Err)
+}
+
+/// # Safety
+/// `view` must be a live AppKit view on the main thread.
+pub unsafe fn mouse_in_view(view: NonNull<c_void>) -> Option<(f32, f32)> {
+    let (mut x, mut y) = (0.0, 0.0);
+    unsafe { glint_mac_mouse_in_view(view.as_ptr(), &mut x, &mut y) }.then_some((x as f32, y as f32))
 }
 
 /// # Safety

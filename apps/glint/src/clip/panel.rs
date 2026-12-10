@@ -220,7 +220,7 @@ impl ClipApp {
         let p = look.p;
         ui.painter().vline(rect.left() + 0.5, rect.y_range(), Stroke::new(1.0, p.line));
         let inner = rect.shrink(PAD);
-        let gif = super::backend::ADVANCED && self.saved.export.format == Format::Gif;
+        let gif = self.saved.export.format == Format::Gif;
         let save_row = Rect::from_min_max(pos2(inner.left(), inner.bottom() - SAVE_H), inner.max);
         let est_h = if gif { EST_H } else { EST_H + WHY_GAP + 3.0 * WHY_LINE };
         let est = Rect::from_min_max(pos2(inner.left(), save_row.top() - 14.0 - est_h), pos2(inner.right(), save_row.top() - 14.0));
@@ -239,7 +239,7 @@ impl ClipApp {
                 self.rows(ui, look);
                 let plan = self.plan();
                 let settings = self.saved.export;
-                if super::backend::ADVANCED && settings.format == Format::Video {
+                if settings.format == Format::Video {
                     let bitrate = match &plan {
                         Some((Job::Video(VideoJob { video: Video::Encode { bitrate, .. }, .. }), _)) => Some(*bitrate),
                         _ => None,
@@ -255,12 +255,6 @@ impl ClipApp {
         let mut lines = None;
         if self.composed() {
             self.project_estimate(ui, look, est);
-        } else if !super::backend::ADVANCED {
-            if let (Some((job, _)), Some(info)) = (&planned, self.info()) {
-                ui.painter().text(est.left_top(), Align2::LEFT_TOP, fmt_short(job.len()), semibold(26.0), p.t1);
-                let caption = format!("of {} · {}", fmt_short(info.duration), sound_line(job, info.tracks.len()));
-                ui.painter().text(est.left_top() + vec2(0.0, EST_H), Align2::LEFT_BOTTOM, caption, sans(12.0), p.t3);
-            }
         } else if let (Some((job, why)), Some(src)) = (&planned, self.source()) {
             let painter = ui.painter();
             if matches!(job, Job::Video(VideoJob { video: Video::Encode { qp: Some(_), .. }, .. })) {
@@ -444,10 +438,6 @@ impl ClipApp {
         gap(ui);
 
         section(ui, look, Section::Output);
-        if !super::backend::ADVANCED {
-            label(ui, look, "MP4 · original size");
-            return;
-        }
         let s = &mut self.saved.export;
         let formats = [(Format::Video, "video"), (Format::Gif, "gif")];
         widgets::segmented(ui, look, &mut s.format, &formats, Some(width));
@@ -721,6 +711,8 @@ impl ClipApp {
             (Some(_), _) if go_resp.hovered() => "cancel".to_string(),
             (Some(t), _) if t.copy => "saving…".to_string(),
             (Some(_), _) => format!("saving {} %", (progress.unwrap_or(0.0) * 100.0).round()),
+            #[cfg(target_os = "macos")]
+            (None, Some(_)) if go_resp.hovered() => "cancel upload".to_string(),
             (None, Some(u)) => format!("uploading to {}…", u.host),
             _ if since < super::SAVED_FLASH => "saved ✓".to_string(),
             _ if gif => "save gif".to_string(),
@@ -759,6 +751,9 @@ impl ClipApp {
             match &self.task {
                 Some(t) => t.cancel.store(true, Ordering::Relaxed),
                 None if self.upload.is_none() => self.save(),
+                #[cfg(target_os = "macos")]
+                None => crate::upload::cancel(self.upload.as_ref().map(|upload| upload.path.as_path())),
+                #[cfg(windows)]
                 None => {}
             }
         }

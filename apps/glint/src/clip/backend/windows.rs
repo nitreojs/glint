@@ -23,7 +23,6 @@ pub(crate) use glint_ui::window;
 pub(crate) use glint_shell::drag::Image as DragImage;
 pub(crate) use windows::Win32::Foundation::HWND as Handle;
 
-pub(crate) const ADVANCED: bool = true;
 
 pub(crate) fn handle(raw: RawWindowHandle) -> Option<Handle> {
     match raw {
@@ -60,6 +59,14 @@ pub(crate) fn export(
     let _com = Com::init();
     let progress = glint_media::clip::trim::Progress { permille: progress.permille, cancel: progress.cancel };
     glint_media::clip::trim::export(src, info, job, dst, effort, &progress)
+}
+
+pub(crate) fn export_project(
+    paths: &[PathBuf], infos: &[Info], job: &glint_core::clip::compose::ComposeJob, dst: &Path, effort: u32, progress: &Progress<'_>,
+) -> Result<bool, String> {
+    let _com = Com::init();
+    let progress = glint_media::clip::trim::Progress { permille: progress.permille, cancel: progress.cancel };
+    glint_media::clip::compose::export(paths, infos, job, dst, effort, &progress)
 }
 
 pub(crate) fn recycle(owner: Handle, path: &Path) -> Result<(), String> {

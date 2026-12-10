@@ -1,6 +1,7 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::os::unix::ffi::OsStrExt;
 use std::ptr;
 
@@ -28,19 +29,32 @@ struct Options {
 struct Transfer<'a> {
     progress: &'a mut dyn FnMut(u64, u64),
     size: u64,
+    previous: Option<u64>,
+    cancel: &'a AtomicBool,
     result: Option<Result<Response, String>>,
 }
 
 unsafe extern "C" {
     fn glint_mac_http(
         options: *const Options,
-        progress: unsafe extern "C" fn(*mut c_void, u64),
+        progress: unsafe extern "C" fn(*mut c_void, u64) -> bool,
         done: unsafe extern "C" fn(*mut c_void, u32, *const c_char, *const c_char, *const u8, usize, *const c_char),
         context: *mut c_void,
     );
 }
 
 pub fn send(req: &Request, proxy: &Setting, progress: &mut dyn FnMut(u64, u64)) -> Result<Response, String> {
+    send_cancelable(req, proxy, progress, &AtomicBool::new(false))
+}
+
+pub const CANCELLED: &str = "upload cancelled";
+
+pub fn send_cancelable(
+    req: &Request, proxy: &Setting, progress: &mut dyn FnMut(u64, u64), cancel: &AtomicBool,
+) -> Result<Response, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CANCELLED.into());
+    }
     split_url(&req.url)?;
     let method = c_string(req.method)?;
     let url = c_string(&req.url)?;
@@ -56,7 +70,14 @@ pub fn send(req: &Request, proxy: &Setting, progress: &mut dyn FnMut(u64, u64)) 
                     Part::Bytes(bytes) => body.write_all(bytes).map_err(|error| error.to_string())?,
                     Part::File(path) => {
                         let mut file = File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
-                        io::copy(&mut file, body).map_err(|error| format!("{}: {error}", path.display()))?;
+                        loop {
+                            if cancel.load(Ordering::Relaxed) {
+                                return Err(CANCELLED.into());
+                            }
+                            let count = io::copy(&mut Read::by_ref(&mut file).take(256 * 1024), body)
+                                .map_err(|error| format!("{}: {error}", path.display()))?;
+                            if count < 256 * 1024 { break; }
+                        }
                     }
                 }
             }
@@ -84,7 +105,7 @@ pub fn send(req: &Request, proxy: &Setting, progress: &mut dyn FnMut(u64, u64)) 
         proxy_port,
         direct: *proxy == Setting::None,
     };
-    let mut transfer = Transfer { progress, size, result: None };
+    let mut transfer = Transfer { progress, size, previous: None, cancel, result: None };
     unsafe { glint_mac_http(&options, report, finish, (&mut transfer as *mut Transfer<'_>).cast()) };
     transfer.result.unwrap_or_else(|| Err("no http response".into()))
 }
@@ -93,9 +114,16 @@ fn c_string(text: &str) -> Result<CString, String> {
     CString::new(text).map_err(|_| "invalid character in http request".into())
 }
 
-unsafe extern "C" fn report(context: *mut c_void, bytes: u64) {
+unsafe extern "C" fn report(context: *mut c_void, bytes: u64) -> bool {
     let transfer = unsafe { &mut *context.cast::<Transfer<'_>>() };
-    (transfer.progress)(bytes, transfer.size);
+    if transfer.cancel.load(Ordering::Relaxed) {
+        return false;
+    }
+    if transfer.previous != Some(bytes) {
+        transfer.previous = Some(bytes);
+        (transfer.progress)(bytes, transfer.size);
+    }
+    true
 }
 
 unsafe extern "C" fn finish(

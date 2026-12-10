@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use glint_core::config::toolbar::{Slot, ToolKeys};
 use glint_core::geom::{rect::Rect, snap};
-use glint_shell::macos::editor::{self as shell, Control, Crop, Guide, Input, Mods, Pointer, Setup, Update};
+use glint_shell::macos::editor::{self as shell, Control, Crop, Elements, Guide, Input, Mods, Pointer, Setup, Update};
 use glint_shell::macos::graphics::{self, Canvas, Painter, Surface, UiFont};
 
 use super::native::Cursor;
@@ -15,6 +15,7 @@ use crate::shot::CursorImage;
 
 struct Host {
     editor: Editor,
+    elements: Elements,
     bright: Surface,
     painter: Painter,
     font: UiFont,
@@ -50,7 +51,7 @@ pub(crate) fn create(setup: Setup, slots: &[Slot], keys: ToolKeys) -> Result<Box
     }
     let bright = Surface::from_image(setup.image)?;
     Ok(Box::new(Host {
-        editor, bright, painter: Painter, font: UiFont(13.0 * setup.scale), pointer: setup.pointer,
+        editor, elements: setup.elements, bright, painter: Painter, font: UiFont(13.0 * setup.scale), pointer: setup.pointer,
         capture: None, output: None, recents: None,
     }))
 }
@@ -65,6 +66,9 @@ impl Host {
         let before = self.pointer;
         self.pointer = point;
         self.editor.set_mods(mods.control, mods.option, mods.shift);
+        if self.editor.picks_region() || self.editor.wants_elements() {
+            self.editor.set_element(self.elements.hit(point, mods));
+        }
         match (kind, self.capture.as_ref()) {
             (Pointer::Right, Some(_)) => self.cancel_region(),
             (Pointer::Move | Pointer::Up, Some(_)) => {

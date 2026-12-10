@@ -1,11 +1,9 @@
 use eframe::egui::{Id, Ui};
-use glint_core::config::{AfterTrim, CodecName, Config};
+use glint_core::config::{AfterTrim, CodecName, Config, IndicatorInside, Keystrokes};
 #[cfg(windows)]
-use glint_core::config::{ClickMode, IndicatorInside, Keystrokes};
-#[cfg(windows)]
+use glint_core::config::ClickMode;
 use glint_core::record::keys::Position;
 use glint_ui::widgets::{self, Look, hint, row, toggle_row};
-#[cfg(windows)]
 use glint_ui::widgets::nested_row;
 
 use crate::settings::SettingsApp;
@@ -153,12 +151,12 @@ impl SettingsApp {
                     hint(ui, "esc or the record hotkey cancels it", t3);
                 });
             });
-            #[cfg(windows)]
             row(ui, look, "frame overlay", 7.0, |ui| {
                 let choices = [(IndicatorInside::Hide, "hide"), (IndicatorInside::Show, "show")];
                 widgets::segmented(ui, look, &mut self.cfg.indicator_inside, &choices, Some(168.0));
                 let text = match self.cfg.indicator_inside {
                     IndicatorInside::Hide => "nothing is drawn around the recorded area",
+                    IndicatorInside::Show if cfg!(target_os = "macos") => "drawn outside the recording area",
                     IndicatorInside::Show => {
                         "kept out of the video, but nvidia instant replay and some capture apps pause while it's visible"
                     }
@@ -187,7 +185,6 @@ impl SettingsApp {
     }
 
     /// Click highlights and keystrokes: what's drawn over the video rather than how it's encoded.
-    #[cfg(windows)]
     pub(in crate::settings) fn overlays_page(&mut self, ui: &mut Ui, look: &Look) {
         let t3 = look.p.t3;
         let text = if self.cfg.click_highlights { "a ripple on every click" } else { "off" };
@@ -197,6 +194,7 @@ impl SettingsApp {
             widgets::segmented(ui, look, &mut self.cfg.keystrokes, &levels, Some(240.0));
             let text = match self.cfg.keystrokes {
                 Keystrokes::Off => "no keys are shown",
+                Keystrokes::Shortcuts if cfg!(target_os = "macos") => "command, control and option shortcuts, and special keys",
                 Keystrokes::Shortcuts => "only combos with ctrl, alt or win, and special keys",
                 Keystrokes::All => "everything you type, except password fields",
             };
@@ -210,7 +208,13 @@ impl SettingsApp {
             });
         });
         let clicks = self.cfg.click_highlights;
+        #[cfg(windows)]
         widgets::reveal(ui, Id::unique("overlays-in-video"), clicks || keys, |ui| self.in_the_video(ui, look, clicks, keys));
+        #[cfg(target_os = "macos")]
+        if clicks || keys {
+            widgets::note_row(ui, look, "drawn into the mp4 while recording");
+        }
+        #[cfg(windows)]
         widgets::reveal(ui, Id::unique("overlays-off"), !clicks && !keys, |ui| {
             widgets::note_row(ui, look, "more options appear when click highlights or keystrokes are on");
         });

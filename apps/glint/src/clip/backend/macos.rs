@@ -1,11 +1,13 @@
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::atomic::Ordering;
 
 use eframe::egui::Context;
-use glint_core::clip::edit::{Edit, Speed, TimedRange};
-use glint_core::clip::export::{Job, Piece, Reencode, Settings, Source, Video, VideoJob};
+use glint_core::clip::compose::{ComposeJob, Cut, Part, Place};
+use glint_core::clip::edit::{Edit, Speed};
+use glint_core::clip::project::ClipId;
+use glint_core::clip::export::{self, Job, Piece, Reencode, Settings, Source, Video, VideoJob};
 use glint_core::clip::info::Info;
 use glint_core::clip::math::Range;
 use glint_shell::macos::clip::Decoder as NativeDecoder;
@@ -17,7 +19,6 @@ mod audio;
 pub(crate) use audio::{Audio, Clock};
 pub(crate) use glint_shell::macos::clip::{Decoded, probe};
 
-pub(crate) const ADVANCED: bool = false;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Handle(Option<NonNull<c_void>>);
@@ -27,6 +28,11 @@ pub(crate) fn handle(raw: RawWindowHandle) -> Option<Handle> {
         RawWindowHandle::AppKit(h) => Some(Handle(Some(h.ns_view))),
         _ => None,
     }
+}
+
+pub(crate) fn mouse(handle: Handle) -> Option<eframe::egui::Pos2> {
+    let (x, y) = unsafe { glint_shell::macos::mouse_in_view(handle.0?) }?;
+    Some(eframe::egui::pos2(x, y))
 }
 
 pub(crate) fn placement(_: Handle, ctx: &Context) -> Option<[i32; 4]> {
@@ -41,21 +47,37 @@ pub(crate) fn placement(_: Handle, ctx: &Context) -> Option<[i32; 4]> {
 }
 
 pub(crate) fn hevc() -> bool {
-    false
+    glint_shell::macos::clip::hevc()
 }
 
-pub(crate) fn plan(edit: &Edit, _: &Settings, src: &Source<'_>) -> (Job, Vec<Reencode>) {
-    let (mut job, _) = glint_core::clip::export::plan_why(edit, &Settings::default(), src);
-    let Job::Video(video) = &mut job else { unreachable!("default format is MP4") };
+pub(crate) fn plan(edit: &Edit, settings: &Settings, src: &Source<'_>) -> (Job, Vec<Reencode>) {
+    let (mut job, mut why) = export::plan_why(edit, settings, src);
+    let Job::Video(video) = &mut job else { return (job, why) };
     video.pieces = edit.timed().iter().map(|r| Piece {
         lead: r.range.start, start: r.range.start, end: r.range.end, key: r.range.start, speed: r.speed,
     }).collect();
-    video.video = Video::Copy;
-    let why = if video.pieces.iter().any(|piece| piece.speed != Speed::NORMAL) {
-        vec![Reencode::Speed]
-    } else {
-        Vec::new()
-    };
+    let whole_without_index = settings.target_mb.is_none() && why == [Reencode::Unindexed]
+        && matches!(video.pieces.as_slice(), [piece] if piece.start == 0 && piece.end >= src.info.duration);
+    let lossless = (video.video == Video::Copy || whole_without_index)
+        && !video.combine
+        && video.tracks.len() == src.info.tracks.len()
+        && video.tracks.iter().enumerate().all(|(i, t)| t.source == Some(i)
+            && video.copies(t) && t.name == src.info.tracks[i].name)
+        && matches!(video.pieces.as_slice(), [piece] if (piece.start == 0 && piece.end >= src.info.duration)
+            || src.index.is_some_and(|index| !index.video.reordered
+                && index.video.keys.binary_search(&piece.start).is_ok()
+                && (piece.end >= src.info.duration || index.video.keys.binary_search(&piece.end).is_ok())));
+    if lossless {
+        video.video = Video::Copy;
+        why.clear();
+        return (job, why);
+    }
+    if video.video == Video::Copy {
+        let codec = settings.codec.resolve(src.info.codec);
+        let bitrate = export::default_bitrate(src, src.info.size, None, codec);
+        video.video = Video::Encode { crop: None, size: src.info.size, bitrate, fps: None, codec, qp: None };
+        why.push(Reencode::Unindexed);
+    }
     (job, why)
 }
 
@@ -65,14 +87,47 @@ pub(crate) fn can_copy(path: &Path, job: &VideoJob) -> bool {
 }
 
 pub(crate) fn export(
-    src: &Path, info: &Info, job: &Job, dst: &Path, _: u32, progress: &Progress<'_>,
+    src: &Path, info: &Info, job: &Job, dst: &Path, effort: u32, progress: &Progress<'_>,
 ) -> Result<bool, String> {
-    let Job::Video(job) = job else { return Err("select MP4 to export on macOS".into()) };
-    let ranges: Vec<_> = job.pieces.iter().map(|p| TimedRange {
-        range: Range { start: p.start, end: p.end }, speed: p.speed,
-    }).collect();
-    let streams: Vec<_> = job.tracks.iter().filter_map(|t| info.tracks.get(t.source?)).map(|t| t.stream).collect();
-    glint_shell::macos::clip::export(src, dst, &ranges, &streams, |value| {
+    let keep_going = |value| {
+        progress.permille.store(value, Ordering::Relaxed);
+        !progress.cancel.load(Ordering::Relaxed)
+    };
+    let job = match job {
+        Job::Video(job) => job,
+        Job::Gif(gif) => return glint_shell::macos::clip::export_gif(src, dst, gif, keep_going),
+    };
+    if job.video == Video::Copy {
+        let [piece] = job.pieces.as_slice() else { return Err("select one range to copy".into()) };
+        let audio: Vec<_> = info.tracks.iter().map(|track| track.stream).collect();
+        let saved = glint_shell::macos::clip::copy(src, dst, Range { start: piece.start, end: piece.end }, &audio, keep_going)?;
+        if saved && let Some(limit) = job.target
+            && std::fs::metadata(dst).map_err(|error| error.to_string())?.len() > limit
+        {
+            return Err("the lossless copy exceeded the size limit; use compression".into());
+        }
+        return Ok(saved);
+    }
+    let Video::Encode { size, fps, codec, bitrate, qp, .. } = job.video else { unreachable!() };
+    let len = job.pieces.iter().map(Piece::len).sum();
+    let (sounds, tracks) = if job.combine {
+        (vec![0; job.tracks.len()], vec![job.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(" + ")])
+    } else {
+        ((0..job.tracks.len()).collect(), job.tracks.iter().map(|t| t.name.clone()).collect())
+    };
+    let project = ComposeJob {
+        parts: vec![Part { id: ClipId { track: 0, clip: 0 }, source: 0, at: 0, len, job: job.clone(),
+            place: Place { x: 0, y: 0, w: size.0, h: size.1 }, sounds, fade_in: 0, fade_out: 0 }],
+        cuts: vec![Cut { range: Range { start: 0, end: len }, part: Some(0), fade: None }],
+        size, fps: fps.map_or(info.fps, f64::from), codec, bitrate, qp, target: job.target, tracks, len,
+    };
+    export_project(&[src.to_path_buf()], std::slice::from_ref(info), &project, dst, effort, progress)
+}
+
+pub(crate) fn export_project(
+    paths: &[PathBuf], infos: &[Info], job: &ComposeJob, dst: &Path, _: u32, progress: &Progress<'_>,
+) -> Result<bool, String> {
+    glint_shell::macos::clip::export_project(paths, infos, job, dst, |value| {
         progress.permille.store(value, Ordering::Relaxed);
         !progress.cancel.load(Ordering::Relaxed)
     })
@@ -159,11 +214,11 @@ pub(crate) mod window {
 }
 
 pub(crate) fn open_dialog(_: Handle, folder: Option<&Path>) -> Option<std::path::PathBuf> {
-    glint_shell::macos::clip::dialog(folder, false)
+    glint_shell::macos::clip::dialog(folder, false, false)
 }
 
-pub(crate) fn save_dialog(_: Handle, suggested: &Path, _: &str) -> Option<std::path::PathBuf> {
-    glint_shell::macos::clip::dialog(Some(suggested), true)
+pub(crate) fn save_dialog(_: Handle, suggested: &Path, ext: &str) -> Option<std::path::PathBuf> {
+    glint_shell::macos::clip::dialog(Some(suggested), true, ext == "gif")
 }
 
 pub(crate) fn drag_preview(path: &Path, size: (u32, u32)) -> Result<(eframe::egui::ColorImage, DragImage), String> {

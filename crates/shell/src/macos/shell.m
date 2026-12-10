@@ -366,6 +366,15 @@ static NSMutableSet<GlintFileDrag *> *fileDrags;
 }
 @end
 
+bool glint_mac_mouse_in_view(void *opaque, double *x, double *y) {
+    NSView *view = (__bridge NSView *)opaque;
+    if (!view.window) return false;
+    NSPoint pos = [view convertPoint:view.window.mouseLocationOutsideOfEventStream fromView:nil];
+    *x = pos.x;
+    *y = view.isFlipped ? pos.y : NSHeight(view.bounds) - pos.y;
+    return NSPointInRect(pos, view.bounds);
+}
+
 bool glint_mac_drag_file(void *rawView, const char *path, double width, double height) {
     NSView *view = (__bridge NSView *)rawView;
     NSWindow *window = view.window;

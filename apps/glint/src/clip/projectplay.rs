@@ -254,7 +254,6 @@ impl Engine {
         let audio = (!m.info.tracks.is_empty()).then(|| {
             let streams = m.info.tracks.iter().map(|t| t.stream).collect();
             let a = Audio::start(m.path.clone(), streams, self.volume);
-            #[cfg(windows)]
             for k in 0..m.info.tracks.len() {
                 let lane = c.edit.lanes.iter().find(|l| l.source == Some(k) && !l.muted);
                 a.gains.set_track(k, lane.map_or(0.0, |l| l.gain()));

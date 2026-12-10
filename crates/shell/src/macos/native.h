@@ -5,7 +5,7 @@
 
 typedef enum : uint32_t {
     GlintScreenshot, GlintRecord, GlintMonitor, GlintAllScreens, GlintPause,
-    GlintRecordWindow, GlintSettings, GlintFolder, GlintLog, GlintRecent, GlintMenu, GlintReload, GlintQuit, GlintSeparator, GlintGallery, GlintTrim,
+    GlintRecordWindow, GlintSettings, GlintFolder, GlintLog, GlintRecent, GlintMenu, GlintReload, GlintQuit, GlintSeparator, GlintGallery, GlintTrim, GlintCancelUpload,
 } GlintAction;
 
 typedef enum : uint32_t { GlintIdle, GlintSelecting, GlintStarting, GlintRecording, GlintSaving, GlintEditing, GlintCountdown } GlintState;
@@ -35,10 +35,17 @@ typedef struct {
     bool audio;
     bool mic;
     bool hevc;
+    bool frame;
+    bool clicks;
+    uint8_t keys;
+    uint8_t keyPosition;
 } GlintRecordingOptions;
 
+typedef struct { const char *id; const char *name; } GlintAudioApp;
+typedef void (*GlintAudioSource)(void *, bool, const char *, const char *);
+
 typedef void (*GlintActionHandler)(void *, GlintAction, const char *);
-typedef struct { bool cursor, drawFirst, crosshair, magnifier; } GlintShotOptions;
+typedef struct { bool cursor, drawFirst, crosshair, magnifier, live; uint8_t elements; } GlintShotOptions;
 typedef struct { void *panel; CGRect region; GlintShotOptions options; } GlintShotRegion;
 typedef void (*GlintShotHandler)(void *, void *, const GlintShotRegion *, const char *);
 typedef void (*GlintRecordingHandler)(void *, uint32_t, uint32_t, const char *);
@@ -52,7 +59,9 @@ void glint_mac_set_recent(const GlintRecentItem *items, size_t count);
 void glint_mac_message(const char *title, const char *message);
 void glint_mac_status(const char *message);
 void glint_mac_shot(GlintAction action, GlintShotOptions options, GlintShotHandler handler, void *context);
-void glint_mac_record(bool window, const char *path, GlintRecordingOptions options, GlintRecordingHandler handler, void *context);
+void glint_mac_record(bool window, const char *path, GlintRecordingOptions options, const char *mic,
+    const GlintAudioApp *apps, size_t count, GlintRecordingHandler handler, void *context);
+void glint_mac_audio_sources(GlintAudioSource read, void *context);
 void glint_mac_stop_recording(void);
 void glint_mac_pause_recording(bool pause);
 void glint_mac_cancel_recording_start(void);
@@ -136,7 +145,7 @@ typedef struct {
     uint16_t proxyPort;
     bool direct;
 } GlintHTTP;
-typedef void (*GlintHTTPProgress)(void *, uint64_t);
+typedef bool (*GlintHTTPProgress)(void *, uint64_t);
 typedef void (*GlintHTTPDone)(void *, uint32_t, const char *, const char *, const uint8_t *, size_t, const char *);
 void glint_mac_http(const GlintHTTP *options, GlintHTTPProgress progress, GlintHTTPDone done, void *context);
 

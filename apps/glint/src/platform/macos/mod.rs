@@ -284,6 +284,7 @@ impl App {
                     recent: !recent.is_empty(),
                     update: false,
                 });
+                let cancel_upload = upload::active().then_some((Action::CancelUpload, "cancel upload", true));
                 shell::set_menu(items.into_iter().filter_map(|item| {
                     use crate::menu::Command::*;
                     let action = match item.command {
@@ -304,7 +305,7 @@ impl App {
                         Update => return None,
                     };
                     Some((action, item.label, item.enabled))
-                }));
+                }).chain(cancel_upload));
                 shell::set_recent(recent.iter().map(|(label, path)| (label.as_str(), path.as_path())));
             }
             Action::Reload => {
@@ -317,6 +318,7 @@ impl App {
                 }
             }
             Action::Settings => Self::open_window(&mut self.settings, SETTINGS_ARG)?,
+            Action::CancelUpload => upload::cancel(None),
             Action::Trim => {
                 if let Some(path) = history::last_recording() {
                     crate::clip::spawn(&path).map_err(|e| format!("couldn't open the trimmer: {e}"))?;
@@ -446,6 +448,7 @@ impl App {
                             self.status(&format!("uploaded to {host}"));
                         }
                     }
+                    Err(error) if error == upload::CANCELLED => self.status(&error),
                     Err(error) => show_error(&format!("couldn't upload to {host}: {error}")),
                 }
             }

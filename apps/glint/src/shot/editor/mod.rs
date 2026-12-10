@@ -428,7 +428,6 @@ impl Editor {
         self.tool.is_some_and(Tool::picks_rects)
     }
 
-    #[cfg(windows)]
     pub(crate) fn set_element(&mut self, element: Option<Rect>) {
         self.element = element;
     }

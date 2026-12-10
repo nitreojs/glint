@@ -17,7 +17,6 @@ pub(super) mod uploads;
 pub(super) enum Section {
     General,
     Recording,
-    #[cfg(windows)]
     Overlays,
     Audio,
     Screenshots,
@@ -29,12 +28,11 @@ pub(super) enum Section {
     About,
 }
 
-const SECTION_COUNT: usize = if cfg!(windows) { 10 } else { 8 };
+const SECTION_COUNT: usize = if cfg!(windows) { 10 } else { 9 };
 
 pub(super) const SECTIONS: [Section; SECTION_COUNT] = [
     Section::General,
     Section::Recording,
-    #[cfg(windows)]
     Section::Overlays,
     Section::Audio,
     Section::Screenshots,
@@ -51,7 +49,6 @@ impl Section {
         match self {
             Section::General => "general",
             Section::Recording => "recording",
-            #[cfg(windows)]
             Section::Overlays => "overlays",
             Section::Audio => "audio",
             Section::Screenshots => "screenshots",
@@ -95,7 +92,6 @@ impl Section {
                     + n(a.after_trim == b.after_trim)
             }
             // "in the video" is one row for both overlays' modes
-            #[cfg(windows)]
             Section::Overlays => {
                 n(a.click_highlights == b.click_highlights)
                     + n(a.keystrokes == b.keystrokes)
@@ -162,7 +158,6 @@ impl Section {
                 cfg.open_trimmer = d.open_trimmer;
                 cfg.after_trim = d.after_trim;
             }
-            #[cfg(windows)]
             Section::Overlays => {
                 cfg.click_highlights = d.click_highlights;
                 cfg.clicks = d.clicks;

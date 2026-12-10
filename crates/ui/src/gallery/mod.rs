@@ -135,6 +135,10 @@ pub trait Host {
         Vec::new()
     }
 
+    fn can_pick_busy(&self, _key: u32) -> bool {
+        false
+    }
+
     /// The extra `key` was picked on `item`; work it starts runs with a bar on the tile.
     fn pick(&mut self, _key: u32, _item: &Item, #[cfg(windows)] _owner: HWND) -> Result<Option<Work>, String> {
         Ok(None)
@@ -905,7 +909,7 @@ impl Gallery {
     /// One of the app's own menu lines.
     fn pick(&mut self, key: u32, id: u64) {
         let Some(item) = self.item(id).cloned() else { return };
-        if self.is_busy(id) {
+        if self.is_busy(id) && !self.host.can_pick_busy(key) {
             return;
         }
         #[cfg(windows)]

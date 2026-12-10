@@ -356,9 +356,7 @@ impl ClipApp {
 }
 
 fn show_keys_sheet(ctx: &egui::Context, look: &Look, body: Rect, opacity: f32) -> bool {
-    let keys: Vec<_> = KEYS.iter().filter(|(keys, ..)| {
-        super::backend::ADVANCED || !matches!(*keys, ["G"] | ["C"])
-    }).collect();
+    let keys = &KEYS;
     let title = "keys";
     let half = keys.len().div_ceil(2);
     let (row_h, col_w) = (28.0, 300.0);

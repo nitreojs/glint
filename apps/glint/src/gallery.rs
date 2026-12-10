@@ -21,6 +21,8 @@ use crate::launch::SETTINGS_TITLE;
 pub(crate) const APP: &str = "glint";
 const UPLOAD: u32 = 1;
 const PLAYER: u32 = 2;
+#[cfg(target_os = "macos")]
+const CANCEL_UPLOAD: u32 = 3;
 
 pub fn run(select: Option<PathBuf>) {
     let accent = Config::load().unwrap_or_default().accent_rgb();
@@ -63,14 +65,28 @@ impl Host for Glint {
         if item.kind == Kind::Recording {
             out.push(Extra { key: PLAYER, name: "open in player", top: true });
         }
+        #[cfg(target_os = "macos")]
+        if busy {
+            out.push(Extra { key: CANCEL_UPLOAD, name: "cancel upload", top: false });
+        }
         if self.uploadable && !busy {
             out.push(Extra { key: UPLOAD, name: "upload", top: false });
         }
         out
     }
 
+    #[cfg(target_os = "macos")]
+    fn can_pick_busy(&self, key: u32) -> bool {
+        key == CANCEL_UPLOAD
+    }
+
     fn pick(&mut self, key: u32, item: &Item, #[cfg(windows)] owner: HWND) -> Result<Option<Work>, String> {
         match key {
+            #[cfg(target_os = "macos")]
+            CANCEL_UPLOAD => {
+                crate::upload::cancel(Some(&item.path));
+                Ok(None)
+            }
             UPLOAD => upload(
                 item,
                 #[cfg(windows)]
@@ -100,10 +116,18 @@ fn upload(item: &Item, #[cfg(windows)] owner: HWND) -> Result<Work, String> {
     #[cfg(windows)]
     let owner = owner.0 as isize;
     Ok(std::thread::spawn(move || {
-        let url = crate::upload::upload(&dest, payload).map(|u| u.url).map_err(|e| {
-            log(&format!("gallery: upload to {} failed: {e}", dest.name));
-            format!("couldn't upload to {}: {e}", dest.name)
-        })?;
+        let url = match crate::upload::upload(&dest, payload,
+            #[cfg(target_os = "macos")]
+            &path,
+        ) {
+            Ok(uploaded) => uploaded.url,
+            #[cfg(target_os = "macos")]
+            Err(error) if error == crate::upload::CANCELLED => return Ok(Note { text: error, link: None }),
+            Err(error) => {
+                log(&format!("gallery: upload to {} failed: {error}", dest.name));
+                return Err(format!("couldn't upload to {}: {error}", dest.name));
+            }
+        };
         history::add(Entry::new(kind, Some(&path), size).with_url(&url));
         let copied = copy_link && {
             #[cfg(windows)]

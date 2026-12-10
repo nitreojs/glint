@@ -4,7 +4,6 @@ use eframe::egui::{
 };
 use glint_core::config::color::{hsv_to_rgb, rgb_to_hsv, rgb_to_hsv_near};
 use glint_core::config::{DEFAULT_ACCENT, hex, parse_hex};
-#[cfg(windows)]
 use glint_core::config::UiElements;
 #[cfg(windows)]
 use glint_ui::capture::{held_names, key_names};
@@ -84,22 +83,19 @@ impl SettingsApp {
         });
         self.accent_row(ui, look);
         widgets::subheading(ui, look, "while selecting");
-        #[cfg(windows)]
-        {
-            let text = if self.cfg.freeze_screen { "a still image of the screen" } else { "the live screen" };
-            toggle_row(ui, look, "freeze screen", &mut self.cfg.freeze_screen, text);
-            row(ui, look, "ui elements", 7.0, |ui| {
-                let modes = [(UiElements::Shift, "hold shift"), (UiElements::Always, "always"), (UiElements::Off, "off")];
-                widgets::segmented(ui, look, &mut self.cfg.ui_elements, &modes, Some(260.0));
-                let text = match self.cfg.ui_elements {
-                    UiElements::Shift => "shift snaps to buttons and panels inside apps",
-                    UiElements::Always => "snaps to buttons and panels inside apps",
-                    UiElements::Off => "snaps to whole windows only",
-                };
-                hint(ui, text, look.p.t3);
-            });
-        }
-        let frozen = cfg!(target_os = "macos") || self.cfg.freeze_screen;
+        let text = if self.cfg.freeze_screen { "a still image of the screen" } else { "the live screen" };
+        toggle_row(ui, look, "freeze screen", &mut self.cfg.freeze_screen, text);
+        row(ui, look, "ui elements", 7.0, |ui| {
+            let modes = [(UiElements::Shift, "hold shift"), (UiElements::Always, "always"), (UiElements::Off, "off")];
+            widgets::segmented(ui, look, &mut self.cfg.ui_elements, &modes, Some(260.0));
+            let text = match self.cfg.ui_elements {
+                UiElements::Shift => "shift snaps to buttons and panels inside apps",
+                UiElements::Always => "snaps to buttons and panels inside apps",
+                UiElements::Off => "snaps to whole windows only",
+            };
+            hint(ui, text, look.p.t3);
+        });
+        let frozen = self.cfg.freeze_screen;
         let still = |on: bool, text: &'static str| match (on, frozen) {
             (false, _) => "off",
             (true, true) => text,

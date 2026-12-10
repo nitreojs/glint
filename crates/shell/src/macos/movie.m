@@ -1,5 +1,7 @@
 #import "movie.h"
 #import <AudioToolbox/AudioToolbox.h>
+#import <CoreImage/CoreImage.h>
+#import <CoreText/CoreText.h>
 #include <math.h>
 
 @interface GlintMovie ()
@@ -7,6 +9,7 @@
 @property AVAssetWriterInput *video;
 @property AVAssetWriterInput *systemAudio;
 @property AVAssetWriterInput *microphone;
+@property NSMutableDictionary<NSValue *, AVAssetWriterInput *> *apps;
 @property dispatch_queue_t queue;
 @property CMTime origin;
 @property CMTime elapsed;
@@ -16,6 +19,11 @@
 @property BOOL paused;
 @property BOOL ending;
 @property CMSampleBufferRef lastVideo;
+@property CIContext *images;
+@property NSMutableArray<NSString *> *keys;
+@property CFTimeInterval recentKey;
+@property uint8_t keyPosition;
+@property CVPixelBufferPoolRef overlays;
 @end
 
 static const int32_t timescale = 1000000000;
@@ -39,6 +47,43 @@ static AVAssetWriterInput *audio_input(NSString *title, NSInteger channels) {
     return input;
 }
 
+static CGImageRef key_badge(NSString *label, CGFloat scale) {
+    CGColorSpaceRef colors = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGColorRef white = CGColorCreateGenericRGB(1, 1, 1, 1);
+    CTFontRef font = CTFontCreateUIFontForLanguage(kCTFontUIFontEmphasizedSystem, 18 * scale, NULL);
+    NSDictionary *attributes = @{(__bridge NSString *)kCTFontAttributeName: (__bridge id)font,
+        (__bridge NSString *)kCTForegroundColorAttributeName: (__bridge id)white};
+    NSAttributedString *text = [[NSAttributedString alloc] initWithString:label attributes:attributes];
+    CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)text);
+    CGFloat ascent = 0, descent = 0;
+    double textWidth = CTLineGetTypographicBounds(line, &ascent, &descent, NULL);
+    size_t width = (size_t)ceil(textWidth + 26 * scale), height = (size_t)ceil(34 * scale);
+    CGContextRef context = CGBitmapContextCreate(NULL, width, height, 8, 0, colors, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGImageRef result = NULL;
+    if (context) {
+        CGRect inset = CGRectInset(CGRectMake(0, 0, width, height), scale, scale);
+        CGPathRef outline = CGPathCreateWithRoundedRect(inset, 7 * scale, 7 * scale, NULL);
+        CGContextSetRGBFillColor(context, 0.06, 0.07, 0.09, 0.9);
+        CGContextAddPath(context, outline);
+        CGContextFillPath(context);
+        CGContextSetRGBStrokeColor(context, 0.95, 0.96, 1.0, 0.32);
+        CGContextSetLineWidth(context, scale);
+        CGContextAddPath(context, outline);
+        CGContextStrokePath(context);
+        CGContextSetTextMatrix(context, CGAffineTransformIdentity);
+        CGContextSetTextPosition(context, (width - textWidth) / 2, (height - ascent + descent) / 2);
+        CTLineDraw(line, context);
+        result = CGBitmapContextCreateImage(context);
+        CGPathRelease(outline);
+        CGContextRelease(context);
+    }
+    CFRelease(line);
+    CFRelease(font);
+    CGColorRelease(white);
+    CGColorSpaceRelease(colors);
+    return result;
+}
+
 @implementation GlintMovie
 - (instancetype)initWithURL:(NSURL *)url configuration:(SCStreamConfiguration *)configuration
                     options:(GlintRecordingOptions)options error:(NSError **)error {
@@ -48,6 +93,20 @@ static AVAssetWriterInput *audio_input(NSString *title, NSInteger channels) {
     if (!self.writer) return nil;
     self.writer.shouldOptimizeForNetworkUse = YES;
     self.queue = dispatch_queue_create("io.github.nitreojs.glint.macos.movie", DISPATCH_QUEUE_SERIAL);
+    self.apps = [NSMutableDictionary dictionary];
+    if (options.keys) {
+        self.images = [CIContext contextWithOptions:@{kCIContextCacheIntermediates: @NO}];
+        self.keys = [NSMutableArray array];
+        self.keyPosition = options.keyPosition;
+        CVPixelBufferPoolRef pool = NULL;
+        NSDictionary *attrs = @{
+            (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+            (id)kCVPixelBufferWidthKey: @(configuration.width), (id)kCVPixelBufferHeightKey: @(configuration.height),
+            (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+        };
+        CVPixelBufferPoolCreate(NULL, NULL, (__bridge CFDictionaryRef)attrs, &pool);
+        self.overlays = pool;
+    }
     self.origin = kCMTimeInvalid;
     self.elapsed = kCMTimeZero;
     self.suspended = kCMTimeZero;
@@ -84,6 +143,7 @@ static AVAssetWriterInput *audio_input(NSString *title, NSInteger channels) {
 
 - (void)dealloc {
     if (self.lastVideo) CFRelease(self.lastVideo);
+    if (self.overlays) CFRelease(self.overlays);
 }
 
 - (BOOL)attach:(SCStream *)stream error:(NSError **)error {
@@ -93,6 +153,58 @@ static AVAssetWriterInput *audio_input(NSString *title, NSInteger channels) {
     return YES;
 }
 
+- (BOOL)attachAudio:(SCStream *)stream name:(NSString *)name error:(NSError **)error {
+    AVAssetWriterInput *track = audio_input(name, 2);
+    if (![self.writer canAddInput:track]) {
+        if (error) *error = movie_error(@"couldn't configure an app audio track");
+        return NO;
+    }
+    if (![stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:self.queue error:error]) return NO;
+    [self.writer addInput:track];
+    self.apps[[NSValue valueWithNonretainedObject:stream]] = track;
+    return YES;
+}
+
+- (void)key:(NSString *)key {
+    CFTimeInterval now = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()));
+    dispatch_async(self.queue, ^{
+        if (self.paused || self.ending || !self.keys) return;
+        if (now - self.recentKey >= 1.1) [self.keys removeAllObjects];
+        if (self.keys.count >= 4) [self.keys removeObjectAtIndex:0];
+        [self.keys addObject:key];
+        self.recentKey = now;
+    });
+}
+
+- (CMSampleBufferRef)decorate:(CMSampleBufferRef)source at:(CMTime)at CF_RETURNS_RETAINED {
+    if (!self.overlays || !self.keys.count || CMTimeGetSeconds(at) - self.recentKey >= 1.1) return NULL;
+    CVImageBufferRef pixels = CMSampleBufferGetImageBuffer(source);
+    if (!pixels) return NULL;
+    size_t width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels);
+    CGFloat scale = fmax(0.7, fmin(2.4, height / 550.0));
+    CGImageRef badge = key_badge([self.keys componentsJoinedByString:@"   "], scale);
+    if (!badge) return NULL;
+    CGFloat w = CGImageGetWidth(badge);
+    CGFloat edge = 14 * scale;
+    CGFloat x = self.keyPosition == 0 ? edge : (self.keyPosition == 2 ? width - edge - w : (width - w) / 2);
+    CIImage *keys = [[CIImage imageWithCGImage:badge] imageByApplyingTransform:CGAffineTransformMakeTranslation(fmax(0, x), edge)];
+    CGImageRelease(badge);
+    CVPixelBufferRef rendered = NULL;
+    if (CVPixelBufferPoolCreatePixelBuffer(NULL, self.overlays, &rendered) != kCVReturnSuccess) return NULL;
+    CIImage *image = [keys imageByCompositingOverImage:[CIImage imageWithCVPixelBuffer:pixels]];
+    [self.images render:image toCVPixelBuffer:rendered];
+    CMVideoFormatDescriptionRef format = NULL;
+    CMSampleBufferRef result = NULL;
+    CMSampleTimingInfo timing;
+    if (CMSampleBufferGetSampleTimingInfo(source, 0, &timing) == noErr &&
+        CMVideoFormatDescriptionCreateForImageBuffer(NULL, rendered, &format) == noErr) {
+        CMSampleBufferCreateReadyWithImageBuffer(NULL, rendered, format, &timing, &result);
+        CFRelease(format);
+    }
+    CVPixelBufferRelease(rendered);
+    return result;
+}
+
 - (void)pause:(BOOL)pause {
     CMTime now = CMClockGetTime(CMClockGetHostTimeClock());
     dispatch_async(self.queue, ^{
@@ -100,6 +212,7 @@ static AVAssetWriterInput *audio_input(NSString *title, NSInteger channels) {
         self.paused = pause;
         if (pause) {
             self.pauseStart = now;
+            [self.keys removeAllObjects];
         } else {
             if (CMTIME_IS_VALID(self.origin)) self.suspended = CMTimeAdd(self.suspended, CMTimeSubtract(now, self.pauseStart));
             self.resumedAt = now;
@@ -107,7 +220,7 @@ static AVAssetWriterInput *audio_input(NSString *title, NSInteger channels) {
     });
 }
 
-- (void)stream:(__unused SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
     if (self.ending || self.paused || !CMSampleBufferDataIsReady(sample)) return;
     CMSampleBufferRef source = sample;
     if (type == SCStreamOutputTypeScreen) {
@@ -137,7 +250,7 @@ static AVAssetWriterInput *audio_input(NSString *title, NSInteger channels) {
     AVAssetWriterInput *input;
     switch (type) {
         case SCStreamOutputTypeScreen: input = self.video; break;
-        case SCStreamOutputTypeAudio: input = self.systemAudio; break;
+        case SCStreamOutputTypeAudio: input = self.apps[[NSValue valueWithNonretainedObject:stream]] ?: self.systemAudio; break;
         case SCStreamOutputTypeMicrophone: input = self.microphone; break;
         default: return;
     }
@@ -155,7 +268,10 @@ static AVAssetWriterInput *audio_input(NSString *title, NSInteger channels) {
         if (CMTIME_IS_NUMERIC(times[i].decodeTimeStamp)) times[i].decodeTimeStamp = CMTimeSubtract(times[i].decodeTimeStamp, shift);
     }
     CMSampleBufferRef shifted = NULL;
-    if (CMSampleBufferCreateCopyWithNewTiming(kCFAllocatorDefault, source, count, times, &shifted) != noErr) return;
+    CMSampleBufferRef withKeys = type == SCStreamOutputTypeScreen ? [self decorate:source at:pts] : NULL;
+    OSStatus result = CMSampleBufferCreateCopyWithNewTiming(kCFAllocatorDefault, withKeys ?: source, count, times, &shifted);
+    if (withKeys) CFRelease(withKeys);
+    if (result != noErr) return;
     if ([input appendSampleBuffer:shifted]) {
         CMTime end = CMTimeSubtract(pts, offset);
         CMTime duration = CMSampleBufferGetDuration(sample);
@@ -183,6 +299,7 @@ static AVAssetWriterInput *audio_input(NSString *title, NSInteger channels) {
         [self.video markAsFinished];
         [self.systemAudio markAsFinished];
         [self.microphone markAsFinished];
+        for (AVAssetWriterInput *track in self.apps.allValues) [track markAsFinished];
         [self.writer finishWritingWithCompletionHandler:^{
             NSString *error = self.writer.status == AVAssetWriterStatusCompleted
                 ? nil : (self.writer.error.localizedDescription ?: @"couldn't finish writing the recording");

@@ -59,7 +59,7 @@ pub enum CodecChoice {
 }
 
 impl CodecChoice {
-    pub(super) fn resolve(self, source: Option<Codec>) -> Codec {
+    pub fn resolve(self, source: Option<Codec>) -> Codec {
         match self {
             CodecChoice::Same => source.unwrap_or(Codec::H264),
             CodecChoice::H264 => Codec::H264,
@@ -509,7 +509,7 @@ pub(super) fn sane_bps(bps: f64) -> u32 {
 }
 
 /// [`carried_bitrate`], never above [`ceiling`].
-pub(super) fn default_bitrate(src: &Source, out: (u32, u32), fps: Option<u32>, codec: Codec) -> u32 {
+pub fn default_bitrate(src: &Source, out: (u32, u32), fps: Option<u32>, codec: Codec) -> u32 {
     let carried = carried_bitrate(src.video_bps(), src.info, out, fps, codec);
 
     sane_bps(carried.min(ceiling(src, out, fps, codec)))

@@ -2,7 +2,7 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 
 use glint_core::config::audio::SourceKind;
-use glint_core::config::{CodecName, Config, ShotFormat, ShotStyle};
+use glint_core::config::{CodecName, Config, IndicatorInside, Keystrokes, ShotFormat, ShotStyle, UiElements};
 use glint_shell::macos::{self as shell, Action, Image, RecordingEvent, RecordingOptions, ShotOptions};
 
 use crate::output::ScreenshotImage;
@@ -25,6 +25,12 @@ impl ScreenCapture for MacCapture {
             draw_first: cfg.screenshot_style == ShotStyle::Sharex,
             crosshair: cfg.crosshair,
             magnifier: cfg.magnifier,
+            live: !cfg.freeze_screen && cfg.screenshot_style != ShotStyle::Sharex,
+            elements: match cfg.ui_elements {
+                UiElements::Off => 0,
+                UiElements::Shift => 1,
+                UiElements::Always => 2,
+            },
         };
         shell::shot(action, options, self.0);
         Ok(())
@@ -79,8 +85,22 @@ impl RecorderBackend for MacRecorder<'_> {
             audio: enabled(SourceKind::Desktop),
             mic: enabled(SourceKind::Mic),
             hevc: cfg.codec == CodecName::Hevc,
+            frame: cfg.indicator_inside == IndicatorInside::Show,
+            clicks: cfg.click_highlights,
+            keys: match cfg.keystrokes { Keystrokes::Off => 0, Keystrokes::Shortcuts => 1, Keystrokes::All => 2 },
+            key_position: match cfg.keystroke_position {
+                glint_core::record::keys::Position::Left => 0,
+                glint_core::record::keys::Position::Centre => 1,
+                glint_core::record::keys::Position::Right => 2,
+            },
         };
-        shell::record(request.window, &request.path, options, self.on_event)?;
+        let mic = cfg.audio_sources.iter()
+            .find(|source| source.kind == SourceKind::Mic && source.enabled && source.records())
+            .map_or("", |source| source.device.as_str());
+        let apps: Vec<_> = cfg.audio_sources.iter()
+            .filter(|source| source.kind == SourceKind::App && source.enabled && source.records())
+            .map(|source| (source.app.trim().to_owned(), source.app_label())).collect();
+        shell::record(request.window, &request.path, options, mic, &apps, self.on_event)?;
         Ok(MacRecording)
     }
 }

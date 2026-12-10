@@ -21,6 +21,26 @@ pub struct Setup {
     pub scale: f32,
     pub monitors: Vec<Rect>,
     pub windows: Vec<Rect>,
+    pub elements: Elements,
+}
+
+pub struct Elements {
+    desktop: PinLocation,
+    size: (u32, u32),
+    mode: u8,
+}
+
+impl Elements {
+    pub fn hit(&self, point: (i32, i32), mods: Mods) -> Option<Rect> {
+        if mods.option || self.mode == 0 || (self.mode == 1 && !mods.shift) {
+            return None;
+        }
+        let mut result = MaybeUninit::uninit();
+        unsafe {
+            glint_mac_editor_element(self.desktop, self.size.0, self.size.1, point.into(), result.as_mut_ptr())
+                .then(|| result.assume_init().into())
+        }
+    }
 }
 
 pub struct Crop {
@@ -175,6 +195,7 @@ struct Callbacks {
 }
 
 unsafe extern "C" {
+    fn glint_mac_editor_element(desktop: PinLocation, width: u32, height: u32, at: Pixel, out: *mut Area) -> bool;
     fn glint_mac_editor_geometry(
         shot: *const c_void, width: u32, height: u32, out: *mut Geometry, read: ReadTarget, context: *mut c_void,
     ) -> bool;
@@ -222,6 +243,7 @@ impl Image<'_> {
             draw_first: geometry.options.draw_first,
             monitors,
             windows,
+            elements: Elements { desktop: geometry.desktop, size: dimensions, mode: geometry.options.elements },
         })?;
         let session = Box::into_raw(Box::new(Session { editor, dimensions, geometry, handler, error: None }));
         if !unsafe { glint_mac_open_editor(self.raw.as_ptr(), self.selection, Callbacks { send, paint, controls, closed }, session.cast()) } {

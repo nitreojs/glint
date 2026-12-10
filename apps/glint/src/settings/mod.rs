@@ -148,7 +148,6 @@ impl Pages for SettingsApp {
         match page {
             Section::General => self.general(ui, look),
             Section::Recording => self.recording(ui, look),
-            #[cfg(windows)]
             Section::Overlays => self.overlays_page(ui, look),
             Section::Audio => {
                 #[cfg(windows)]
