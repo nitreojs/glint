@@ -114,7 +114,7 @@ type Pick = (Rect, Option<Vec<Rect>>, Vec<Option<HWND>>);
 const RING: i32 = 2;
 const CLICK_SLOP: i32 = 4;
 /// Brightness kept outside the selection, out of 256.
-pub(crate) const DIM: u32 = 150;
+pub(crate) use crate::shot::editor::DIM;
 const FADE_IN_MS: f32 = 140.0;
 const FADE_OUT_MS: f32 = 110.0;
 const EDITOR_TIMER: usize = 0x6E01;
@@ -1190,7 +1190,7 @@ impl State {
             }
             WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
                 let at = self.cursor_at();
-                self.edit.as_ref().map_or(Action::Default, |e| Action::Cursor(e.cursor(at)))
+                self.edit.as_ref().map_or(Action::Default, |e| Action::Cursor(e.cursor(at).windows()))
             }
             WM_RBUTTONDOWN => {
                 let p = point(lp);

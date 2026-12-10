@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::convert::Infallible;
 use std::path::PathBuf;
 
 use glint_core::config::{Config, UpdateMode};
@@ -9,19 +10,18 @@ use glint_core::log::log;
 use glint_core::naming::Subject;
 use glint_core::record::pipeline::{Outcome, Recorder};
 use glint_core::update::notes_url;
-use glint_core::wide::wide;
 use glint_media::record::Params;
 use glint_shell::identity::{front_window, identify};
 use glint_shell::instance::{self, Again};
 use glint_shell::start_menu::{self, Shortcut};
 use glint_shell::update::{self, Checked, Host, Updates};
-use glint_shell::{autostart, file_menu, window};
+use glint_shell::{autostart, file_menu, files, window};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
-use windows::Win32::UI::Shell::{NIN_BALLOONUSERCLICK, NIN_SELECT, ShellExecuteW};
+use windows::Win32::UI::Shell::{NIN_BALLOONUSERCLICK, NIN_SELECT};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{PCWSTR, w};
+use windows::core::w;
 
 use crate::indicator::{self, Indicator};
 use crate::output::{self, Delivered};
@@ -29,6 +29,7 @@ use crate::picker::{self, Picked, Purpose};
 use crate::platform::{RecorderBackend, RecordingSession, ScreenCapture, ScreenshotTarget};
 use crate::platform::paths::{migrate_output_dir, unique_path};
 use crate::platform::windows_backend::{CaptureError, CaptureStarted, WindowsCapture, WindowsRecorder, recording_params};
+use crate::session::{self, Command, Effect, RecordTarget};
 use crate::shot::editor::Output;
 use crate::shot::{self, Shot};
 use crate::upload::{self, Done};
@@ -39,7 +40,7 @@ mod menu;
 pub(crate) mod tray;
 pub(crate) mod updates;
 
-pub use ipc::SETTINGS_ARG;
+pub use crate::launch::SETTINGS_ARG;
 use hotkeys::{ESC_HOTKEY_ID, FULL_HOTKEY_ID, HOTKEY_ID, MONITOR_HOTKEY_ID, PAUSE_HOTKEY_ID, SHOT_HOTKEY_ID};
 use menu::show_menu;
 use tray::{IDLE_TIP, Tray};
@@ -59,12 +60,26 @@ const CLICK_TIMER_ID: usize = 8;
 /// A pinned screenshot's copy / save: a `Box<Shot>` in LPARAM.
 const WM_APP_PIN: u32 = WM_APP + 30;
 
-enum State {
-    Idle,
-    Selecting(HWND),
-    Countdown { params: Params, monitors: Vec<Rect>, indicator: Indicator, left: u32, fps: f64 },
-    Recording { rec: Recorder, indicator: Option<Indicator>, size: (i32, i32), fps: f64 },
-    Stopping { size: (i32, i32), fps: f64 },
+type State = session::State<HWND, Infallible, Countdown, Infallible, Recording, RecordingSize>;
+
+struct Countdown {
+    params: Params,
+    monitors: Vec<Rect>,
+    indicator: Indicator,
+    left: u32,
+    fps: f64,
+}
+
+struct Recording {
+    rec: Recorder,
+    indicator: Option<Indicator>,
+    size: (i32, i32),
+    fps: f64,
+}
+
+struct RecordingSize {
+    size: (i32, i32),
+    fps: f64,
 }
 
 /// What clicking the last notification opens.
@@ -127,7 +142,7 @@ impl App {
     fn reload(&mut self) {
         match Config::load() {
             Ok(cfg) => {
-                let recording = matches!(self.state, State::Recording { .. });
+                let recording = matches!(self.state, State::Recording(_));
                 let hotkeys_changed = self.hotkey.as_deref() != Some(cfg.hotkey.as_str())
                     || self.shot_hotkey.as_deref() != Some(cfg.screenshot_hotkey.as_str())
                     || self.full_hotkey.as_deref() != Some(cfg.fullscreen_hotkey.as_str())
@@ -185,17 +200,29 @@ impl App {
 
     /// A hotkey (or the tray menu) was used: start picking, or stop what's running.
     fn toggle(&mut self, shot: bool) {
-        match &self.state {
-            State::Idle => self.start_selection(shot),
-            State::Selecting(h) => picker::cancel(*h),
-            State::Countdown { .. } if !shot => self.cancel_countdown(),
-            State::Recording { .. } if !shot => self.stop_recording(false),
-            State::Countdown { .. } | State::Recording { .. } | State::Stopping { .. } => {}
+        let command = if shot { Command::Screenshot(ScreenshotTarget::Region) } else { Command::Record(RecordTarget::Region) };
+        self.capture_command(command);
+    }
+
+    fn capture_command(&mut self, command: Command) {
+        match self.state.effect(command, true) {
+            Some(Effect::Capture(ScreenshotTarget::Region)) => self.start_selection(true),
+            Some(Effect::Capture(target)) => self.capture_screen(target),
+            Some(Effect::SelectRecording(RecordTarget::Region)) => self.start_selection(false),
+            Some(Effect::CancelPicker) => {
+                if let State::Selecting(picker) = self.state {
+                    picker::cancel(picker);
+                }
+            }
+            Some(Effect::CancelCountdown) => self.cancel_countdown(),
+            Some(Effect::StopRecording) => self.stop_recording(false),
+            Some(Effect::TogglePause) => self.toggle_pause(),
+            None => {}
         }
     }
 
     fn toggle_pause(&mut self) {
-        let State::Recording { rec, indicator, .. } = &self.state else { return };
+        let State::Recording(Recording { rec, indicator, .. }) = &self.state else { return };
         let pause = !rec.paused();
         if pause {
             rec.pause();
@@ -211,9 +238,9 @@ impl App {
 
     fn on_indicator(&mut self, button: usize) {
         match (&self.state, button) {
-            (State::Countdown { .. }, indicator::DISCARD) => self.cancel_countdown(),
-            (State::Recording { .. }, indicator::PAUSE) => self.toggle_pause(),
-            (State::Recording { .. }, indicator::STOP | indicator::DISCARD) => {
+            (State::Countdown(_), indicator::DISCARD) => self.cancel_countdown(),
+            (State::Recording(_), indicator::PAUSE) => self.capture_command(Command::Pause),
+            (State::Recording(_), indicator::STOP | indicator::DISCARD) => {
                 self.stop_recording(button == indicator::DISCARD)
             }
             _ => {}
@@ -221,7 +248,7 @@ impl App {
     }
 
     fn update_tip(&mut self) {
-        if let State::Recording { rec, size, fps, .. } = &self.state {
+        if let State::Recording(Recording { rec, size, fps, .. }) = &self.state {
             let what = if rec.paused() { "paused" } else { "recording" };
             let tip = format!("glint: {what} {}×{} @ {:.0} fps", size.0, size.1, fps);
             self.tray.set_recording(true, &tip);
@@ -248,10 +275,11 @@ impl App {
     /// Screenshots every monitor at once, or only the one under the mouse, without the picker;
     /// ignored while anything else runs.
     fn shot_screens(&mut self, under_mouse: bool) {
-        if !matches!(self.state, State::Idle) {
-            return;
-        }
         let target = if under_mouse { ScreenshotTarget::Monitor } else { ScreenshotTarget::AllScreens };
+        self.capture_command(Command::Screenshot(target));
+    }
+
+    fn capture_screen(&mut self, target: ScreenshotTarget) {
         let started = self.capture_backend().capture(target, &self.cfg);
         self.reload();
         self.capture_started(started, Subject::Screen);
@@ -311,7 +339,7 @@ impl App {
                 }
                 self.grab_escape();
                 self.tray.set_recording(true, "glint: starting…");
-                self.state = State::Countdown { params, monitors, indicator, left, fps };
+                self.state = State::Countdown(Countdown { params, monitors, indicator, left, fps });
             }
             Err(e) => {
                 log(&format!("countdown unavailable: {e}"));
@@ -321,14 +349,14 @@ impl App {
     }
 
     fn tick_countdown(&mut self) {
-        if let State::Countdown { left, indicator, .. } = &mut self.state {
+        if let State::Countdown(Countdown { left, indicator, .. }) = &mut self.state {
             *left = left.saturating_sub(1);
             if *left > 0 {
                 return indicator.count(*left);
             }
         }
         self.end_countdown();
-        if let State::Countdown { params, monitors, indicator, fps, .. } = std::mem::replace(&mut self.state, State::Idle) {
+        if let State::Countdown(Countdown { params, monitors, indicator, fps, .. }) = std::mem::replace(&mut self.state, State::Idle) {
             self.begin_recording(params, &monitors, fps, Some(indicator), None);
         }
     }
@@ -341,7 +369,7 @@ impl App {
     }
 
     fn cancel_countdown(&mut self) {
-        if matches!(self.state, State::Countdown { .. }) {
+        if matches!(self.state, State::Countdown(_)) {
             self.end_countdown();
             self.state = State::Idle;
             self.tray.set_recording(false, IDLE_TIP);
@@ -388,7 +416,7 @@ impl App {
                     None => Indicator::show(region, monitors, self.hwnd, WM_APP_STOP, 0, self.cfg.indicator_inside),
                 };
                 let indicator = indicator.map_err(|e| log(&format!("indicator unavailable: {e}"))).ok();
-                self.state = State::Recording { rec, indicator, size: (region.w, region.h), fps };
+                self.state = State::Recording(Recording { rec, indicator, size: (region.w, region.h), fps });
                 self.grab_pause_hotkey();
                 self.update_tip();
             }
@@ -435,7 +463,7 @@ impl App {
 
     /// Ends the recording; with `discard` the file is thrown away instead of saved.
     fn stop_recording(&mut self, discard: bool) {
-        if let State::Recording { rec, size, fps, .. } = std::mem::replace(&mut self.state, State::Idle) {
+        if let State::Recording(Recording { rec, size, fps, .. }) = std::mem::replace(&mut self.state, State::Idle) {
             self.release_pause_hotkey();
             // The indicator fades out as the old state drops.
             if discard {
@@ -445,13 +473,13 @@ impl App {
                 RecordingSession::stop(&rec);
                 self.tray.set_recording(true, "glint: saving…");
             }
-            self.state = State::Stopping { size, fps };
+            self.state = State::Saving(RecordingSize { size, fps });
         }
     }
 
     fn on_done(&mut self, res: Result<Outcome, String>) {
         let (size, fps) = match &self.state {
-            State::Recording { size, fps, .. } | State::Stopping { size, fps } => (*size, *fps),
+            State::Recording(Recording { size, fps, .. }) | State::Saving(RecordingSize { size, fps }) => (*size, *fps),
             _ => ((0, 0), 0.0),
         };
         self.state = State::Idle; // drops the indicator if capture ended on its own
@@ -546,9 +574,9 @@ impl App {
     fn exit(&mut self) {
         self.exiting = true;
         match &self.state {
-            State::Recording { .. } => self.stop_recording(false),
-            State::Stopping { .. } => {}
-            State::Countdown { .. } => {
+            State::Recording(_) => self.stop_recording(false),
+            State::Saving(_) => {}
+            State::Countdown(_) => {
                 self.cancel_countdown();
                 self.close_window();
             }
@@ -558,6 +586,7 @@ impl App {
                 self.close_window();
             }
             State::Idle => self.close_window(),
+            State::Editing(never) | State::Starting(never) => match *never {},
         }
     }
 
@@ -574,18 +603,12 @@ impl App {
         }
         match &self.click {
             ClickTarget::Capture(p) => crate::gallery::open(Some(p)),
-            ClickTarget::Link(url) => shell(url, ""),
+            ClickTarget::Link(url) => {
+                let _ = files::open_url(url);
+            }
             ClickTarget::Log => glint_ui::diagnostics::open(glint_core::gallery::Maker::Glint),
             ClickTarget::Update | ClickTarget::None => {}
         }
-    }
-}
-
-fn shell(file: &str, params: &str) {
-    let f = wide(file);
-    let p = wide(params);
-    unsafe {
-        ShellExecuteW(None, w!("open"), PCWSTR(f.as_ptr()), PCWSTR(p.as_ptr()), None, SW_SHOWNORMAL);
     }
 }
 

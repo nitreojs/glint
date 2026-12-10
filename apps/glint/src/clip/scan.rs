@@ -8,8 +8,7 @@ use eframe::egui::{self, Color32, ColorImage};
 use glint_core::clip::math::SECOND;
 use glint_core::clip::timeline_cache::{Cache, Filmstrip, MAX_THUMBS, THUMB_HEIGHT, Thumb};
 use glint_core::log::log;
-use glint_media::clip::media::{self, Com};
-use windows::Win32::Media::MediaFoundation::IMFSourceReader;
+use super::backend::{Decoder};
 
 const OVERVIEW_SLOTS: u32 = 16;
 const OVERVIEW_MIN: i64 = 12 * SECOND;
@@ -67,7 +66,7 @@ fn spread_times(slots: u32, step: i64, keys: &[i64]) -> Vec<i64> {
 }
 
 fn overview(
-    reader: &IMFSourceReader,
+    reader: &Decoder,
     thumb: (u32, u32),
     times: &[i64],
     stop: &AtomicBool,
@@ -79,12 +78,12 @@ fn overview(
             break;
         }
         if t != 0 {
-            media::seek(reader, t)?;
+            reader.seek(t)?;
         }
 
         let mut best = None;
         while !stop.load(Ordering::Relaxed) {
-            let Some(frame) = media::next_video(reader)? else { break };
+            let Some(frame) = reader.next()? else { break };
             if frame.ts > t && best.is_some() {
                 break;
             }
@@ -97,7 +96,7 @@ fn overview(
         }
 
         if let Some(frame) = best {
-            let pixels = media::with_pixels(&frame.sample, thumb.0, |rows| {
+            let pixels = reader.pixels(&frame, |rows| {
                 let mut pixels = Vec::with_capacity(w * h);
                 for y in 0..h {
                     pixels.extend(rows.row(y).chunks_exact(4).map(|c| Color32::from_rgb(c[2], c[1], c[0])));
@@ -160,9 +159,8 @@ impl Scan {
                 seeded = true;
             }
 
-            let _com = Com::init();
             let res = (|| -> Result<(), String> {
-                let mut reader = media::rgb_reader(&path, thumb)?;
+                let mut reader = Decoder::new(&path, thumb)?;
                 if let Some(times) = times.filter(|_| !seeded) {
                     if let Err(e) = overview(&reader, thumb, &times, &stop, |t, image| {
                         if tx.send(Found::Overview(t, image)).is_ok() {
@@ -174,9 +172,9 @@ impl Scan {
                     if stop.load(Ordering::Relaxed) {
                         return Ok(());
                     }
-                    if media::seek(&reader, 0).is_err() {
+                    if reader.seek(0).is_err() {
                         drop(reader);
-                        reader = media::rgb_reader(&path, thumb)?;
+                        reader = Decoder::new(&path, thumb)?;
                     }
                 }
                 let every = interval(duration);
@@ -184,11 +182,11 @@ impl Scan {
                 let mut strip = Filmstrip { thumbs: Vec::new(), cuts: Some(Vec::new()) };
                 let mut luma = Vec::new();
                 while !stop.load(Ordering::Relaxed) {
-                    let Some(f) = media::next_video(&reader)? else { break };
+                    let Some(f) = reader.next()? else { break };
                     let (tw, th) = (thumb.0 as usize, thumb.1 as usize);
                     let take = f.ts >= next_thumb;
                     let mut rgb = Vec::with_capacity(if take { tw * th * 3 } else { 0 });
-                    media::with_pixels(&f.sample, thumb.0, |rows| {
+                    reader.pixels(&f, |rows| {
                         luma.clear();
                         for y in (0..th).step_by(CUT_STRIDE) {
                             for c in rows.row(y).chunks_exact(4).step_by(CUT_STRIDE) {
@@ -277,8 +275,7 @@ impl Stills {
                     ctx.request_repaint();
                     return;
                 }
-                let _com = Com::init();
-                let res = media::rgb_reader(&path, thumb).and_then(|reader| {
+                let res = Decoder::new(&path, thumb).and_then(|reader| {
                     overview(&reader, thumb, &times, &stop, |t, image| {
                         if tx.send((t, image)).is_ok() {
                             ctx.request_repaint();

@@ -3,11 +3,16 @@ use eframe::egui::{
     Ui, vec2,
 };
 use glint_core::config::color::{hsv_to_rgb, rgb_to_hsv, rgb_to_hsv_near};
-use glint_core::config::{DEFAULT_ACCENT, UiElements, hex, parse_hex};
+use glint_core::config::{DEFAULT_ACCENT, hex, parse_hex};
+use glint_core::config::UiElements;
+#[cfg(windows)]
 use glint_ui::capture::{held_names, key_names};
-use glint_ui::widgets::{self, Hotkey, HotkeyState, Look, hint, row, toggle_row};
+use glint_ui::widgets::{self, Look, hint, row, toggle_row};
+#[cfg(windows)]
+use glint_ui::widgets::{Hotkey, HotkeyState};
 
 use crate::settings::SettingsApp;
+#[cfg(windows)]
 use crate::settings::hotkey_capture::HotkeyField;
 
 pub(in crate::settings) const ACCENTS: [[u8; 3]; 8] = [
@@ -32,6 +37,7 @@ fn color(rgb: [u8; 3]) -> Color32 {
 
 impl SettingsApp {
     /// The hotkeys as one compact list; a click on one records a new combo in its place.
+    #[cfg(windows)]
     fn hotkey_list(&mut self, ui: &mut Ui, look: &Look) {
         let held = held_names();
         let keys: Vec<Vec<String>> = HotkeyField::ALL.iter().map(|f| key_names(f.of(&mut self.cfg))).collect();
@@ -60,11 +66,15 @@ impl SettingsApp {
     }
 
     pub(in crate::settings) fn general(&mut self, ui: &mut Ui, look: &Look) {
+        #[cfg(windows)]
         self.hotkey_list(ui, look);
         let text = if self.cfg.launch_at_startup { "on" } else { "off" };
         toggle_row(ui, look, "launch at startup", &mut self.cfg.launch_at_startup, text);
-        let text = if self.cfg.explorer_menu { "open in glint editor" } else { "off" };
-        toggle_row(ui, look, "explorer menu", &mut self.cfg.explorer_menu, text);
+        #[cfg(windows)]
+        {
+            let text = if self.cfg.explorer_menu { "open in glint editor" } else { "off" };
+            toggle_row(ui, look, "explorer menu", &mut self.cfg.explorer_menu, text);
+        }
         row(ui, look, "notifications", 7.0, |ui| {
             let choices = [(true, "all"), (false, "errors only")];
             widgets::segmented(ui, look, &mut self.cfg.notify_success, &choices, Some(200.0));
@@ -83,7 +93,6 @@ impl SettingsApp {
             };
             hint(ui, text, look.p.t3);
         });
-        // over the live screen there are no pixels to read; draw-first screenshots always freeze
         let frozen = self.cfg.freeze_screen;
         let still = |on: bool, text: &'static str| match (on, frozen) {
             (false, _) => "off",

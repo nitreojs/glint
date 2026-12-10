@@ -2,9 +2,12 @@ use glint_core::config::Config;
 use glint_core::config::audio::{MAX_TRACKS, track_name};
 
 mod about;
+#[cfg(windows)]
 pub(super) mod audio;
 pub(super) mod general;
+#[cfg(windows)]
 pub(super) mod output;
+mod output_page;
 mod recording;
 mod screenshots;
 pub(super) mod toolbar;
@@ -20,11 +23,12 @@ pub(super) enum Section {
     Toolbar,
     Uploads,
     Output,
+    #[cfg(windows)]
     Updates,
     About,
 }
 
-pub(super) const SECTIONS: [Section; 10] = [
+pub(super) const SECTIONS: &[Section] = &[
     Section::General,
     Section::Recording,
     Section::Overlays,
@@ -33,6 +37,7 @@ pub(super) const SECTIONS: [Section; 10] = [
     Section::Toolbar,
     Section::Uploads,
     Section::Output,
+    #[cfg(windows)]
     Section::Updates,
     Section::About,
 ];
@@ -48,6 +53,7 @@ impl Section {
             Section::Toolbar => "toolbar",
             Section::Uploads => "uploads",
             Section::Output => "output",
+            #[cfg(windows)]
             Section::Updates => "updates",
             Section::About => "about",
         }
@@ -113,6 +119,7 @@ impl Section {
                     + n(a.upload_proxy == b.upload_proxy)
             }
             Section::Output => n(a.output_dir == b.output_dir) + n(a.file_name == b.file_name),
+            #[cfg(windows)]
             Section::Updates => n(a.update_mode == b.update_mode) + n(a.update_beta == b.update_beta),
             Section::About => 0,
         }
@@ -184,6 +191,7 @@ impl Section {
                 cfg.output_dir = d.output_dir;
                 cfg.file_name = d.file_name;
             }
+            #[cfg(windows)]
             Section::Updates => {
                 cfg.update_mode = d.update_mode;
                 cfg.update_beta = d.update_beta;

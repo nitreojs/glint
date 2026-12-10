@@ -131,8 +131,10 @@ impl Gallery {
                 }
             }
             Entry::Folder => {
-                if let Some(p) = path {
-                    glint_shell::explorer::reveal(&p);
+                if let Some(p) = path
+                    && let Err(error) = glint_shell::files::reveal(&p)
+                {
+                    self.say(&format!("couldn't open the folder: {error}"), None, true);
                 }
             }
             Entry::Extra(key) => self.pick(key, id),

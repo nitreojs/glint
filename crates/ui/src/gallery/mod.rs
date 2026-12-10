@@ -13,7 +13,9 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use eframe::egui::{self, Event, Id, Key, Modifiers, Pos2, Rect, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Event, Key, Modifiers, Pos2, Rect, Ui, UiBuilder, pos2, vec2};
+#[cfg(windows)]
+use eframe::egui::Id;
 use glint_core::config::{DEFAULT_ACCENT, parse_hex};
 use glint_core::gallery::filter::{self, Counts, Index, Narrow, Vocabulary};
 use glint_core::gallery::grid::{Grid, Spec, Step};
@@ -23,16 +25,18 @@ use glint_core::history::Local;
 use glint_core::icon::icon_rgba;
 use glint_core::log::log;
 use glint_core::paths::app_dir_for;
+#[cfg(windows)]
 use glint_shell::{clipboard, drag};
 use glint_shell::time::local_time;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, w};
 
-use crate::widgets::{self, BAR_H, Look, TitleAction};
+use crate::widgets::{self, Look};
+#[cfg(windows)]
+use crate::widgets::{BAR_H, TitleAction};
+#[cfg(windows)]
 use crate::window;
 
 mod decode;
@@ -45,6 +49,7 @@ mod thumbs;
 mod view;
 
 pub use library::{length, list, sources};
+#[cfg(windows)]
 pub use thumbs::drag_preview;
 use library::Library;
 use play::Playback;
@@ -73,8 +78,10 @@ const UPLOADS_PER_FRAME: usize = 3;
 /// Textures kept at least; far-away ones beyond this go.
 const KEEP_TEXTURES: usize = 240;
 /// Apps' icons, in pixels.
+#[cfg(windows)]
 const ICON_PX: u32 = 32;
 /// The picture dragged along with a file is at most this big, in pixels.
+#[cfg(windows)]
 const DRAG_IMAGE: f32 = 256.0;
 
 /// What an app's gallery is made of; the captures are both apps' ([`sources`]).
@@ -128,8 +135,12 @@ pub trait Host {
         Vec::new()
     }
 
+    fn can_pick_busy(&self, _key: u32) -> bool {
+        false
+    }
+
     /// The extra `key` was picked on `item`; work it starts runs with a bar on the tile.
-    fn pick(&mut self, _key: u32, _item: &Item, _owner: HWND) -> Result<Option<Work>, String> {
+    fn pick(&mut self, _key: u32, _item: &Item, #[cfg(windows)] _owner: HWND) -> Result<Option<Work>, String> {
         Ok(None)
     }
 
@@ -157,15 +168,15 @@ impl Saved {
 }
 
 pub(crate) fn open_url(url: &str) {
-    unsafe {
-        ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL);
+    if let Err(error) = glint_shell::files::open_url(url) {
+        log(&error);
     }
 }
 
-/// Opens `path` in the app Windows has for it.
+/// Opens the capture in its registered player or viewer.
 pub fn open_file(path: &Path) {
-    unsafe {
-        ShellExecuteW(None, w!("open"), &HSTRING::from(path.as_os_str()), None, None, SW_SHOWNORMAL);
+    if let Err(error) = glint_shell::files::open_path(path) {
+        log(&error);
     }
 }
 
@@ -223,6 +234,7 @@ pub fn open_editor(exe: &Path, video: &Path, background: bool) -> std::io::Resul
 }
 
 /// Brings `app`'s gallery forward, or starts it (on `select`, when given).
+#[cfg(windows)]
 pub fn open(app: &str, select: Option<&Path>) {
     // a test run's gallery is its own, beside the user's
     if !window::quiet()
@@ -238,6 +250,7 @@ pub fn open(app: &str, select: Option<&Path>) {
 pub fn run(setup: Setup, host: impl Host + 'static, select: Option<PathBuf>) {
     let title = title(setup.app);
     // a test run's gallery is its own, beside the user's
+    #[cfg(windows)]
     if !window::quiet()
         && let Some(h) = window::find(&title)
     {
@@ -249,16 +262,13 @@ pub fn run(setup: Setup, host: impl Host + 'static, select: Option<PathBuf>) {
     let library = Library::start(setup.maker(), thumbs::cache_dir(setup.app), ctx_cell.clone());
     let saved_at = app_dir_for(setup.app).join("gallery.json");
     let saved = Saved::load(&saved_at);
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(&title).with_inner_size(WINDOW).with_min_inner_size(MIN_WINDOW).with_resizable(true)
+        .with_icon(egui::IconData { rgba: icon_rgba(64, setup.accent), width: 64, height: 64 });
+    #[cfg(windows)]
+    let viewport = viewport.with_decorations(false).with_transparent(window::transparent()).with_active(!window::quiet());
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(&title)
-            .with_inner_size(WINDOW)
-            .with_min_inner_size(MIN_WINDOW)
-            .with_resizable(true)
-            .with_decorations(false)
-            .with_transparent(window::transparent())
-            .with_active(!window::quiet())
-            .with_icon(egui::IconData { rgba: icon_rgba(64, setup.accent), width: 64, height: 64 }),
+        viewport,
         centered: saved.rect.is_none(),
         ..Default::default()
     };
@@ -268,18 +278,23 @@ pub fn run(setup: Setup, host: impl Host + 'static, select: Option<PathBuf>) {
         Box::new(move |cc| {
             crate::theme::fonts(&cc.egui_ctx);
             let _ = ctx_cell.set(cc.egui_ctx.clone());
+            #[cfg(windows)]
             let hwnd = match cc.window_handle().map(|h| h.as_raw()) {
                 Ok(RawWindowHandle::Win32(h)) => Some(HWND(h.hwnd.get() as _)),
                 _ => None,
             };
+            #[cfg(windows)]
             if let Some(h) = hwnd {
                 window::frameless(h, true);
             }
+            #[cfg(windows)]
             if let (Some(h), Some(r)) = (hwnd, saved.rect) {
                 window::place(h, r);
             }
             let mut app = Gallery::new(cc, setup, Box::new(host), library, saved, saved_at, started)?;
-            (app.hwnd, app.select) = (hwnd, select.as_deref().map(path_id));
+            #[cfg(windows)]
+            { app.hwnd = hwnd; }
+            app.select = select.as_deref().map(path_id);
             Ok(Box::new(app))
         }),
     );
@@ -411,6 +426,7 @@ struct Gallery {
     setup: Setup,
     ctx: egui::Context,
     host: Box<dyn Host>,
+    #[cfg(windows)]
     hwnd: Option<HWND>,
     light: Option<bool>,
     keyboard: bool,
@@ -455,6 +471,7 @@ struct Gallery {
     failed: HashSet<u64>,
     /// Apps' icons by their key, those asked for, and where they come in.
     icons: HashMap<String, Texture>,
+    #[cfg(windows)]
     icons_asked: HashSet<String>,
     icons_in: (Sender<Icon>, Receiver<Icon>),
 
@@ -502,6 +519,7 @@ impl Gallery {
             setup,
             ctx: cc.egui_ctx.clone(),
             host,
+            #[cfg(windows)]
             hwnd: None,
             light: None,
             keyboard: false,
@@ -532,7 +550,8 @@ impl Gallery {
             meta: HashMap::new(),
             failed: HashSet::new(),
             icons: HashMap::new(),
-            icons_asked: HashSet::new(),
+            #[cfg(windows)]
+    icons_asked: HashSet::new(),
             icons_in: mpsc::channel(),
             hover: None,
             preview: None,
@@ -553,6 +572,7 @@ impl Gallery {
         })
     }
 
+    #[cfg(windows)]
     fn owner(&self) -> HWND {
         self.hwnd.unwrap_or_default()
     }
@@ -608,6 +628,7 @@ impl Gallery {
         self.items = loaded.items;
         let locals = &self.locals;
         self.index = Index::new(&self.items, |i| locals[i].map(Date::of));
+        #[cfg(windows)]
         self.want_icons();
         self.refilter();
         if first {
@@ -702,6 +723,7 @@ impl Gallery {
     }
 
     /// Reads the icons of the apps whose icons weren't asked for yet, off the UI thread.
+    #[cfg(windows)]
     fn want_icons(&mut self) {
         let todo: Vec<(String, String)> = self
             .index
@@ -744,6 +766,7 @@ impl Gallery {
     }
 
     /// Screenshots go on the clipboard as pictures, the rest (or with `file`) as files.
+    #[cfg(windows)]
     fn copy(&mut self, id: u64, file: bool) {
         let Some(item) = self.item(id).cloned() else { return };
         if item.kind != Kind::Shot || file {
@@ -759,15 +782,18 @@ impl Gallery {
         let owner = self.owner().0 as isize;
         self.copying = Some(std::thread::spawn(move || {
             let _com = glint_media::clip::media::Com::init();
-            let wic = decode::Wic::new()?;
+            let wic = decode::Decoder::new()?;
             let (px, _) = wic.file(&item.path, |w, h| (w, h))?;
             let alpha = px.alpha();
             clipboard::copy_image(Some(HWND(owner as _)), &px.argb(), px.w, px.h, alpha)
         }));
     }
 
+
     fn copy_link(&mut self, url: &str) {
-        match clipboard::copy_text(self.hwnd, url) {
+        #[cfg(windows)]
+        let result = clipboard::copy_text(self.hwnd, url);
+        match result {
             Ok(()) => self.say("link copied", None, false),
             Err(e) => self.say(&format!("couldn't copy the link: {e}"), None, true),
         }
@@ -798,7 +824,9 @@ impl Gallery {
             && !dragged
         {
             let moved = (now - press.at) * ctx.pixels_per_point();
-            if drag::started(moved.x, moved.y, drag::threshold()) {
+            #[cfg(windows)]
+            let started = drag::started(moved.x, moved.y, drag::threshold());
+            if started {
                 press.dragged = true;
                 self.drag = Some(*press);
                 // gone at once, not shrinking back: the window holds still while the drag lasts
@@ -818,14 +846,19 @@ impl Gallery {
         if !ctx.input(|i| i.pointer.primary_down()) {
             return;
         }
-        let image = self.drag_image(&item, press, ctx.pixels_per_point());
-        if let Err(e) = drag::files(self.hwnd, std::slice::from_ref(&item.path), image.as_ref()) {
+        #[cfg(windows)]
+        let result = {
+            let image = self.drag_image(&item, press, ctx.pixels_per_point());
+            drag::files(self.hwnd, std::slice::from_ref(&item.path), image.as_ref())
+        };
+        if let Err(e) = result {
             log(&format!("gallery: can't drag {} out: {e}", item.path.display()));
             self.say(&format!("couldn't drag it out: {e}"), None, true);
         }
     }
 
     /// `item`'s thumbnail at about the size its tile is on screen, held where the press was on it.
+    #[cfg(windows)]
     fn drag_image(&self, item: &Item, press: Press, ppp: f32) -> Option<drag::Image> {
         let size = press.on.size() * ppp;
         let fit = (size.x.clamp(1.0, DRAG_IMAGE) as u32, size.y.clamp(1.0, DRAG_IMAGE) as u32);
@@ -842,10 +875,16 @@ impl Gallery {
     /// One of the app's own menu lines.
     fn pick(&mut self, key: u32, id: u64) {
         let Some(item) = self.item(id).cloned() else { return };
-        if self.is_busy(id) {
+        if self.is_busy(id) && !self.host.can_pick_busy(key) {
             return;
         }
-        match self.host.pick(key, &item, self.owner()) {
+        #[cfg(windows)]
+        let owner = self.owner();
+        match self.host.pick(
+            key, &item,
+            #[cfg(windows)]
+            owner,
+        ) {
             Ok(Some(work)) => self.busy.push(Busy { id, work: Some(work) }),
             Ok(None) => {}
             Err(e) => self.say(&e, None, true),
@@ -909,7 +948,7 @@ impl Gallery {
         let paths: Vec<PathBuf> = gone.into_iter().map(|i| i.path).collect();
         let recycle = move || {
             for p in &paths {
-                if let Err(e) = glint_shell::explorer::recycle(HWND::default(), p) {
+                if let Err(e) = glint_shell::files::trash(p) {
                     log(&format!("gallery: can't delete {}: {e}", p.display()));
                 }
             }
@@ -1138,6 +1177,7 @@ impl Gallery {
 
     /// The gear: the app's settings window forward, or started.
     fn open_settings(&mut self) {
+        #[cfg(windows)]
         if let Some(h) = window::find(self.setup.settings) {
             return window::bring_forward(h);
         }
@@ -1160,12 +1200,14 @@ impl eframe::App for Gallery {
         [0.0; 4]
     }
 
+    #[cfg(windows)]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         crate::window::closing();
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(windows)]
         window::shots(&ctx);
         self.now = ctx.input(|i| i.time);
         self.frame += 1;
@@ -1182,6 +1224,7 @@ impl eframe::App for Gallery {
                 self.keyboard = true;
             }
         });
+        #[cfg(windows)]
         if let Some(r) = self.hwnd.and_then(window::placement) {
             self.saved.rect = Some(r);
         }
@@ -1200,23 +1243,28 @@ impl eframe::App for Gallery {
         }
 
         let look = Look { p, keyboard: self.keyboard };
-        let active = widgets::anim(ui, Id::unique("gallery-active"), focused, 0.15);
-        let radius = window::radius(&ctx);
+        let radius = window_radius(&ctx);
         let full = ui.max_rect();
         ui.painter().rect_filled(full, radius, p.side);
-        let bar = Rect::from_min_size(full.min, vec2(full.width(), BAR_H));
-        match widgets::title_bar(ui, &look, bar, self.setup.app, "gallery", active, radius) {
-            TitleAction::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
-            TitleAction::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            TitleAction::None => {}
-        }
-        let tools = Rect::from_min_size(pos2(full.left(), bar.bottom()), vec2(full.width(), TOOL_H));
+        #[cfg(windows)]
+        let top = {
+            let active = widgets::anim(ui, Id::unique("gallery-active"), focused, 0.15);
+            let bar = Rect::from_min_size(full.min, vec2(full.width(), BAR_H));
+            match widgets::title_bar(ui, &look, bar, self.setup.app, "gallery", active, radius) {
+                TitleAction::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                TitleAction::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                TitleAction::None => {}
+            }
+            bar.bottom()
+        };
+        let tools = Rect::from_min_size(pos2(full.left(), top), vec2(full.width(), TOOL_H));
         self.toolbar(ui, &look, tools);
         let panel = Rect::from_min_max(pos2(full.left(), tools.bottom()), full.max);
         ui.painter().rect_filled(panel, panel_corners(&ctx), p.surf);
         self.panel = panel;
         let mut grid_ui = ui.new_child(UiBuilder::new().max_rect(panel));
         self.grid_view(&mut grid_ui, &look);
+        #[cfg(windows)]
         window::border(ui, full, p.line2);
         self.draw_previews(&ctx, &look);
         self.draw_offers(&ctx, &look);
@@ -1228,8 +1276,13 @@ impl eframe::App for Gallery {
 
 /// The grid panel's corners: rounded where it meets the bars, and as the window's own below.
 pub(super) fn panel_corners(ctx: &egui::Context) -> egui::CornerRadius {
-    let radius = window::radius(ctx);
+    let radius = window_radius(ctx);
     egui::CornerRadius { nw: 8, ne: 8, sw: radius, se: radius }
+}
+
+fn window_radius(_ctx: &egui::Context) -> u8 {
+    #[cfg(windows)]
+    return window::radius(_ctx);
 }
 
 #[cfg(test)]

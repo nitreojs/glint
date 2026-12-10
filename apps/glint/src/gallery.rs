@@ -2,17 +2,21 @@
 //! [`glint_ui::gallery`]): recordings open in the trimmer whichever app made them, and an upload
 //! line shows once an uploader is set up.
 
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use glint_core::config::Config;
 use glint_core::gallery::{Item, Kind};
 use glint_core::history::{self, Entry, Kind as HistoryKind};
 use glint_core::log::log;
 use glint_core::upload::{Destination, Payload};
-use glint_ui::gallery::{self, Extra, Host, Note, Setup, Work};
+use glint_ui::gallery::{self, Host, Setup};
+use glint_ui::gallery::{Extra, Note, Work};
+#[cfg(windows)]
 use windows::Win32::Foundation::HWND;
 
-use crate::app::ipc::SETTINGS_TITLE;
+use crate::launch::SETTINGS_TITLE;
 
 pub(crate) const APP: &str = "glint";
 const UPLOAD: u32 = 1;
@@ -25,6 +29,7 @@ pub fn run(select: Option<PathBuf>) {
 }
 
 /// Brings the gallery forward, or starts it (on `select`, when given).
+#[cfg(windows)]
 pub(crate) fn open(select: Option<&Path>) {
     gallery::open(APP, select);
 }
@@ -64,9 +69,14 @@ impl Host for Glint {
         out
     }
 
-    fn pick(&mut self, key: u32, item: &Item, owner: HWND) -> Result<Option<Work>, String> {
+
+    fn pick(&mut self, key: u32, item: &Item, #[cfg(windows)] owner: HWND) -> Result<Option<Work>, String> {
         match key {
-            UPLOAD => upload(item, owner).map(Some).map_err(|e| format!("couldn't upload: {e}")),
+            UPLOAD => upload(
+                item,
+                #[cfg(windows)]
+                owner,
+            ).map(Some).map_err(|e| format!("couldn't upload: {e}")),
             PLAYER => {
                 gallery::open_file(&item.path);
                 Ok(None)
@@ -81,21 +91,30 @@ impl Host for Glint {
 }
 
 /// Uploads `item`, then remembers its link and copies it (as the settings say).
-fn upload(item: &Item, owner: HWND) -> Result<Work, String> {
+fn upload(item: &Item, #[cfg(windows)] owner: HWND) -> Result<Work, String> {
     let cfg = Config::load().unwrap_or_default();
     let dest = Destination::from_config(&cfg)?;
     let payload = Payload::file(&item.path)?;
     dest.check_size(&payload)?;
     let (path, size, copy_link) = (item.path.clone(), payload.size, cfg.upload_copy_link);
     let kind = if item.kind == Kind::Shot { HistoryKind::Shot } else { HistoryKind::Recording };
+    #[cfg(windows)]
     let owner = owner.0 as isize;
     Ok(std::thread::spawn(move || {
-        let url = crate::upload::upload(&dest, payload).map(|u| u.url).map_err(|e| {
-            log(&format!("gallery: upload to {} failed: {e}", dest.name));
-            format!("couldn't upload to {}: {e}", dest.name)
-        })?;
+        let url = match crate::upload::upload(&dest, payload,
+        ) {
+            Ok(uploaded) => uploaded.url,
+            Err(error) => {
+                log(&format!("gallery: upload to {} failed: {error}", dest.name));
+                return Err(format!("couldn't upload to {}: {error}", dest.name));
+            }
+        };
         history::add(Entry::new(kind, Some(&path), size).with_url(&url));
-        let copied = copy_link && glint_shell::clipboard::copy_text(Some(HWND(owner as _)), &url).is_ok();
+        let copied = copy_link && {
+            #[cfg(windows)]
+            let result = glint_shell::clipboard::copy_text(Some(HWND(owner as _)), &url);
+            result.is_ok()
+        };
         let text = if copied { "uploaded, link copied" } else { "uploaded" };
         Ok(Note { text: text.into(), link: Some(url) })
     }))

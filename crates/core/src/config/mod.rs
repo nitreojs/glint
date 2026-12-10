@@ -268,7 +268,7 @@ impl Default for Config {
 }
 
 impl Config {
-    pub(crate) fn path() -> PathBuf {
+    pub fn path() -> PathBuf {
         app_dir().join("config.toml")
     }
 
@@ -337,7 +337,7 @@ impl Config {
     }
 
     /// Every hotkey parses, and no two are the same combo.
-    fn check_hotkeys(&self) -> Result<(), String> {
+    pub fn check_hotkeys(&self) -> Result<(), String> {
         let hotkeys = [
             ("hotkey", &self.hotkey),
             ("screenshot_hotkey", &self.screenshot_hotkey),

@@ -3,7 +3,7 @@ use glint_core::log::log;
 use glint_shell::hotkey::{register, register_key, unregister};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 
-use super::{App, ClickTarget, State};
+use super::{App, ClickTarget};
 
 pub(super) const HOTKEY_ID: i32 = 1;
 pub(super) const SHOT_HOTKEY_ID: i32 = 2;
@@ -48,7 +48,7 @@ impl App {
         self.full_hotkey = self.grab_hotkey(FULL_HOTKEY_ID, held, combo, "all screens", announce[2]);
         let (held, combo) = (self.monitor_hotkey.is_some(), &cfg.monitor_hotkey);
         self.monitor_hotkey = self.grab_hotkey(MONITOR_HOTKEY_ID, held, combo, "monitor", announce[3]);
-        if matches!(self.state, State::Recording { .. }) {
+        if self.state.is_recording() {
             self.grab_pause_hotkey();
         }
     }

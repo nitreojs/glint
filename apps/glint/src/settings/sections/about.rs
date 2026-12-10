@@ -1,17 +1,14 @@
 use eframe::egui::{RichText, Ui};
 use glint_core::config::Config;
 use glint_ui::widgets::{self, Kind, Look, row};
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, w};
 
 use crate::settings::SettingsApp;
 
 const REPO_URL: &str = "https://github.com/nitreojs/glint";
 
 pub(super) fn open_url(url: &str) {
-    unsafe {
-        ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL);
+    if let Err(error) = glint_shell::files::open_url(url) {
+        glint_core::log::log(&error);
     }
 }
 

@@ -21,21 +21,21 @@ use eframe::egui::{
 use glint_core::clip::clicks::Clicks;
 use glint_core::clip::compose::{self, ComposeJob};
 use glint_core::clip::edit::{Edit, MAX_VOLUME, TimedRange, Undo};
-use glint_core::clip::export::{self, Format, Source};
+use glint_core::clip::export::{self, Source};
+use glint_core::clip::export::Format;
 use glint_core::clip::index::Index;
 use glint_core::clip::info::{Info, Track};
 use glint_core::clip::keys::Keys;
 use glint_core::clip::math::{self, SECOND};
 use glint_core::clip::project::{Clip, ClipId, Project};
-use glint_media::clip::media::Com;
-use glint_media::clip::trim::Progress;
 use glint_ui::widgets::{Look, anim, ease, mix, mono, sans, semibold};
 
 use super::clicklane::{Axis, Clock};
 use super::timeline::{volume_at, volume_line, volume_y};
 use super::wave::{WAVES, Waveform, Waves};
 use super::scan::Stills;
-use super::{ClipApp, Note, Opened, Play, Task, Then, is_video, probe};
+use super::{Progress, Task, backend};
+use super::{ClipApp, Note, Opened, Play, Then, is_video, probe};
 
 /// The time ruler over the tracks.
 const HEAD_H: f32 = 22.0;
@@ -396,7 +396,6 @@ impl ClipApp {
             return self.toast(Note::Info("one thing at a time: add it once this is done".into()));
         }
         self.adding = Some(Adding(std::thread::spawn(move || {
-            let _com = Com::init();
             probe(path)
         })));
     }
@@ -761,6 +760,7 @@ impl ClipApp {
         let srcs: Vec<PathBuf> = state.sources.iter().map(|m| m.path.clone()).collect();
         let infos: Vec<Info> = state.sources.iter().map(|m| m.info.clone()).collect();
         let first = srcs[0].clone();
+        #[cfg(windows)]
         let out = match &dest {
             Some(d) => math::unique_sibling(d, ".part", "mp4"),
             None => math::unique_sibling(&first, "_edit", "mp4"),
@@ -771,12 +771,13 @@ impl ClipApp {
         let (dst, effort) = (out.clone(), self.effort);
         let (pm, c) = (permille.clone(), cancel.clone());
         let thread = std::thread::spawn(move || {
-            let _com = Com::init();
             let p = Progress { permille: &pm, cancel: &c };
-            glint_media::clip::compose::export(&srcs, &infos, &job, &dst, effort, &p)
+            backend::export_project(&srcs, &infos, &job, &dst, effort, &p)
         });
         self.toast = None;
-        self.task = Some(Task { out, dest, then, copy: false, edit: None, before: None, permille, cancel, thread: Some(thread) });
+        self.task = Some(Task {
+            out, dest, then, copy: false, edit: None, before: None, permille, cancel, thread: Some(thread),
+        });
     }
 
     /// The tallest the strip is worth: its tracks at their fullest; more would only be empty.

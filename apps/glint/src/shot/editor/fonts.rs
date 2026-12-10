@@ -236,25 +236,7 @@ fn ordered(mut families: Vec<(String, u32)>) -> Vec<(Arc<str>, u32)> {
     first.into_iter().chain(rest).map(|(n, i)| (Arc::from(n.as_str()), *i)).collect()
 }
 
-/// Where the families in `names` matching `query` (any case, anywhere in the name) sit, in
-/// order; names starting with it come first.
-pub(super) fn search(names: &[Arc<str>], query: &str) -> Vec<usize> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return (0..names.len()).collect();
-    }
-    let (mut starts, mut inside) = (Vec::new(), Vec::new());
-    for (i, n) in names.iter().enumerate() {
-        let lower = n.to_lowercase();
-        if lower.starts_with(&q) {
-            starts.push(i);
-        } else if lower.contains(&q) {
-            inside.push(i);
-        }
-    }
-    starts.extend(inside);
-    starts
-}
+pub(super) use super::text::search_fonts as search;
 
 #[cfg(test)]
 mod tests {

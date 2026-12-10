@@ -15,7 +15,6 @@ use glint_core::clip::edit::Edit;
 use glint_core::clip::glide::Glide;
 use glint_core::clip::math::fmt_short;
 use glint_core::gallery::{Item, Maker, path_id};
-use glint_media::clip::media::Com;
 use glint_ui::widgets::{self, Kind, Look, anim, ease, mix, mono, sans, semibold};
 
 use super::preview::GLASS;
@@ -26,6 +25,7 @@ const RECENT: usize = 5;
 const CARD_MIN_W: f32 = 150.0;
 const CARD_GAP: f32 = 12.0;
 const ZONE_MAX_W: f32 = 720.0;
+#[cfg(windows)]
 pub(super) const ONLY_VIDEOS: &str = "opens mp4, mov, m4v and mkv";
 
 /// The start screen's newest recordings, read off the UI thread.
@@ -56,7 +56,8 @@ impl Start {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _com = Com::init();
+            #[cfg(windows)]
+            let _com = glint_media::clip::media::Com::init();
             let items = glint_ui::gallery::recent_recordings(Maker::Glint, RECENT);
             if tx.send(Loaded::Items(items.clone())).is_err() {
                 return;
@@ -171,6 +172,7 @@ impl ClipApp {
 
     /// Where the cursor is in the window. Windows sends no mouse moves while a file is dragged in
     /// from Explorer, so it's asked directly; egui's last pointer position otherwise (tests).
+    #[cfg(windows)]
     fn drag_cursor(&self, ctx: &egui::Context) -> Option<Pos2> {
         use windows::Win32::Foundation::POINT;
         use windows::Win32::Graphics::Gdi::ScreenToClient;
@@ -186,6 +188,7 @@ impl ClipApp {
         let scale = ctx.pixels_per_point();
         Some(pos2(pt.x as f32 / scale, pt.y as f32 / scale))
     }
+
 
     /// Asks for a video and opens it.
     pub(super) fn browse(&mut self) {
@@ -209,7 +212,6 @@ impl ClipApp {
         }
         let reading = path.clone();
         let thread = std::thread::spawn(move || {
-            let _com = Com::init();
             probe(reading)
         });
         self.opening = Some(Opening { path, restore, thread });
@@ -427,7 +429,7 @@ impl ClipApp {
         let shown = area.show(ctx, |ui| {
             ui.set_opacity(t);
             let painter = ui.painter();
-            let r = glint_ui::window::radius(ctx);
+            let r = super::window::radius(ctx);
             let corners = egui::CornerRadius { nw: 0, ne: 0, sw: r, se: r };
             let scrim = if self.light == Some(true) { Color32::from_white_alpha(225) } else { Color32::from_rgba_premultiplied(12, 12, 12, 225) };
             painter.rect_filled(body, corners, scrim);
