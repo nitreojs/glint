@@ -488,8 +488,8 @@ fps = {fps}
 # browsers with hardware decoding, VLC/mpv).
 codec = "{codec}"
 
-# Constant quality (QP, 0-51): lower = sharper and bigger. 18 is near-lossless,
-# 22 is the default, 26-28 gives small files.
+# Constant quality on h.264's QP scale (0-51): lower = sharper and bigger. 18 is near-lossless,
+# 22 is the default, 26-28 gives small files. AV1's 0-63 scale is matched to it automatically.
 quality = {quality}
 
 # Encoder effort 0-100: higher compresses a bit better but loads the GPU more. If the

@@ -64,7 +64,7 @@ pub struct Params {
     /// that land in the same 1/fps slot are merged, so a cap simply keeps the latest image.
     pub fps: f64,
     pub codec: Codec,
-    /// Constant quantizer: lower = better quality and bigger files.
+    /// Constant quality on h.264's 0-51 scale: lower = better quality and bigger files.
     pub qp: u32,
     /// Encoder quality-vs-speed knob, 0 (fastest) ..= 100 (best).
     pub effort: u32,

@@ -417,7 +417,7 @@ fn run(
                 }
                 burner = job.burn.as_ref().map(|b| Burner::new(b, area, size));
                 key_burner = job.keys.as_ref().map(|k| KeyBurner::new(k, size));
-                let enc = encoder_settings(bitrate, qp, effort, rate)?;
+                let enc = encoder_settings(bitrate, qp, effort, rate, codec)?;
                 ticks = milli(rate);
                 Target::Encode(video_stream(&writer, codec, subtype, size, ticks, bitrate, &enc)?)
             }
@@ -767,16 +767,17 @@ pub(super) fn copy_of(s: &IMFSample) -> Result<IMFSample, String> {
     }
 }
 
-/// The encoder's rate control: `qp` held at the best quality for the time (compressing), or `bitrate` with
-/// short peaks allowed at `effort`. No b-frames: windows' software h.264 encoder would add them, and the mp4 then
-/// shows every frame at the next one's time (one frame late, and off its own time when the frames come unevenly).
-pub(super) unsafe fn encoder_settings(bitrate: u32, qp: Option<u32>, effort: u32, fps: f64) -> Result<IMFAttributes, String> {
+/// The encoder's rate control: `qp` (on h.264's 0-51 scale) held at the best quality for the time
+/// (compressing), or `bitrate` with short peaks allowed at `effort`. No b-frames: windows' software
+/// h.264 encoder would add them, and the mp4 then shows every frame at the next one's time (one frame
+/// late, and off its own time when the frames come unevenly).
+pub(super) unsafe fn encoder_settings(bitrate: u32, qp: Option<u32>, effort: u32, fps: f64, codec: Codec) -> Result<IMFAttributes, String> {
     unsafe {
         let enc = attributes(6)?;
         if let Some(qp) = qp {
             let mode = eAVEncCommonRateControlMode_Quality.0 as u32;
             enc.SetUINT32(&CODECAPI_AVEncCommonRateControlMode, mode).ctx("enc")?;
-            enc.SetUINT64(&CODECAPI_AVEncVideoEncodeQP, qp.min(51) as u64).ctx("enc")?;
+            enc.SetUINT64(&CODECAPI_AVEncVideoEncodeQP, codec.qp(qp) as u64).ctx("enc")?;
             enc.SetUINT32(&CODECAPI_AVEncCommonQualityVsSpeed, 100).ctx("enc")?;
         } else {
             let mode = eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32;

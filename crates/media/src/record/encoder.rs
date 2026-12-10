@@ -205,7 +205,7 @@ pub(super) fn log_start(p: &Params, encoder: &str, tracks: usize) {
         c.codec,
         match c.bitrate {
             Some(b) => format!("{:.1} Mbit/s", b as f64 / 1e6),
-            None => format!("qp={}", c.qp),
+            None => format!("qp={}", c.codec.qp(c.qp)),
         },
         c.effort,
         match c.effort < p.effort {
@@ -415,7 +415,7 @@ unsafe fn encoder_settings(config: &VideoConfig) -> Result<IMFAttributes, String
             _ => {
                 let mode = eAVEncCommonRateControlMode_Quality.0 as u32;
                 enc.SetUINT32(&CODECAPI_AVEncCommonRateControlMode, mode).ctx("enc")?;
-                enc.SetUINT64(&CODECAPI_AVEncVideoEncodeQP, config.qp.min(config.codec.max_qp()) as u64).ctx("enc")?;
+                enc.SetUINT64(&CODECAPI_AVEncVideoEncodeQP, config.codec.qp(config.qp) as u64).ctx("enc")?;
             }
         }
         enc.SetUINT32(&CODECAPI_AVEncCommonQualityVsSpeed, config.effort.min(100)).ctx("enc")?;

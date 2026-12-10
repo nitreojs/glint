@@ -47,9 +47,10 @@ fn codec_share(codec: Codec) -> f64 {
 const CEILING_BPS: f64 = 19_000_000.0;
 /// The qp a non-retimed re-encode holds when nothing asks for a size or a bitrate and the source's
 /// rate is under [`CEILING_BPS`], and a smart cut's new start: a notch above "compress · light", so it
-/// looks like the source. Carrying a low average bitrate over instead starves the frames after a
-/// keyframe (a still screen recording at 1.3 Mbps opened blocky for 0.1 s: SSIM 0.94, at this qp 0.999,
-/// and the file came out smaller; a smart cut's start at 1.5× its stretch's rate measured 30 dB PSNR).
+/// looks like the source. On h.264's 0-51 scale; [`Codec::qp`] turns it into av1's longer one.
+/// Carrying a low average bitrate over instead starves the frames after a keyframe (a still screen
+/// recording at 1.3 Mbps opened blocky for 0.1 s: SSIM 0.94, at this qp 0.999, and the file came out
+/// smaller; a smart cut's start at 1.5× its stretch's rate measured 30 dB PSNR).
 pub const KEEP_QP: u32 = 18;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,8 +94,9 @@ pub enum Compress {
 }
 
 impl Compress {
-    /// The encoder's qp, h.264 and hevc alike (hevc just lands smaller). On a 117 Mbps 3440×1440 game
-    /// recording nvenc's h.264 measured −32 %, −45 % and −56 % at ssim 0.991, 0.989 and 0.986.
+    /// The encoder's qp on h.264's 0-51 scale (hevc shares it; [`Codec::qp`] scales it for av1). On a
+    /// 117 Mbps 3440×1440 game recording nvenc's h.264 measured −32 %, −45 % and −56 % at ssim 0.991,
+    /// 0.989 and 0.986.
     pub fn qp(self) -> u32 {
         match self {
             Compress::Light => 20,
@@ -308,7 +310,8 @@ impl Piece {
 pub enum Video {
     Copy,
     /// `fps` None uses the source's frame timing adjusted by the piece's speed; otherwise frames
-    /// land on the selected grid. With `qp` the encoder holds that quality and `bitrate` only estimates the size.
+    /// land on the selected grid. With `qp` (on h.264's 0-51 scale) the encoder holds that quality
+    /// and `bitrate` only estimates the size.
     Encode { crop: Option<Crop>, size: (u32, u32), bitrate: u32, fps: Option<u32>, codec: Codec, qp: Option<u32> },
 }
 

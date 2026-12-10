@@ -312,7 +312,7 @@ fn put_together(files: &[PathBuf], job: &ComposeJob, out: &Path, effort: u32, p:
         }
         let writer = MFCreateSinkWriterFromURL(&HSTRING::from(out.as_os_str()), None, &attrs).ctx("MFCreateSinkWriterFromURL")?;
         let ticks = trim::milli(job.fps);
-        let enc = trim::encoder_settings(job.bitrate, job.qp, effort, job.fps)?;
+        let enc = trim::encoder_settings(job.bitrate, job.qp, effort, job.fps, job.codec)?;
         let video = trim::video_stream(&writer, job.codec, MFVideoFormat_NV12, job.size, ticks, job.bitrate, &enc)?;
         let audio = job
             .tracks

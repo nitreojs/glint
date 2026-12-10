@@ -447,7 +447,7 @@ unsafe fn stream(writer: &IMFSinkWriter, rec: &Recorded, info: &Info, bitrate: u
         let enc = attributes(6)?;
         let mode = eAVEncCommonRateControlMode_Quality.0 as u32;
         enc.SetUINT32(&CODECAPI_AVEncCommonRateControlMode, mode).ctx("enc")?;
-        enc.SetUINT64(&CODECAPI_AVEncVideoEncodeQP, KEEP_QP as u64).ctx("enc")?;
+        enc.SetUINT64(&CODECAPI_AVEncVideoEncodeQP, rec.codec.qp(KEEP_QP) as u64).ctx("enc")?;
         enc.SetUINT32(&CODECAPI_AVEncCommonQualityVsSpeed, 100).ctx("enc")?;
         enc.SetUINT32(&CODECAPI_AVEncMPVGOPSize, frames).ctx("enc")?;
         enc.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0).ctx("enc")?;

@@ -134,7 +134,7 @@ pub struct VideoConfig {
     pub width: u32,
     pub height: u32,
     pub fps: f64,
-    /// Constant quantizer: lower = better quality and bigger files.
+    /// Constant quality on h.264's 0-51 scale; [`Codec::qp`] turns it into the codec's quantizer.
     pub qp: u32,
     /// Encoder quality-vs-speed knob, 0 (fastest) ..= 100 (best).
     pub effort: u32,

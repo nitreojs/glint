@@ -224,7 +224,8 @@ fps = {fps}
 codec = "{codec}"
 
 # Average Mbit/s (a minute takes about 7.5 MB per Mbit/s); 0 uses the constant quality below
-# instead (QP, 0-51: lower is sharper and bigger), whose size depends on what's on screen.
+# instead (h.264's QP scale, 0-51: lower is sharper and bigger; av1's 0-63 is matched to it),
+# whose size depends on what's on screen.
 bitrate = {bitrate}
 quality = {quality}
 
@@ -275,14 +276,15 @@ audio_track_names = [{names}]
 /// of 3440 × 1440 game footage at qp 18 (about 102 Mbit/s) where the whole clip averaged 78.
 const BUSY_STRETCH: f64 = 1.3;
 
-/// About how many Mbit/s busy game footage takes at constant quality `qp`: fitted to h.264
-/// recordings of 3440 × 1440 games captured at 144 fps (78 Mbit/s on average at qp 18, about
-/// ×0.89 a qp step up), scaled linearly by the pixels and sub-linearly by the frame rate (60 fps
-/// costs about 0.85× of 144); hevc takes about 0.6× of h.264, av1 about 0.45×.
-fn busy_game_mbps(pixels: f64, fps: f64, codec: CodecName, qp: u32) -> f64 {
+/// About how many Mbit/s busy game footage takes at constant quality `quality` (h.264's 0-51
+/// scale): fitted to h.264 recordings of 3440 × 1440 games captured at 144 fps (78 Mbit/s on
+/// average at qp 18, about ×0.89 a qp step up), scaled linearly by the pixels and sub-linearly by
+/// the frame rate (60 fps costs about 0.85× of 144); hevc takes about 0.6× of h.264, av1 about
+/// 0.45× at the same quantizer.
+fn busy_game_mbps(pixels: f64, fps: f64, codec: CodecName, quality: u32) -> f64 {
     let pixels = pixels / (3440.0 * 1440.0);
     let fps = (fps.max(1.0) / 144.0).powf(0.186);
-    let qp = 0.89f64.powi(qp as i32 - 18);
+    let qp = 0.89f64.powi(codec.codec().qp(quality) as i32 - 18);
     let codec = match codec {
         CodecName::H264 => 1.0,
         CodecName::Hevc => 0.6,
@@ -417,7 +419,7 @@ mod tests {
         }
         assert!(near(mbps(18, 60.0, CodecName::H264) / 78.0, 0.85), "60 fps");
         assert!(near(mbps(18, 144.0, CodecName::Hevc) / 78.0, 0.6), "hevc");
-        assert!(near(mbps(18, 144.0, CodecName::Av1) / 78.0, 0.45), "av1");
+        assert!(near(mbps(18, 144.0, CodecName::Av1) / 78.0, 0.45 * 0.89f64.powi(4)), "av1 at quality 18's quantizer");
         assert!(near(busy_game_mbps(1720.0 * 1440.0, 144.0, CodecName::H264, 18), 39.0), "half the pixels");
 
         let cfg = Config { bitrate: 0, quality: 18, fps: 0, audio_sources: vec![], ..Config::default() };

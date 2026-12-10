@@ -288,7 +288,7 @@ impl MfVideoEncoder {
                 _ => {
                     let quality = eAVEncCommonRateControlMode_Quality.0 as u32;
                     set(&CODECAPI_AVEncCommonRateControlMode, quality.into(), "rate control")?;
-                    set(&CODECAPI_AVEncVideoEncodeQP, (config.qp.min(config.codec.max_qp()) as u64).into(), "qp")?;
+                    set(&CODECAPI_AVEncVideoEncodeQP, (config.codec.qp(config.qp) as u64).into(), "qp")?;
                 }
             }
             // the rest are hints some encoders don't take

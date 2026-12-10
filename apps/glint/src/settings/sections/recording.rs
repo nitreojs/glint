@@ -8,7 +8,8 @@ use crate::settings::SettingsApp;
 const FPS_PRESETS: [u32; 6] = [0, 30, 60, 120, 144, 240];
 const COUNTDOWN_PRESETS: [u32; 3] = [0, 3, 5];
 
-/// The quality row's presets, each a (quality, encoder effort) pair; balanced is the default.
+/// The quality row's presets, each a (quality on h.264's 0-51 scale, encoder effort) pair; balanced
+/// is the default, and av1's longer quantizer scale is matched to it when encoding.
 #[derive(Clone, Copy, PartialEq)]
 enum Preset {
     Smaller,
