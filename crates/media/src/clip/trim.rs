@@ -509,6 +509,8 @@ fn run(
         let mut any_video = false;
         let mut base = 0;
         let codec = recorded.as_ref().map(|r| r.codec);
+        // a plain copy of an av1 recording keeps its samples, so its temporal delimiters go here
+        let clean_av1 = codec.is_none() && info.codec == Some(Codec::Av1);
         // copied video samples so far, and those carrying hidden parameter sets
         let mut remuxed = 0u32;
         let mut hidden_in = Vec::new();
@@ -619,9 +621,15 @@ fn run(
             if let (Some(Target::Remux(w)), Some(codec)) = (targets[video as usize], codec) {
                 for (k, f) in head.iter().enumerate() {
                     let sample = if k == 0 && head_sets != sets {
-                        hidden_in.push(remuxed);
                         sets = head_sets.clone();
-                        smart::with_sets(codec, &f.sample, &sets)?
+                        if codec == Codec::Av1 {
+                            smart::av1_sample(&f.sample, &sets)?
+                        } else {
+                            hidden_in.push(remuxed);
+                            smart::with_sets(codec, &f.sample, &sets)?
+                        }
+                    } else if codec == Codec::Av1 {
+                        smart::av1_sample(&f.sample, &[])?
                     } else {
                         f.sample.clone()
                     };
@@ -688,16 +696,22 @@ fn run(
                                 Some(codec) if after_head || sets != own_sets => {
                                     after_head = false;
                                     if !smart::starts_anew(codec, &sample)? {
-                                        return Err("the keyframe after the cut isn't an idr picture".into());
+                                        return Err("the frame after the cut isn't a keyframe".into());
                                     }
                                     if sets == own_sets {
-                                        sample
+                                        if codec == Codec::Av1 { smart::av1_sample(&sample, &[])? } else { sample }
                                     } else {
-                                        hidden_in.push(remuxed);
                                         sets = own_sets.clone();
-                                        smart::with_sets(codec, &sample, &sets)?
+                                        if codec == Codec::Av1 {
+                                            smart::av1_sample(&sample, &sets)?
+                                        } else {
+                                            hidden_in.push(remuxed);
+                                            smart::with_sets(codec, &sample, &sets)?
+                                        }
                                     }
                                 }
+                                Some(Codec::Av1) => smart::av1_sample(&sample, &[])?,
+                                _ if clean_av1 => smart::av1_sample(&sample, &[])?,
                                 _ => sample,
                             };
                             if let Ok(dts) = sample.GetUINT64(&MFSampleExtension_DecodeTimestamp) {

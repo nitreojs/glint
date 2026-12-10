@@ -7,7 +7,7 @@ use std::path::Path;
 
 use containr::mp4::{AudioCodec, MuxOptions, Muxer, PacketIn, SampleEntrySpec, TrackSpec, VisualCodec};
 use containr::{ContainerColour, EditEntry, EditList, TrackKind};
-use glint_core::clip::nal::parameter_sets;
+use glint_core::clip::nal::{av1_sequence, av1_without_delimiters, parameter_sets};
 use glint_core::record::Codec;
 use glint_core::record::mix::RATE;
 use glint_core::record::pipeline::{Packet, Stream};
@@ -206,11 +206,9 @@ fn av1_config(headers: &[u8], first_packet: &[u8]) -> Result<Vec<u8>, String> {
     if headers.first() == Some(&0x81) && headers.len() >= 4 {
         return Ok(headers.to_vec());
     }
-    let sequence = sequence_header(headers)
-        .or_else(|| sequence_header(first_packet))
-        .ok_or("missing AV1 sequence header")?;
-    let fields = Av1Fields::parse(sequence).ok_or("short AV1 sequence header")?;
-    let mut config = Vec::with_capacity(4 + sequence.len());
+    let sequence = av1_sequence(headers).or_else(|| av1_sequence(first_packet)).ok_or("missing AV1 sequence header")?;
+    let fields = sequence.fields;
+    let mut config = Vec::with_capacity(4 + sequence.obu.len());
     config.push(0x81); // marker = 1, version = 1
     config.push((fields.profile << 5) | (fields.seq_level_idx_0 & 0x1F));
     config.push(
@@ -223,239 +221,20 @@ fn av1_config(headers: &[u8], first_packet: &[u8]) -> Result<Vec<u8>, String> {
             | (fields.chroma_sample_position & 3),
     );
     config.push(0); // no initial presentation delay
-    config.extend_from_slice(sequence);
+    config.extend_from_slice(sequence.obu);
     Ok(config)
-}
-
-/// The first sequence header OBU in a low-overhead AV1 stream (header through payload).
-fn sequence_header(data: &[u8]) -> Option<&[u8]> {
-    let mut at = 0;
-    while at < data.len() {
-        if data.get(at..)?.starts_with(&[0, 0, 1]) {
-            at += 3;
-            continue;
-        }
-        if data.get(at..)?.starts_with(&[0, 0, 0, 1]) {
-            at += 4;
-            continue;
-        }
-        if data[at] == 0 {
-            at += 1;
-            continue;
-        }
-        let header = data[at];
-        if header & 0x80 != 0 {
-            return None;
-        }
-        let obu_type = (header >> 3) & 0x0F;
-        let extension = header & 0x04 != 0;
-        let sized = header & 0x02 != 0;
-        let head = 1 + extension as usize;
-        if !sized {
-            return (obu_type == 1).then(|| &data[at..]);
-        }
-        let (size, leb) = leb128(data.get(at + head..)?)?;
-        let end = at.checked_add(head + leb + size)?;
-        let obu = data.get(at..end)?;
-        if obu_type == 1 {
-            return Some(obu);
-        }
-        at = end;
-    }
-    None
-}
-
-fn leb128(data: &[u8]) -> Option<(usize, usize)> {
-    let mut value = 0u64;
-    for (i, &byte) in data.iter().take(8).enumerate() {
-        value |= u64::from(byte & 0x7F) << (i * 7);
-        if byte & 0x80 == 0 {
-            return usize::try_from(value).ok().map(|value| (value, i + 1));
-        }
-    }
-    None
-}
-
-/// The fields of a sequence header OBU that `av1C` repeats.
-struct Av1Fields {
-    profile: u8,
-    seq_level_idx_0: u8,
-    seq_tier_0: u8,
-    high_bitdepth: bool,
-    twelve_bit: bool,
-    monochrome: bool,
-    subsampling_x: bool,
-    subsampling_y: bool,
-    chroma_sample_position: u8,
-}
-
-impl Av1Fields {
-    fn parse(obu: &[u8]) -> Option<Av1Fields> {
-        let header = *obu.first()?;
-        let extension = header & 0x04 != 0;
-        if header & 0x02 == 0 {
-            return None;
-        }
-        let head = 1 + extension as usize;
-        let (size, leb) = leb128(obu.get(head..)?)?;
-        let mut bits = Bits::new(obu.get(head + leb..head + leb + size)?);
-        let profile = bits.read(3)? as u8;
-        let _still_picture = bits.read(1)? != 0;
-        let reduced = bits.read(1)? != 0;
-        let (mut level, mut tier) = (0u8, 0u8);
-        if reduced {
-            level = bits.read(5)? as u8;
-        } else {
-            if bits.read(1)? != 0 {
-                bits.skip(64)?; // num_units_in_display_tick, time_scale
-                if bits.read(1)? != 0 {
-                    bits.uvlc()?; // num_ticks_per_picture_minus_1
-                }
-                if bits.read(1)? != 0 {
-                    bits.skip(5 + 32 + 5 + 5)?; // decoder_model_info
-                }
-            }
-            let delay = bits.read(1)? != 0;
-            for i in 0..=bits.read(5)? {
-                bits.skip(12)?;
-                let point_level = bits.read(5)? as u8;
-                if i == 0 {
-                    level = point_level;
-                }
-                if point_level > 7 {
-                    let point_tier = bits.read(1)? as u8;
-                    if i == 0 {
-                        tier = point_tier;
-                    }
-                }
-                if delay {
-                    bits.skip(4)?;
-                }
-            }
-        }
-        let width_bits = bits.read(4)? + 1;
-        let height_bits = bits.read(4)? + 1;
-        bits.skip(width_bits + height_bits)?;
-        if !reduced && bits.read(1)? != 0 {
-            bits.skip(4 + 3)?; // frame id lengths
-        }
-        bits.skip(3)?; // 128×128 superblocks, filter intra, intra edge filter
-        if !reduced {
-            bits.skip(4)?; // interintra, masked, warped, dual filter
-            let order_hint = bits.read(1)? != 0;
-            if order_hint {
-                bits.skip(2)?; // jnt comp, ref frame mvs
-            }
-            let choose_screen_content = bits.read(1)? != 0;
-            let force_screen_content = if choose_screen_content { 2 } else { bits.read(1)? };
-            if force_screen_content > 0 {
-                let choose_integer_mv = bits.read(1)? != 0;
-                if !choose_integer_mv {
-                    bits.skip(1)?; // force integer mv
-                }
-            }
-            if order_hint {
-                bits.skip(3)?; // order hint bits
-            }
-        }
-        bits.skip(3)?; // superres, cdef, restoration
-
-        let high_bitdepth = bits.read(1)? != 0;
-        let twelve_bit = if profile == 2 && high_bitdepth { bits.read(1)? != 0 } else { false };
-        let monochrome = if profile == 1 { false } else { bits.read(1)? != 0 };
-        let (mut primaries, mut transfer, mut matrix) = (2u32, 2u32, 2u32);
-        if bits.read(1)? != 0 {
-            primaries = bits.read(8)?;
-            transfer = bits.read(8)?;
-            matrix = bits.read(8)?;
-        }
-        let (mut subsampling_x, mut subsampling_y) = (false, false);
-        let mut chroma_sample_position = 0;
-        if monochrome {
-            let _range = bits.read(1)?;
-            subsampling_x = true;
-            subsampling_y = true;
-        } else if !(primaries == 1 && transfer == 13 && matrix == 0) {
-            let _range = bits.read(1)?;
-            match profile {
-                0 => {
-                    subsampling_x = true;
-                    subsampling_y = true;
-                }
-                1 => {}
-                _ if twelve_bit => {
-                    subsampling_x = bits.read(1)? != 0;
-                    subsampling_y = subsampling_x && bits.read(1)? != 0;
-                }
-                _ => {
-                    subsampling_x = true;
-                }
-            }
-            if subsampling_x && subsampling_y {
-                chroma_sample_position = bits.read(2)? as u8;
-            }
-        }
-        Some(Av1Fields {
-            profile,
-            seq_level_idx_0: level,
-            seq_tier_0: tier,
-            high_bitdepth,
-            twelve_bit,
-            monochrome,
-            subsampling_x,
-            subsampling_y,
-            chroma_sample_position,
-        })
-    }
-}
-
-struct Bits<'a> {
-    data: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Bits<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        Bits { data, at: 0 }
-    }
-
-    fn read(&mut self, count: u32) -> Option<u32> {
-        let mut value = 0u32;
-        for _ in 0..count {
-            let byte = *self.data.get(self.at / 8)?;
-            value = (value << 1) | u32::from((byte >> (7 - self.at % 8)) & 1);
-            self.at += 1;
-        }
-        Some(value)
-    }
-
-    fn skip(&mut self, count: u32) -> Option<()> {
-        self.at = self.at.checked_add(count as usize)?;
-        (self.at <= self.data.len() * 8).then_some(())
-    }
-
-    /// AV1's unsigned variable-length code.
-    fn uvlc(&mut self) -> Option<u32> {
-        let mut zeros = 0u32;
-        while self.read(1)? == 0 {
-            zeros += 1;
-            if zeros >= 32 {
-                return None;
-            }
-        }
-        let rest = self.read(zeros)?;
-        Some((1u32 << zeros) - 1 + rest)
-    }
 }
 
 fn sample<'a>(finder: &Finder<'_>, codec: Codec, data: &[u8], output: &'a mut Vec<u8>) -> Result<&'a [u8], String> {
     if codec == Codec::Av1 {
-        if data.is_empty() {
+        // AV1 packets are already low-overhead OBUs, but MP4 keeps the temporal delimiter out of
+        // its samples (and start codes, if a driver writes them, have no place there either).
+        let sample = av1_without_delimiters(data).unwrap_or_else(|| data.to_vec());
+        if sample.is_empty() {
             return Err("video packet has no sample data".into());
         }
-        // AV1 packets are already low-overhead OBUs, the samples MP4 stores.
         output.clear();
-        output.extend_from_slice(data);
+        output.extend_from_slice(&sample);
         return Ok(output);
     }
     let mut start = finder.find(data).filter(|&at| at <= 1).ok_or("expected an Annex B video packet")? + 3;
@@ -575,11 +354,16 @@ mod tests {
     }
 
     #[test]
-    fn av1_packets_are_samples_as_they_are() {
-        let packet = [0x12u8, 0x00, 0x32, 0x02, 0xAA, 0xBB];
+    fn av1_samples_keep_their_obus_but_not_the_temporal_delimiter() {
         let mut output = vec![9, 9, 9];
-        let sample = sample(&Finder::new(b"\x00\x00\x01"), Codec::Av1, &packet, &mut output).unwrap();
-        assert_eq!(sample, packet);
-        assert_eq!(output, packet);
+        let packet = [0x12u8, 0x00, 0x32, 0x02, 0xAA, 0xBB];
+        let without = sample(&Finder::new(b"\x00\x00\x01"), Codec::Av1, &packet, &mut output).unwrap();
+        assert_eq!(without, [0x32, 0x02, 0xAA, 0xBB]);
+        assert_eq!(output, [0x32, 0x02, 0xAA, 0xBB]);
+
+        let started = [0x00u8, 0x00, 0x01, 0x12, 0x00, 0x32, 0x02, 0xAA, 0xBB];
+        let without = sample(&Finder::new(b"\x00\x00\x01"), Codec::Av1, &started, &mut output).unwrap();
+        assert_eq!(without, [0x32, 0x02, 0xAA, 0xBB], "start codes go too");
+        assert!(sample(&Finder::new(b"\x00\x00\x01"), Codec::Av1, &[0x12, 0x00], &mut output).is_err(), "nothing left");
     }
 }

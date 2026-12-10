@@ -723,7 +723,8 @@ fn long_fixture(name: &str, encoder: &str, secs: u32) -> PathBuf {
     let sound = format!("sine=frequency=440:sample_rate=48000:duration={secs}");
     let args = [
         "-y", "-v", "error", "-f", "lavfi", "-i", &video, "-f", "lavfi", "-i", &sound, "-map", "0", "-map", "1", "-c:v", encoder,
-        "-g", "120", "-bf", "0", "-b:v", "12M", "-pix_fmt", "yuv420p", "-tag:v", if encoder.starts_with("hevc") { "hvc1" } else { "avc1" },
+        "-g", "120", "-bf", "0", "-b:v", "12M", "-pix_fmt", "yuv420p", "-tag:v",
+        if encoder.starts_with("hevc") { "hvc1" } else if encoder.starts_with("av1") { "av01" } else { "avc1" },
         "-c:a", "aac", "-b:a", "192k", &p,
     ];
     tool("ffmpeg", &args);
@@ -898,6 +899,12 @@ fn an_h264_smart_cut_starts_on_its_frame_and_copies_the_rest() {
 #[ignore = "needs ffmpeg with nvenc, ffprobe and windows' hevc codecs; writes and deletes big files (GLINT_TEST_DIR)"]
 fn an_hevc_smart_cut_starts_on_its_frame_and_copies_the_rest() {
     smart_cut("hevc", "hevc_nvenc");
+}
+
+#[test]
+#[ignore = "needs ffmpeg with nvenc, ffprobe and windows' av1 codecs; writes and deletes big files (GLINT_TEST_DIR)"]
+fn an_av1_smart_cut_starts_on_its_frame_and_copies_the_rest() {
+    smart_cut("av1", "av1_nvenc");
 }
 
 #[test]

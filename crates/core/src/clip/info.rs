@@ -11,8 +11,8 @@ pub struct Track {
 /// Why a copy of the video can't start on any frame, so it starts on the keyframe before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Snap {
-    /// Not h.264 or hevc as windows' encoders write them (8-bit 4:2:0, progressive, a profile they
-    /// know), so nothing here can encode a start that fits the rest.
+    /// Not h.264, hevc or av1 as windows' encoders write them (8-bit 4:2:0, progressive, a profile
+    /// they know), so nothing here can encode a start that fits the rest.
     Setup,
     /// Its frames are stored out of order (b-frames).
     Reordered,

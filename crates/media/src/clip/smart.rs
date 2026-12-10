@@ -13,7 +13,7 @@ use glint_core::clip::nal;
 use glint_core::log::log;
 use glint_core::record::Codec;
 use windows::Win32::Media::MediaFoundation::*;
-use windows::core::{GUID, HSTRING};
+use windows::core::{GUID, HSTRING, Interface};
 
 use super::media::{self, Got, Gpu, attributes, pack};
 use super::trim::Progress;
@@ -102,7 +102,7 @@ pub(super) struct Recorded {
 }
 
 impl Recorded {
-    /// Stream `video` of `reader`, `native`, when it's h.264 or hevc an encoder here can match.
+    /// Stream `video` of `reader`, `native`, when it's h.264, hevc or av1 an encoder here can match.
     pub(super) fn of(reader: &IMFSourceReader, video: u32, native: &IMFMediaType) -> Result<Recorded, String> {
         let (codec, sets) = sets_of(reader, video, native)?;
         let setup = nal::setup(codec, &annex_b(&sets)).ok_or("a codec setup no encoder here matches")?;
@@ -152,7 +152,8 @@ fn sets_of(reader: &IMFSourceReader, video: u32, native: &IMFMediaType) -> Resul
 
 /// `sample` (Annex B) with `sets` in-band, as a new keyframe sample at the same time. They're hidden
 /// from media foundation's mp4 sink, which takes parameter sets out of the samples; once the file is
-/// written, [`glint_core::clip::index::reveal_sets`] brings them back.
+/// written, [`glint_core::clip::index::reveal_sets`] brings them back. av1 has no such hiding: its
+/// sequence header before the frame is a sample as it is, so nothing needs revealing.
 pub(super) fn with_sets(codec: Codec, sample: &IMFSample, sets: &[Vec<u8>]) -> Result<IMFSample, String> {
     let data = bytes(sample)?;
     let hidden: Vec<Vec<u8>> = sets.iter().map(|s| nal::hide(codec, s)).collect();
@@ -173,8 +174,44 @@ pub(super) fn with_sets(codec: Codec, sample: &IMFSample, sets: &[Vec<u8>]) -> R
     Ok(out)
 }
 
-/// Whether `sample` (Annex B) is an IDR picture, which the copy can follow a new start with.
+/// `sample` (av1) with `sets`, a sequence header, in front when they differ from what the file's
+/// `av1C` says, and its temporal delimiter OBUs dropped. The sample keeps its own time, decode
+/// order and clean point; it comes back as it was when there's nothing to change.
+pub(super) fn av1_sample(sample: &IMFSample, sets: &[Vec<u8>]) -> Result<IMFSample, String> {
+    let data = bytes(sample)?;
+    let clean = nal::av1_without_delimiters(&data);
+    if sets.is_empty() && clean.is_none() {
+        return Ok(sample.clone());
+    }
+    let mut out_data = Vec::new();
+    for s in sets {
+        out_data.extend_from_slice(s);
+    }
+    out_data.extend_from_slice(clean.as_deref().unwrap_or(&data));
+    let out = sample_of(&out_data)?;
+    unsafe {
+        if let Ok(t) = sample.GetSampleTime() {
+            out.SetSampleTime(t).ctx("SetSampleTime")?;
+        }
+        if let Ok(d) = sample.GetSampleDuration() {
+            out.SetSampleDuration(d).ctx("SetSampleDuration")?;
+        }
+        if let Ok(dts) = sample.GetUINT64(&MFSampleExtension_DecodeTimestamp) {
+            out.SetUINT64(&MFSampleExtension_DecodeTimestamp, dts).ctx("dts")?;
+        }
+        if let Ok(clean) = sample.GetUINT32(&MFSampleExtension_CleanPoint) {
+            out.SetUINT32(&MFSampleExtension_CleanPoint, clean).ctx("CleanPoint")?;
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `sample` is one the copy can follow a new start with: an IDR picture (h.264, hevc), or a
+/// keyframe media foundation marks clean (av1).
 pub(super) fn starts_anew(codec: Codec, sample: &IMFSample) -> Result<bool, String> {
+    if codec == Codec::Av1 {
+        return Ok(unsafe { sample.GetUINT32(&MFSampleExtension_CleanPoint) }.is_ok_and(|v| v != 0));
+    }
     Ok(nal::starts_anew(codec, &bytes(sample)?))
 }
 
@@ -255,6 +292,7 @@ fn encode(
     let codec = rec.codec;
     let file = temp();
     let mut times = Vec::new();
+    let encoder_sets;
     unsafe {
         let reader = media::open(src, gpu)?;
         media::video_only(&reader, MFVideoFormat_NV12, info.size)?;
@@ -301,12 +339,20 @@ fn encode(
         if let Some((t, s)) = held {
             put(t, to - t, &s)?;
         }
+        encoder_sets = output_sets(&writer, stream, codec);
         writer.Finalize().ctx("IMFSinkWriter::Finalize")?;
     }
     if times.is_empty() {
         return Err("no frames to encode at the cut".into());
     }
-    let (encoded, new_sets) = read_back(&file.0, codec)?;
+    let (encoded, mut new_sets) = read_back(&file.0, codec)?;
+    if new_sets.is_empty() {
+        // an av1 encoder may keep its sequence header in its output type alone
+        new_sets = encoder_sets;
+    }
+    if new_sets.is_empty() {
+        return Err("the encoded cut has no parameter sets".into());
+    }
     if encoded.len() != times.len() {
         return Err(format!("{} frames went into the encoder and {} came out", times.len(), encoded.len()));
     }
@@ -338,16 +384,29 @@ fn read_back(file: &Path, codec: Codec) -> Result<(Vec<IMFSample>, Sets), String
             out.push(sample);
         }
         let first = bytes(out.first().ok_or("the encoder wrote nothing")?)?;
-        if !first.starts_with(&[0, 0]) {
+        if codec != Codec::Av1 && !first.starts_with(&[0, 0]) {
             return Err("the encoded cut isn't an annex b stream".into());
         }
         let header = blob(&native, &MF_MT_MPEG_SEQUENCE_HEADER);
-        let from = if header.is_empty() { &first } else { &header };
-        let sets: Sets = nal::parameter_sets(codec, from).into_iter().map(<[u8]>::to_vec).collect();
+        let mut sets: Sets = nal::parameter_sets(codec, &header).into_iter().map(<[u8]>::to_vec).collect();
         if sets.is_empty() {
-            return Err("the encoded cut has no parameter sets".into());
+            sets = nal::parameter_sets(codec, &first).into_iter().map(<[u8]>::to_vec).collect();
         }
         Ok((out, sets))
+    }
+}
+
+/// The parameter sets of the stream `stream`'s encoder writes, from the type the writer settled on
+/// (an av1 encoder may keep its sequence header there alone).
+unsafe fn output_sets(writer: &IMFSinkWriter, stream: u32, codec: Codec) -> Sets {
+    unsafe {
+        let mut handler = std::ptr::null_mut();
+        if writer.GetServiceForStream(stream, &GUID::zeroed(), &IMFMediaTypeHandler::IID, &mut handler).is_err() {
+            return Vec::new();
+        }
+        let handler = IMFMediaTypeHandler::from_raw(handler);
+        let Ok(t) = handler.GetCurrentMediaType() else { return Vec::new() };
+        nal::parameter_sets(codec, &blob(&t, &MF_MT_MPEG_SEQUENCE_HEADER)).into_iter().map(<[u8]>::to_vec).collect()
     }
 }
 
