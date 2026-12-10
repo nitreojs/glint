@@ -23,7 +23,7 @@ use windows::core::{HSTRING, w};
 use glint_shell::afterglow::MAIN_CLASS;
 
 use crate::app::{AMBER, BUILD, WM_HOTKEY_PAUSE, WM_PREVIEW_NOTE, WM_RELOAD};
-use crate::config::{APP, Config, LENGTHS, MEMORY_CAPS, NAMES, Place, default_output_dir};
+use crate::config::{APP, Config, LENGTHS, MEMORY_CAPS, MIN_MEMORY_MB, NAMES, Place, default_output_dir};
 
 pub const SETTINGS_ARG: &str = "--settings";
 pub const TITLE: &str = "afterglow settings";
@@ -75,6 +75,9 @@ pub struct Settings {
     audio: AudioEditor,
     /// The tray app's update status.
     updater: Updater,
+    /// The memory field is open to type a cap of one's own, and what's typed there.
+    custom_memory: bool,
+    memory_text: String,
 }
 
 /// A monitor the buffer can keep: what the dropdown calls it, its number in [`Config::monitor`],
@@ -103,6 +106,11 @@ fn memory_label(mb: u32) -> String {
         m if m >= 1024 && m % 1024 == 0 => format!("{} GB", m / 1024),
         m => format!("{m} MB"),
     }
+}
+
+/// The cap a typed memory field means: whole MB, at least as much as a config may hold.
+fn typed_memory(text: &str) -> Option<u32> {
+    text.parse().ok().filter(|&mb| mb >= MIN_MEMORY_MB)
 }
 
 /// `bytes` as the memory cap counts them: MB (tens of them past 100) or GB.
@@ -166,6 +174,8 @@ impl Settings {
             (media::has_decoder(MFVideoFormat_HEVC), media::has_decoder(MFVideoFormat_AV1))
         };
         let audio = AudioEditor::default();
+        let custom_memory = !MEMORY_CAPS.contains(&cfg.max_memory_mb);
+        let memory_text = cfg.max_memory_mb.to_string();
         Settings {
             saved: cfg.clone(),
             cfg,
@@ -178,6 +188,8 @@ impl Settings {
             plays_av1,
             audio,
             updater,
+            custom_memory,
+            memory_text,
         }
     }
 
@@ -272,7 +284,7 @@ impl Settings {
             });
         });
         let current = Some(self.cfg.quality).filter(|q| self.cfg.bitrate == 0 && PRESETS.iter().any(|(p, _)| p == q));
-        let (average, busy) = self.cfg.rate(size, hz);
+        let (average, _) = self.cfg.rate(size, hz);
         let minute = size_label(average * 60.0);
         let text = match self.cfg.bitrate {
             0 => format!("≈ {minute} a minute in busy games"),
@@ -285,11 +297,52 @@ impl Settings {
             }
             self.cfg.quality = q;
         }
-        let caps = with_current(&MEMORY_CAPS, self.cfg.max_memory_mb);
-        let labels: Vec<String> = caps.iter().map(|&m| memory_label(m)).collect();
-        let options: Vec<(u32, &str)> = caps.iter().copied().zip(labels.iter().map(String::as_str)).collect();
+        self.memory_row(ui, look);
+    }
+
+    /// The cap on the buffer: presets, or a number of MB typed in.
+    fn memory_row(&mut self, ui: &mut Ui, look: &Look) {
+        let p = look.p;
+        let (size, hz) = (self.screen().size, self.screen().hz);
+        let (average, busy) = self.cfg.rate(size, hz);
         row(ui, look, "memory", 7.0, |ui| {
-            widgets::segmented(ui, look, &mut self.cfg.max_memory_mb, &options, None);
+            let labels: Vec<String> = MEMORY_CAPS.iter().map(|&m| memory_label(m)).collect();
+            let mut options: Vec<(Option<u32>, &str)> = MEMORY_CAPS
+                .iter()
+                .copied()
+                .zip(labels.iter().map(String::as_str))
+                .map(|(m, label)| (Some(m), label))
+                .collect();
+            options.push((None, "custom"));
+            let preset = MEMORY_CAPS.contains(&self.cfg.max_memory_mb);
+            let mut pick = (!self.custom_memory && preset).then_some(self.cfg.max_memory_mb);
+            if widgets::segmented(ui, look, &mut pick, &options, None).changed() {
+                self.custom_memory = pick.is_none();
+                if let Some(mb) = pick {
+                    self.cfg.max_memory_mb = mb;
+                    self.memory_text = mb.to_string();
+                } else {
+                    self.memory_text = self.cfg.max_memory_mb.to_string();
+                }
+            }
+            // the chosen preset stays chosen while a field of one's own is typed in
+            let custom = self.custom_memory;
+            widgets::reveal(ui, Id::unique("custom-memory"), custom, |ui| {
+                let typed = typed_memory(&self.memory_text).is_none();
+                let field = widgets::text_field(ui, look, &mut self.memory_text, "1024", typed);
+                if field.changed() {
+                    self.memory_text.retain(|c| c.is_ascii_digit());
+                    if let Some(mb) = typed_memory(&self.memory_text) {
+                        self.cfg.max_memory_mb = mb;
+                    }
+                } else if !field.has_focus() {
+                    // a reset or a revert shows its own cap again
+                    self.memory_text = self.cfg.max_memory_mb.to_string();
+                }
+                if typed_memory(&self.memory_text).is_none() {
+                    hint(ui, format!("type a whole number of MB, at least {MIN_MEMORY_MB}"), p.warn);
+                }
+            });
             let cap = self.cfg.max_memory_mb as f64 * 1_048_576.0;
             let (least, most) = (cap / busy, cap / average);
             let holds = match human_duration(least) {
@@ -475,6 +528,10 @@ impl Pages for Settings {
             }
             Page::About => {}
         }
+        if page == Page::Video {
+            self.custom_memory = false;
+            self.memory_text = d.max_memory_mb.to_string();
+        }
     }
 
     fn show(&mut self, page: Page, ui: &mut Ui, look: &Look) {
@@ -495,7 +552,9 @@ impl Pages for Settings {
     }
 
     fn can_save(&self) -> bool {
-        !self.keys.listening() && glint_core::naming::pattern_problem(&self.cfg.file_name).is_none()
+        !self.keys.listening()
+            && glint_core::naming::pattern_problem(&self.cfg.file_name).is_none()
+            && (!self.custom_memory || typed_memory(&self.memory_text).is_some())
     }
 
     fn save(&mut self) -> bool {
@@ -515,6 +574,8 @@ impl Pages for Settings {
 
     fn revert(&mut self) {
         self.cfg = self.saved.clone();
+        self.custom_memory = !MEMORY_CAPS.contains(&self.cfg.max_memory_mb);
+        self.memory_text = self.cfg.max_memory_mb.to_string();
     }
 
     fn leave(&mut self) {
@@ -644,7 +705,8 @@ mod tests {
                 time: Some(*time),
                 ..Default::default()
             };
-            let _ = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+            let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+            out.textures_delta.clear();
         }
     }
 
@@ -694,6 +756,52 @@ mod tests {
     }
 
     #[test]
+    fn the_memory_cap_offers_256_and_a_field_of_your_own() {
+        use egui::accesskit::Role;
+        assert!(MEMORY_CAPS.contains(&256));
+        assert_eq!(typed_memory("256"), Some(256));
+        assert_eq!(typed_memory("64"), Some(64));
+        assert_eq!(typed_memory("63"), None, "less than a config may hold");
+        assert_eq!(typed_memory("1 024"), None);
+        assert_eq!(typed_memory(""), None);
+
+        // a cap typed into config.toml shows in its own field, not on a preset
+        let typed = Config { max_memory_mb: 300, ..Config::default() };
+        let mut app = Frame::new(Settings::new(typed, None, no_updates()), (WINDOW, WINDOW));
+        assert!(app.pages.custom_memory);
+        assert_eq!(app.pages.memory_text, "300");
+        app.go(Page::Video);
+        let ctx = egui::Context::default();
+        fonts(&ctx);
+        ctx.enable_accesskit();
+        let mut time = 0.0;
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut tree = Vec::new();
+        for _ in 0..30 {
+            time += 0.016;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(WINDOW[0], WINDOW[1]))),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+            tree = out.platform_output.accesskit_update.take().map(|u| u.nodes).unwrap_or_default();
+            out.textures_delta.clear();
+        }
+        let named = |role, text: &str| tree.iter().any(|(_, n)| n.role() == role && (n.label() == Some(text) || n.value() == Some(text)));
+        for option in ["256 MB", "512 MB", "1 GB", "2 GB", "4 GB", "custom"] {
+            assert!(named(Role::RadioButton, option), "{option}");
+        }
+        assert!(tree.iter().any(|(_, n)| n.role() == Role::TextInput && n.value() == Some("300")), "the typed cap shows in its field");
+
+        app.pages.memory_text = "3".into();
+        assert!(!app.pages.can_save(), "a cap under the minimum can't be saved");
+        app.pages.reset(Page::Video);
+        assert!(!app.pages.custom_memory, "a reset goes back to a preset");
+        assert_eq!(app.pages.memory_text, "1024");
+    }
+
+    #[test]
     fn the_updates_page_counts_resets_and_shows_the_status() {
         use glint_core::config::UpdateMode;
         use glint_core::update::status::{State, Status};
@@ -723,6 +831,7 @@ mod tests {
             };
             let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
             tree = out.platform_output.accesskit_update.take().map(|u| u.nodes).unwrap_or_default();
+            out.textures_delta.clear();
         }
         let named = |role, text: &str| tree.iter().any(|(_, n)| n.role() == role && (n.label() == Some(text) || n.value() == Some(text)));
         use egui::accesskit::Role;
