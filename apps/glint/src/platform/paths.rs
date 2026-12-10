@@ -3,11 +3,11 @@ use std::path::{Path, PathBuf};
 use glint_core::config::{Config, pinned_output_dir};
 use glint_core::history::Kind;
 use glint_core::log::log;
-use glint_core::naming::{self, Naming, Subject};
+use glint_core::naming::Subject;
 use glint_core::paths::app_dir;
 use glint_shell::explorer::{documents, videos};
 
-use glint_shell::time::date_time;
+pub(crate) use crate::output::unused;
 
 /// Migrations already done, one name per line.
 const MIGRATED: &str = "migrated";
@@ -28,36 +28,8 @@ fn user_folder(name: &str) -> PathBuf {
     std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(name)).unwrap_or_else(std::env::temp_dir)
 }
 
-/// The capture's file name for the settings' pattern, without its folders.
-pub(crate) fn file_name(cfg: &Config, kind: Kind, subject: Subject, ext: &str) -> String {
-    let (date, time) = date_time();
-    let path = naming::GLINT.expand(&cfg.file_name, &Naming { date: &date, time: &time, kind, subject });
-    format!("{}.{ext}", path.file_name().unwrap_or_default().to_string_lossy())
-}
-
-/// A new file in the output folder named by the settings' pattern, never overwriting; the
-/// folders the pattern makes are created.
-pub(crate) fn unique_path(cfg: &Config, kind: Kind, subject: Subject, ext: &str) -> PathBuf {
-    let (date, time) = date_time();
-    let named = naming::GLINT.expand(&cfg.file_name, &Naming { date: &date, time: &time, kind, subject });
-    let path = output_dir(cfg).join(format!("{}.{ext}", named.display()));
-    if let Some(dir) = path.parent()
-        && let Err(e) = std::fs::create_dir_all(dir)
-    {
-        log(&format!("can't create {}: {e}", dir.display()));
-    }
-    unused(path)
-}
-
-/// `path`, or `name_2.ext`, `name_3.ext`… next to it if it's taken.
-pub(crate) fn unused(path: PathBuf) -> PathBuf {
-    if !path.exists() {
-        return path;
-    }
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    (2..).map(|n| dir.join(format!("{stem}_{n}{ext}"))).find(|p| !p.exists()).expect("some number is free")
+pub(crate) fn unique_path(cfg: &Config, kind: Kind, subject: Subject<'_>, ext: &str) -> PathBuf {
+    crate::output::unique_path(|| output_dir(cfg), cfg, kind, subject, ext)
 }
 
 /// Since 0.2 the default folder is `<Documents>\glint`; who already has captures in

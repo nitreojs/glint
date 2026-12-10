@@ -3,6 +3,7 @@ pub mod clip;
 pub mod gallery;
 mod indicator;
 mod picker;
+mod output;
 pub mod platform;
 pub mod settings;
 mod shot;
