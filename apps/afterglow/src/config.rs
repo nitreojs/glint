@@ -14,10 +14,8 @@ use serde::Deserialize;
 pub const APP: &str = "afterglow";
 /// Lengths the settings offer, in seconds.
 pub const LENGTHS: [u32; 5] = [30, 60, 120, 300, 600];
-/// Memory caps the settings offer, in MB. av1 fits well under 256 in most games.
-pub const MEMORY_CAPS: [u32; 5] = [256, 512, 1024, 2048, 4096];
-/// The least the buffer can be capped at, in MB.
-pub const MIN_MEMORY_MB: u32 = 64;
+/// Memory caps the settings offer, in MB.
+pub const MEMORY_CAPS: [u32; 4] = [512, 1024, 2048, 4096];
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -138,8 +136,8 @@ impl Config {
         if self.audio_track_names.len() > MAX_TRACKS as usize {
             return Err(format!("audio_track_names has {} names, at most {MAX_TRACKS} fit", self.audio_track_names.len()));
         }
-        if self.max_memory_mb < MIN_MEMORY_MB {
-            return Err(format!("max_memory_mb must be at least {MIN_MEMORY_MB}, got {}", self.max_memory_mb));
+        if self.max_memory_mb < 64 {
+            return Err(format!("max_memory_mb must be at least 64, got {}", self.max_memory_mb));
         }
         Ok(())
     }
