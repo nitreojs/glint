@@ -1200,12 +1200,13 @@ impl ClipApp {
                 i.smooth_scroll_delta = egui::Vec2::ZERO;
             });
         }
+        let last_start = extent - span.min(extent) / 10;
         // playing past the view scrolls it along
         if playing && (now_t > start + span || now_t < start) {
             start = now_t - span / 10;
             touched = true;
         }
-        start = start.clamp(0, (extent - span).max(0));
+        start = start.clamp(0, last_start);
         if state.view.is_some() || touched {
             state.view = Some((start, span));
             state.easing = None;
@@ -2011,10 +2012,11 @@ impl ClipApp {
         }
 
         // the scrollbar, when zoomed in
-        if span < extent {
+        if span < extent || start > 0 {
+            let scroll_len = (last_start + span) as f64;
             let w = bar.width();
             let thumb = Rect::from_x_y_ranges(
-                (bar.left() + (start as f64 / extent as f64) as f32 * w)..=(bar.left() + ((start + span) as f64 / extent as f64) as f32 * w),
+                (bar.left() + (start as f64 / scroll_len) as f32 * w)..=(bar.left() + ((start + span) as f64 / scroll_len) as f32 * w),
                 (bar.top() + 2.0)..=(bar.bottom() - 2.0),
             );
             let resp = ui.interact(bar, Id::unique("clip-strip-scroll"), Sense::click_and_drag());
@@ -2025,8 +2027,8 @@ impl ClipApp {
                     state.scrolling = Some(if thumb.contains(at) { at.x - thumb.left() } else { thumb.width() / 2.0 });
                 }
                 if let (true, Some(grab)) = (resp.dragged() || resp.clicked(), state.scrolling.or(Some(thumb.width() / 2.0))) {
-                    let left = ((at.x - grab - bar.left()) / w) as f64 * extent as f64;
-                    let s = (left as i64).clamp(0, extent - span);
+                    let left = ((at.x - grab - bar.left()) / w) as f64 * scroll_len;
+                    let s = (left as i64).clamp(0, last_start);
                     state.view = Some((s, span));
                 }
             }
@@ -2063,7 +2065,8 @@ impl ClipApp {
         // a double-clicked clip fills the view, a little room either side
         if let Some((at, len)) = fit_clip {
             let pad = len / 20;
-            state.view = Some(((at - pad).max(0), (len + 2 * pad).max(MIN_SPAN)));
+            let span = (len + 2 * pad).max(MIN_SPAN);
+            state.view = Some(((at - pad).clamp(0, (extent - span).max(0)), span));
         }
         if let Some((i, hidden)) = hide {
             self.change_project(|pr| pr.set_hidden(i, hidden));

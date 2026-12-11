@@ -1820,6 +1820,27 @@ fn s_splits_the_clip_under_the_playhead_into_two_with_several_videos() {
 }
 
 #[test]
+fn zooming_back_in_with_space_on_the_right_keeps_the_time_under_the_pointer() {
+    let mut h = Harness::new(1);
+    h.add_video("second.mp4", 10, 1);
+    let pointer = h.widget("clip-strip-ruler").center();
+    h.wheel(pointer, -3.0);
+    let (left, wide) = h.strip_view().unwrap();
+    let anchor = left + wide / 2;
+    let end = 52 * SECOND;
+    assert!(anchor < end && wide > end);
+    for steps in [1.0, 3.0] {
+        h.wheel(pointer, steps);
+        let (start, span) = h.strip_view().unwrap();
+        assert!(start > 0 && start + span > end);
+        assert!((start + span / 2 - anchor).abs() < SECOND / 1000);
+    }
+    let bar = h.widget("clip-strip-scroll");
+    h.click(bar.left_center() + vec2(1.0, 0.0));
+    assert_eq!(h.strip_view().unwrap().0, 0);
+}
+
+#[test]
 fn the_strip_zooms_out_past_the_project_and_fit_brings_it_back() {
     let mut h = Harness::new(1);
     h.add_video("second.mp4", 10, 1);
