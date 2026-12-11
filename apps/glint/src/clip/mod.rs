@@ -1430,13 +1430,11 @@ impl eframe::App for ClipApp {
         let line_h = if own_line { timeline::height(lanes, lane, clicks, keys) } else { -GAP };
         let hint = Rect::from_min_max(pos2(main.left(), main.bottom() - HINT_H), main.max);
         let line = Rect::from_min_max(pos2(main.left(), hint.top() - GAP - line_h), pos2(main.right(), hint.top() - GAP));
-        // with several videos the timeline takes an editor's share of the height (dragged to suit),
-        // the preview the rest
+        // the timeline takes the height its top edge was dragged to, the preview the rest
         let room_h = main.height() - FILE_H - HINT_H - 3.0 * GAP;
-        let strip_h = match (self.strip_height(), self.timeline_share()) {
-            // its share, but never more than its tracks fill: the preview has the rest
-            (h, Some(share)) if !own_line => (room_h * share).min(self.strip_max_height()).max(h).min(room_h - 120.0),
-            (h, _) => h,
+        let strip_h = match self.timeline_share() {
+            _ if own_line => 0.0,
+            share => share.map_or(self.strip_height(), |share| room_h * share).min(room_h - 120.0).max(self.strip_min_height()),
         };
         let strip = Rect::from_min_max(pos2(main.left(), line.top() - GAP - strip_h), pos2(main.right(), line.top() - GAP));
         let above = if strip_h > 0.0 { strip.top() } else { line.top() };
