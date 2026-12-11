@@ -1536,26 +1536,28 @@ impl ClipApp {
                 let Some(j) = rows.iter().position(|n| n == lane.name(&info.tracks)) else { continue };
                 let r = sound_row(j);
                 let block = Rect::from_min_max(pos2(x_of(c.at), r.top()), pos2(x_of(c.end()).max(x_of(c.at) + 4.0), r.bottom()));
+                let peaks = lane.source.and_then(|track| {
+                    if editor_source == Some(c.source) { editor_peaks.get(track) } else { state.peaks.get(c.source)?.get(track) }
+                }).filter(|p| !p.is_empty());
+                if on && let Some(track) = lane.source {
+                    for (shown, span, piece) in &trimmed_off {
+                        let ghost = Rect::from_x_y_ranges(x_of(shown.start)..=x_of(shown.end), r.y_range()).intersect(area);
+                        if !ghost.is_positive() {
+                            continue;
+                        }
+                        lanes.rect_filled(ghost, CornerRadius::same(4), p.ctl);
+                        if let Some(peaks) = peaks {
+                            let wave = Waveform::new(&ctx, look, Id::unique(("clip-sound-ghost", c.key, k)), WAVES[track % WAVES.len()], lane.volume, lane.muted);
+                            wave.paint(&lanes.with_clip_rect(ghost.shrink(1.0)), ghost, peaks, |x| source_in(*span, *piece, t_of(x)), &lane.gains);
+                        }
+                        lanes.rect_filled(ghost, CornerRadius::same(4), TRIMMED_SHADE);
+                    }
+                }
                 if !block.intersects(area) {
                     continue;
                 }
                 if on {
                     handles.push(block);
-                    if let Some(track) = lane.source {
-                        let peaks = if editor_source == Some(c.source) { editor_peaks.get(track) } else { state.peaks.get(c.source).and_then(|p| p.get(track)) };
-                        for (shown, span, piece) in &trimmed_off {
-                            let ghost = Rect::from_x_y_ranges(x_of(shown.start)..=x_of(shown.end), r.y_range()).intersect(area);
-                            if !ghost.is_positive() {
-                                continue;
-                            }
-                            lanes.rect_filled(ghost, CornerRadius::same(4), p.ctl);
-                            if let Some(peaks) = peaks.filter(|p| !p.is_empty()) {
-                                let wave = Waveform::new(&ctx, look, Id::unique(("clip-sound-ghost", c.key, k)), WAVES[track % WAVES.len()], lane.volume, lane.muted);
-                                wave.paint(&lanes.with_clip_rect(ghost.shrink(1.0)), ghost, peaks, |x| source_in(*span, *piece, t_of(x)), &lane.gains);
-                            }
-                            lanes.rect_filled(ghost, CornerRadius::same(4), TRIMMED_SHADE);
-                        }
-                    }
                 }
                 let resp = ui.interact(block, Id::unique(("clip-sound-block", c.key, k)), Sense::click_and_drag());
                 let resp = if shift { resp.on_hover_cursor(CursorIcon::Grab) } else { resp };
@@ -1599,8 +1601,6 @@ impl ClipApp {
                     lanes.rect_stroke(block, CornerRadius::same(4), Stroke::new(1.0, p.line2.gamma_multiply(fade)), StrokeKind::Inside);
                 }
                 let inner = lanes.with_clip_rect(block.intersect(area).shrink(1.0));
-                let peaks = if editor_source == Some(c.source) { editor_peaks.get(track) } else { state.peaks.get(c.source).and_then(|p| p.get(track)) };
-                let peaks = peaks.filter(|p| !p.is_empty());
                 let wave = Waveform::new(&ctx, look, Id::unique(("clip-sound-wave", c.key, k)), WAVES[track % WAVES.len()], lane.volume, lane.muted);
                 let quiet = held.as_ref().filter(|d| d.key == c.key && d.lane == k).map(|d| d.range);
                 // flat at 100 % the line only hints; it says how much once it moves

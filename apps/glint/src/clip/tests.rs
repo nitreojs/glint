@@ -43,6 +43,7 @@ struct Harness {
     rects: Vec<(Rect, Color32)>,
     /// Pictures drawn (textured rects), where they show.
     images: Vec<Rect>,
+    meshes: Vec<Rect>,
     lines: Vec<[Pos2; 2]>,
     /// Files held over the window, every frame, as winit reports a drag.
     hovered: Vec<PathBuf>,
@@ -85,6 +86,7 @@ impl Harness {
             time: 0.0,
             texts: Vec::new(),
             images: Vec::new(),
+            meshes: Vec::new(),
             rects: Vec::new(),
             lines: Vec::new(),
             hovered: Vec::new(),
@@ -137,6 +139,14 @@ impl Harness {
                 _ => None,
             })
             .filter(|r| r.is_positive())
+            .collect();
+        self.meshes = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Mesh(m) if m.texture_id == egui::TextureId::default() && !m.is_empty() => Some(c.clip_rect),
+                _ => None,
+            })
             .collect();
         self.lines = out
             .shapes
@@ -2544,6 +2554,27 @@ fn the_open_clips_red_edges_trim_it_from_any_of_its_rows_and_mute_all_takes_ever
     assert_eq!(h.muted(), [true, true]);
     h.click(h.at("unmute all"));
     assert_eq!(h.muted(), [false, false]);
+}
+
+#[test]
+fn trimmed_waveforms_stay_visible_with_the_whole_kept_clip_offscreen() {
+    let mut h = Harness::opened(info(2, None, None), Some(index(2)));
+    h.app.strip_single = true;
+    h.app.peaks = vec![vec![128; (42 * SECOND / wave::BUCKET) as usize]; 2];
+    h.settle();
+    let key = h.app.project.as_ref().unwrap().current_for_tests();
+    let block = h.widget(("clip-block", key));
+    let start = pos2(block.left() + 2.0, block.center().y);
+    h.drag(start, block.center());
+    let kept = h.widget(("clip-block", key));
+    h.wheel(pos2(block.left() + 4.0, kept.center().y), 24.0);
+    let (left, span) = h.strip_view().unwrap();
+    assert!(left + span < h.project_clip(0).at);
+    for name in ["desktop", "spotifast.exe"] {
+        let row = h.sound_row(name);
+        assert!(h.rects.iter().any(|(r, fill)| *fill == tracks::TRIMMED_SHADE && r.contains(row.center())));
+        assert!(h.meshes.iter().any(|r| r.contains(row.center()) && r.width() > row.width() * 0.9 && r.height() <= row.height()), "{name}");
+    }
 }
 
 #[test]
