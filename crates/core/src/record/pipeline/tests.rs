@@ -442,15 +442,11 @@ impl AudioInput for FakeAudio {
         self.gain
     }
 
-    fn watches(&self) -> bool {
-        false
-    }
-
     fn start(&mut self, _: &mut Vec<String>) {
         self.started = true;
     }
 
-    fn read(&mut self, _: i64, _: &mut Vec<String>) {}
+    fn read(&mut self, _: i64) {}
 
     fn rescan(_: &mut [Self], _: i64) {}
 

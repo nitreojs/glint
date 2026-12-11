@@ -1,3 +1,4 @@
+use std::cell::LazyCell;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -33,7 +34,8 @@ struct Client {
 }
 
 enum Target {
-    Endpoint,
+    /// The chosen device, or without one the default device of `flow`, followed when it changes.
+    Device { flow: EDataFlow, chosen: Option<String>, opened: Option<String> },
     App { exe: String },
     DesktopExcept { exe: String },
 }
@@ -47,7 +49,8 @@ pub(super) struct Source {
     scratch: Vec<f32>,
     seen_app: bool,
     failed: Vec<u32>,
-    live: bool,
+    /// Why the device went away, until it's opened again.
+    lost: Option<String>,
 }
 
 // wasapi objects are free-threaded; after the move only the audio thread touches them.
@@ -59,26 +62,29 @@ unsafe fn open(cfg: &AudioSource) -> Result<Source, String> {
         let source = |name: String, target, clients: Vec<Client>| {
             let seen_app = !clients.is_empty();
             let (mix, scratch, failed) = (Mix::default(), Vec::new(), Vec::new());
-            Source { name, gain, target, clients, mix, scratch, seen_app, failed, live: true }
+            Source { name, gain, target, clients, mix, scratch, seen_app, failed, lost: None }
         };
         match cfg.kind {
             SourceKind::Desktop if !app_name(&cfg.exclude).is_empty() => {
                 let exe = app_name(&cfg.exclude);
                 let client = match roots(&processes(), &exe).first() {
                     Some(&pid) => process_loopback(pid, PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE),
-                    None => endpoint(eRender, None),
+                    None => device(eRender, None).map(|(client, _)| client),
                 };
                 let client = client.map_err(|e| format!("desktop audio unavailable: {e}"))?;
                 Ok(source(cfg.label(None), Target::DesktopExcept { exe }, vec![client]))
             }
             SourceKind::Desktop => {
-                let client = endpoint(eRender, None).map_err(|e| format!("desktop audio unavailable: {e}"))?;
-                Ok(source(cfg.label(None), Target::Endpoint, vec![client]))
+                let (client, opened) = device(eRender, None).map_err(|e| format!("desktop audio unavailable: {e}"))?;
+                let target = Target::Device { flow: eRender, chosen: None, opened };
+                Ok(source(cfg.label(None), target, vec![client]))
             }
             SourceKind::Mic => {
-                let id = (!cfg.device.is_empty()).then_some(cfg.device.as_str());
-                let (client, name) = mic(id).map_err(|e| format!("microphone unavailable: {e}"))?;
-                Ok(source(cfg.label(name.as_deref()), Target::Endpoint, vec![client]))
+                let chosen = (!cfg.device.is_empty()).then(|| cfg.device.clone());
+                let (client, opened) = device(eCapture, chosen.as_deref()).map_err(|e| format!("microphone unavailable: {e}"))?;
+                let label = microphones().0.into_iter().find(|m| Some(&m.id) == opened.as_ref()).map(|m| m.label);
+                let target = Target::Device { flow: eCapture, chosen, opened };
+                Ok(source(cfg.label(label.as_deref()), target, vec![client]))
             }
             SourceKind::App => {
                 let exe = app_name(&cfg.app);
@@ -104,30 +110,29 @@ unsafe fn open(cfg: &AudioSource) -> Result<Source, String> {
     }
 }
 
-/// the mic uses the console role: opening the communications device makes windows duck other sounds.
-unsafe fn mic(id: Option<&str>) -> Result<(Client, Option<String>), String> {
+/// The chosen device, or the default one of `flow`. The mic uses the console role: opening the
+/// communications device makes windows duck other sounds.
+unsafe fn find(flow: EDataFlow, chosen: Option<&str>) -> Result<IMMDevice, String> {
     unsafe {
         let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ctx("MMDeviceEnumerator")?;
-        let dev = match id {
-            Some(id) => en.GetDevice(&HSTRING::from(id)).ctx("the chosen microphone isn't connected")?,
-            None => en.GetDefaultAudioEndpoint(eCapture, eConsole).ctx("no default microphone")?,
-        };
-        let id = device_id(&dev);
-        let label = microphones().0.into_iter().find(|m| Some(&m.id) == id.as_ref()).map(|m| m.label);
-        Ok((endpoint(eCapture, Some(dev))?, label))
+        match chosen {
+            Some(id) => en.GetDevice(&HSTRING::from(id)).ctx("the chosen microphone isn't connected"),
+            None if flow == eCapture => en.GetDefaultAudioEndpoint(eCapture, eConsole).ctx("no default microphone"),
+            None => en.GetDefaultAudioEndpoint(flow, eConsole).ctx("no default playback device"),
+        }
     }
 }
 
-unsafe fn endpoint(flow: EDataFlow, dev: Option<IMMDevice>) -> Result<Client, String> {
+/// Opens [`find`]'s device: its client and its id.
+unsafe fn device(flow: EDataFlow, chosen: Option<&str>) -> Result<(Client, Option<String>), String> {
     unsafe {
-        let dev = match dev {
-            Some(d) => d,
-            None => {
-                let en: IMMDeviceEnumerator =
-                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ctx("MMDeviceEnumerator")?;
-                en.GetDefaultAudioEndpoint(flow, eConsole).ctx("no default playback device")?
-            }
-        };
+        let dev = find(flow, chosen)?;
+        Ok((endpoint(flow, &dev)?, device_id(&dev)))
+    }
+}
+
+unsafe fn endpoint(flow: EDataFlow, dev: &IMMDevice) -> Result<Client, String> {
+    unsafe {
         let flags = if flow == eRender { AUDCLNT_STREAMFLAGS_LOOPBACK } else { 0 };
         let client: IAudioClient = dev.Activate(CLSCTX_ALL, None).ctx("IMMDevice::Activate")?;
         let mix = client.GetMixFormat().ctx("IAudioClient::GetMixFormat")?;
@@ -254,10 +259,7 @@ impl Client {
 }
 
 impl Source {
-    unsafe fn drain(&mut self, origin: i64, issues: &mut Vec<String>) {
-        if !self.live {
-            return;
-        }
+    unsafe fn drain(&mut self, origin: i64) {
         let mut i = 0;
         while i < self.clients.len() {
             let c = &mut self.clients[i];
@@ -269,20 +271,53 @@ impl Source {
             let gone = self.clients.remove(i);
             self.failed.extend(gone.pid);
             if !matches!(self.target, Target::App { .. }) {
-                issues.push(format!("{} stopped: {}", self.name, e.message()));
-                self.live = false;
-                return;
+                self.lost = Some(e.message().to_string());
             }
         }
     }
 
-    unsafe fn follow(&mut self, procs: &[Proc], origin: i64) {
-        if !self.live {
+    /// Stops the clients after taking what they still hold, and records from `client` instead.
+    unsafe fn replace(&mut self, client: Client, origin: i64) {
+        for mut old in std::mem::take(&mut self.clients) {
+            unsafe {
+                let _ = old.read(origin, &mut self.mix, &mut self.scratch);
+                let _ = old.client.Stop();
+            }
+        }
+        self.clients.push(client);
+    }
+
+    /// Reopens a lost device, and moves a source following the default device to the new default.
+    unsafe fn reopen(&mut self, origin: i64) {
+        let Target::Device { flow, chosen, opened } = &self.target else { return };
+        let flow = *flow;
+        let chosen = chosen.clone();
+        let default = match chosen {
+            None => unsafe { find(flow, None) }.ok().and_then(|d| unsafe { device_id(&d) }),
+            Some(_) => None,
+        };
+        let moved = opened.is_some() && default.is_some() && default != *opened;
+        if !self.clients.is_empty() && !moved {
             return;
         }
+        let Ok((client, id)) = (unsafe { device(flow, chosen.as_deref()) }) else { return };
+        if unsafe { client.client.Start() }.is_err() {
+            return;
+        }
+        match self.lost.take() {
+            Some(_) => log(&format!("audio: {} is back", self.name)),
+            None => log(&format!("audio: {} moved to the new default device", self.name)),
+        }
+        unsafe { self.replace(client, origin) };
+        if let Target::Device { opened, .. } = &mut self.target {
+            *opened = id;
+        }
+    }
+
+    unsafe fn follow(&mut self, procs: &LazyCell<Vec<Proc>>, origin: i64) {
         unsafe {
             match &self.target {
-                Target::Endpoint => {}
+                Target::Device { .. } => self.reopen(origin),
                 Target::App { exe } => {
                     for pid in roots(procs, exe) {
                         if self.clients.iter().any(|c| c.pid == Some(pid)) || self.failed.contains(&pid) {
@@ -306,18 +341,27 @@ impl Source {
                     }
                 }
                 Target::DesktopExcept { exe } => {
-                    let Some(&pid) = roots(procs, exe).first() else { return };
-                    if self.clients.iter().any(|c| c.pid == Some(pid)) || self.failed.contains(&pid) {
+                    let exe = exe.clone();
+                    let pid = roots(procs, &exe).first().copied().filter(|pid| !self.failed.contains(pid));
+                    let Some(pid) = pid else {
+                        if self.clients.is_empty()
+                            && let Ok((client, _)) = device(eRender, None)
+                            && client.client.Start().is_ok()
+                        {
+                            log(&format!("audio: {} is back", self.name));
+                            self.lost = None;
+                            self.clients.push(client);
+                        }
+                        return;
+                    };
+                    if self.clients.iter().any(|c| c.pid == Some(pid)) {
                         return;
                     }
                     match process_loopback(pid, PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE) {
                         Ok(c) if c.client.Start().is_ok() => {
                             log(&format!("audio: {exe} started (pid {pid}), leaving it out of desktop audio"));
-                            for mut old in std::mem::take(&mut self.clients) {
-                                let _ = old.read(origin, &mut self.mix, &mut self.scratch);
-                                let _ = old.client.Stop();
-                            }
-                            self.clients.push(c);
+                            self.lost = None;
+                            self.replace(c, origin);
                         }
                         Ok(_) => {
                             log(&format!("audio: desktop without {exe} failed to start"));
@@ -347,10 +391,6 @@ impl AudioInput for Source {
         self.gain
     }
 
-    fn watches(&self) -> bool {
-        !matches!(self.target, Target::Endpoint)
-    }
-
     fn start(&mut self, issues: &mut Vec<String>) {
         let name = &self.name;
         self.clients.retain(|c| match unsafe { c.client.Start() } {
@@ -362,12 +402,12 @@ impl AudioInput for Source {
         });
     }
 
-    fn read(&mut self, origin: i64, issues: &mut Vec<String>) {
-        unsafe { self.drain(origin, issues) }
+    fn read(&mut self, origin: i64) {
+        unsafe { self.drain(origin) }
     }
 
     fn rescan(sources: &mut [Self], origin: i64) {
-        let procs = processes();
+        let procs: LazyCell<Vec<Proc>> = LazyCell::new(processes);
         for s in sources {
             unsafe { s.follow(&procs, origin) };
         }
@@ -377,9 +417,12 @@ impl AudioInput for Source {
         self.mix.take(upto)
     }
 
-    fn finish(&mut self, _issues: &mut Vec<String>, notes: &mut Vec<String>) {
+    fn finish(&mut self, issues: &mut Vec<String>, notes: &mut Vec<String>) {
         for c in &self.clients {
             let _ = unsafe { c.client.Stop() };
+        }
+        if let Some(reason) = &self.lost {
+            issues.push(format!("{} stopped: {reason}", self.name));
         }
         if !self.seen_app {
             notes.push(format!("{} wasn't running, its track is silent", self.name));
