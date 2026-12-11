@@ -534,6 +534,7 @@ impl ClipApp {
         }));
     }
 
+    #[cfg(windows)]
     pub(super) fn track_context_menu(&mut self) {
         let Some(hwnd) = self.hwnd else { return };
         if !std::mem::take(&mut self.track_context) || self.edit.lanes.is_empty() {
@@ -547,6 +548,7 @@ impl ClipApp {
             self.toggle_group();
         }
     }
+
 
     pub(super) fn select_timeline(&mut self, selected: Option<Selected>) {
         if self.selected != selected {

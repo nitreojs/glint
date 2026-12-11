@@ -1,101 +1,24 @@
 use std::sync::{Arc, Mutex};
 
 use glint_core::config::color::contrast;
-use glint_core::config::toolbar;
 use glint_core::geom::rect::Rect;
-use glint_shell::paste::Image;
-use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+pub(super) use glint_core::markup::selection::{Edges, GRIPS, edge_point, resize, shift_within};
+use glint_core::markup::{self, HIGHLIGHTER_ALPHA, arrow_head, brush_radius};
+pub(super) use glint_core::markup::toolbar::{TOOLS, Tool};
+pub(super) use glint_core::markup::Strength;
+use super::native::Image;
+use super::native::PaintColor;
 
 use super::text::{Back, Style, Typesetter, outline};
-use crate::platform::cursor::CursorImage;
-use glint_shell::gfx::{Canvas, Dib, rgba};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Tool {
-    Pen,
-    Highlighter,
-    Arrow,
-    Rectangle,
-    Blur,
-    Pixelate,
-    Eraser,
-    Text,
-    Step,
-    Cursor,
-    Grab,
-    /// Pictures from the clipboard: pasted, or picked from the recent ones.
-    Image,
-}
-
-/// Every tool, in the order of `Tool` and of the config's names ([`toolbar::TOOLS`]).
-pub(super) const TOOLS: [Tool; toolbar::TOOLS.len()] = [
-    Tool::Pen,
-    Tool::Highlighter,
-    Tool::Arrow,
-    Tool::Rectangle,
-    Tool::Blur,
-    Tool::Pixelate,
-    Tool::Eraser,
-    Tool::Text,
-    Tool::Step,
-    Tool::Cursor,
-    Tool::Grab,
-    Tool::Image,
-];
-
-#[derive(Clone, Copy)]
-pub(super) struct Strength {
-    pub(super) presets: [f32; 3],
-    pub(super) step: f32,
-    pub(super) min: f32,
-    pub(super) max: f32,
-    pub(super) name: &'static str,
-}
-
-impl Tool {
-    /// What its tooltip calls it, before its keys.
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Tool::Pen => "pen",
-            Tool::Highlighter => "highlighter",
-            Tool::Arrow => "arrow",
-            Tool::Rectangle => "rectangle",
-            Tool::Blur => "blur",
-            Tool::Pixelate => "pixelate",
-            Tool::Eraser => "smart eraser",
-            Tool::Text => "text",
-            Tool::Step => "step",
-            Tool::Cursor => "cursor",
-            Tool::Grab => "grab a piece of the screen",
-            Tool::Image => "clipboard",
-        }
-    }
-
-    pub(super) fn strength(self) -> Option<Strength> {
-        let (presets, step, min, max, name) = match self {
-            Tool::Pen | Tool::Arrow | Tool::Rectangle => ([2.0, 4.0, 8.0], 1.0, 1.0, 40.0, "width"),
-            Tool::Highlighter => ([10.0, 16.0, 28.0], 2.0, 4.0, 80.0, "width"),
-            Tool::Blur => ([4.0, 8.0, 16.0], 1.0, 1.0, 40.0, "blur"),
-            Tool::Pixelate => ([6.0, 12.0, 20.0], 2.0, 2.0, 80.0, "block size"),
-            Tool::Text => ([16.0, 24.0, 36.0], 2.0, 8.0, 320.0, "size"),
-            Tool::Step => ([20.0, 28.0, 40.0], 2.0, 12.0, 120.0, "size"),
-            Tool::Cursor => ([75.0, 100.0, 150.0], 25.0, 50.0, 400.0, "size %"),
-            Tool::Eraser | Tool::Grab | Tool::Image => return None,
-        };
-        Some(Strength { presets, step, min, max, name })
-    }
-
-    pub(super) fn picks_rects(self) -> bool {
-        matches!(self, Tool::Rectangle | Tool::Blur | Tool::Pixelate | Tool::Eraser | Tool::Grab)
-    }
-}
+use crate::shot::CursorImage;
+use super::native::{Canvas, Surface as Dib, rgba};
 
 /// A mark's colour: one of the palette's, or a custom one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Ink(pub(super) [u8; 3]);
 
 impl Ink {
-    pub(super) fn d2d(self) -> D2D1_COLOR_F {
+    pub(super) fn paint(self) -> PaintColor {
         let [r, g, b] = self.0;
         rgba(r, g, b, 1.0)
     }
@@ -106,16 +29,16 @@ impl Ink {
     }
 
     /// The letters that sit on it.
-    pub(super) fn ink_on(self) -> D2D1_COLOR_F {
+    pub(super) fn ink_on(self) -> PaintColor {
         if self.light() { STEP_INK } else { rgba(255, 255, 255, 1.0) }
     }
 }
 
 /// Red, yellow, green, blue, white.
-pub(super) const PALETTE: [Ink; 5] =
-    [Ink([0xE5, 0x40, 0x2F]), Ink([0xFF, 0xD6, 0x0A]), Ink([0x34, 0xC7, 0x59]), Ink([0x0A, 0x84, 0xFF]), Ink([0xFF, 0xFF, 0xFF])];
-pub(super) const STEP_INK: D2D1_COLOR_F = rgba(20, 20, 24, 1.0);
-const HIGHLIGHTER_ALPHA: f32 = 0.4;
+pub(super) const PALETTE: [Ink; 5] = [
+    Ink(markup::PALETTE[0]), Ink(markup::PALETTE[1]), Ink(markup::PALETTE[2]), Ink(markup::PALETTE[3]), Ink(markup::PALETTE[4]),
+];
+pub(super) const STEP_INK: PaintColor = rgba(20, 20, 24, 1.0);
 pub(super) const MIN_SIDE: i32 = 3;
 
 /// A cursor picture shared by its marks and their undo copies; equal only to itself.
@@ -485,9 +408,6 @@ impl Mark {
     }
 }
 
-pub(super) fn brush_radius(blur: bool, strength: f32, scale: f32) -> f32 {
-    (if blur { strength * 3.0 } else { strength * 1.5 }).max(8.0) * scale
-}
 
 fn span(points: &[(f32, f32)]) -> Rect {
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -518,65 +438,6 @@ fn path_dist(points: &[(f32, f32)], p: (f32, f32)) -> f32 {
 fn within(r: Rect, (x, y): (f32, f32), pad: f32) -> bool {
     x >= r.x as f32 - pad && x <= r.right() as f32 + pad && y >= r.y as f32 - pad && y <= r.bottom() as f32 + pad
 }
-
-pub(super) fn edge_point(r: Rect, e: Edges) -> (f32, f32) {
-    let at = |lo: bool, hi: bool, start: i32, len: i32| {
-        (if lo {
-            start
-        } else if hi {
-            start + len
-        } else {
-            start + len / 2
-        }) as f32
-    };
-    (at(e.l, e.r, r.x, r.w), at(e.t, e.b, r.y, r.h))
-}
-
-pub(super) fn resize(r: Rect, e: Edges, (dx, dy): (i32, i32), b: Rect, min: i32) -> Rect {
-    let (mut x0, mut y0, mut x1, mut y1) = (r.x, r.y, r.right(), r.bottom());
-    if e.l {
-        x0 = (x0 + dx).max(b.x).min(x1 - min);
-    }
-    if e.r {
-        x1 = (x1 + dx).min(b.right()).max(x0 + min);
-    }
-    if e.t {
-        y0 = (y0 + dy).max(b.y).min(y1 - min);
-    }
-    if e.b {
-        y1 = (y1 + dy).min(b.bottom()).max(y0 + min);
-    }
-    Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
-}
-
-pub(super) fn shift_within(r: Rect, (dx, dy): (i32, i32), b: Rect) -> (i32, i32) {
-    let fit = |d: i32, lo: i32, hi: i32| d.clamp(lo.min(hi), lo.max(hi));
-    (fit(dx, b.x - r.x, b.right() - r.right()), fit(dy, b.y - r.y, b.bottom() - r.bottom()))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Edges {
-    pub(super) l: bool,
-    pub(super) t: bool,
-    pub(super) r: bool,
-    pub(super) b: bool,
-}
-
-pub(super) const GRIPS: [Edges; 8] = {
-    const fn e(l: bool, t: bool, r: bool, b: bool) -> Edges {
-        Edges { l, t, r, b }
-    }
-    [
-        e(true, true, false, false),
-        e(false, true, false, false),
-        e(false, true, true, false),
-        e(true, false, false, false),
-        e(false, false, true, false),
-        e(true, false, false, true),
-        e(false, false, false, true),
-        e(false, false, true, true),
-    ]
-};
 
 /// A text's grips: its corners scale it, its sides set the width it wraps at, its top and bottom
 /// the height of its box.
@@ -615,14 +476,14 @@ pub(super) fn draw_mark(
         Mark::Stroke { highlight, points, color, width } => {
             let pts: Vec<(f32, f32)> = points.iter().map(|&p| at(p)).collect();
             let a = if *highlight { HIGHLIGHTER_ALPHA } else { 1.0 };
-            c.polyline(&pts, ink_width(*width, scale), D2D1_COLOR_F { a, ..color.d2d() });
+            c.polyline(&pts, ink_width(*width, scale), PaintColor { a, ..color.paint() });
         }
         Mark::Arrow { from, to, color, width } => {
-            arrow(c, at(*from), at(*to), ink_width(*width, scale), color.d2d())
+            arrow(c, at(*from), at(*to), ink_width(*width, scale), color.paint())
         }
         Mark::Rectangle { rect, color, width } => {
             let (x, y) = at((rect.x as f32, rect.y as f32));
-            c.rect_outline(x, y, rect.w as f32, rect.h as f32, ink_width(*width, scale), color.d2d());
+            c.rect_outline(x, y, rect.w as f32, rect.h as f32, ink_width(*width, scale), color.paint());
         }
         Mark::Eraser { rect, fill } => {
             let (x, y) = at((rect.x as f32, rect.y as f32));
@@ -630,7 +491,7 @@ pub(super) fn draw_mark(
             c.fill(x, y, rect.w as f32, rect.h as f32, rgb);
         }
         Mark::Text { at: corner, text, color, size, style, width, height, .. } => {
-            fonts.draw(c, text, style, size * scale, (*width, *height), at(*corner), color.d2d(), color.ink_on());
+            fonts.draw(c, text, style, size * scale, (*width, *height), at(*corner), color.paint(), color.ink_on());
         }
         Mark::Step { at: centre, tail, color, r, .. } => {
             let o = at(*centre);
@@ -639,10 +500,10 @@ pub(super) fn draw_mark(
                 let len = dist(o, t);
                 if len > *r {
                     let from = (o.0 + (t.0 - o.0) * r / len, o.1 + (t.1 - o.1) * r / len);
-                    arrow(c, from, t, tail_width(*r), color.d2d());
+                    arrow(c, from, t, tail_width(*r), color.paint());
                 }
             }
-            c.circle(o, *r, color.d2d());
+            c.circle(o, *r, color.paint());
             let ink = color.ink_on();
             fonts.draw_centred(c, &step.to_string(), r * 1.15, o, ink);
         }
@@ -681,12 +542,8 @@ pub(super) fn draw_mark(
     }
 }
 
-fn arrow_head(width: f32, len: f32) -> f32 {
-    (width * 3.2 + 7.0).min(len)
-}
-
 /// A shaft with a filled head whose size follows the stroke width.
-pub(super) fn arrow(c: &Canvas, from: (f32, f32), to: (f32, f32), width: f32, color: D2D1_COLOR_F) {
+pub(super) fn arrow(c: &Canvas, from: (f32, f32), to: (f32, f32), width: f32, color: PaintColor) {
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);
     let len = (dx * dx + dy * dy).sqrt();
     if len < 1.0 {

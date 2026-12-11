@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glint_core::geom::rect::Rect;
-use glint_shell::gfx::{Canvas, ease_out, rgba};
-use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use super::native::{Canvas, ease_out, rgba};
+use super::native::PaintColor;
 
 use super::marks::{Ink, Mark, Tool};
 use super::fonts;
@@ -56,8 +56,8 @@ pub(super) fn progress(since: Instant, ms: f32) -> f32 {
     ease_out((since.elapsed().as_secs_f32() * 1000.0 / ms).min(1.0))
 }
 
-pub(super) fn faded(c: D2D1_COLOR_F, a: f32) -> D2D1_COLOR_F {
-    D2D1_COLOR_F { a: c.a * a, ..c }
+pub(super) fn faded(c: PaintColor, a: f32) -> PaintColor {
+    PaintColor { a: c.a * a, ..c }
 }
 
 /// The font list's parts: its box, the search row, the rows (with the families they show and
@@ -98,15 +98,8 @@ impl Editor {
     }
 
     /// A `w`×`h` panel next to the bar, on the side away from the selection, on the bar's monitor.
-    pub(super) fn place_panel(&self, (w, h): (i32, i32)) -> Rect {
-        let (b, m, gap) = (self.bar, self.bar_monitor, self.px(6.0) as i32);
-        let below = self.below_bar();
-        let mut y = if below { b.bottom() + gap } else { b.y - gap - h };
-        if y < m.y || y + h > m.bottom() {
-            y = if below { b.y - gap - h } else { b.bottom() + gap };
-        }
-        let x = (b.x + b.w / 2 - w / 2).clamp(m.x, (m.right() - w).max(m.x));
-        Rect { x, y, w, h }
+    pub(super) fn place_panel(&self, size: (i32, i32)) -> Rect {
+        glint_core::markup::toolbar::place_panel(self.bar, self.bar_monitor, self.below_bar(), size, self.px(6.0) as i32)
     }
 
     /// The panel's box and its buttons.
@@ -446,7 +439,7 @@ impl Editor {
                 self.fonts.draw_glyph(c, "A", &look, px, mid, faded(WHITE, a));
             }
             Back::Tag => {
-                pill(faded(color.d2d(), a));
+                pill(faded(color.paint(), a));
                 self.fonts.draw_glyph(c, "A", &look, px, mid, faded(color.ink_on(), a));
             }
             Back::None => self.fonts.draw_glyph(c, "A", &look, px, mid, faded(WHITE, 0.75 * a)),

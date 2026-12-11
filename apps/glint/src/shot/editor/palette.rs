@@ -7,8 +7,9 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use glint_core::config::color::{hsv_to_rgb, rgb_to_hsv, rgb_to_hsv_near};
+use glint_core::markup::palette::{Layout, hue_at, hue_pixels, layout, sv_at, sv_pixels};
 use glint_core::geom::rect::Rect;
-use glint_shell::gfx::{Canvas, rgba};
+use super::native::{Canvas, rgba};
 
 use super::marks::{Ink, Mark, PALETTE};
 use super::text::Style;
@@ -53,44 +54,6 @@ pub(super) fn parse_hex(s: &str) -> Option<Ink> {
     Some(Ink([byte(0)?, byte(2)?, byte(4)?]))
 }
 
-/// Saturation and brightness at `p` in the square `r`: saturation grows to the right, brightness
-/// upwards; outside, the nearest edge.
-pub(super) fn sv_at(r: Rect, (x, y): (i32, i32)) -> (f32, f32) {
-    let s = (x - r.x) as f32 / (r.w - 1).max(1) as f32;
-    let v = 1.0 - (y - r.y) as f32 / (r.h - 1).max(1) as f32;
-    (s.clamp(0.0, 1.0), v.clamp(0.0, 1.0))
-}
-
-/// The hue (0 to 1) at `x` along the strip `r`.
-pub(super) fn hue_at(r: Rect, x: i32) -> f32 {
-    ((x - r.x) as f32 / (r.w - 1).max(1) as f32).clamp(0.0, 1.0)
-}
-
-/// The square's pixels for `hue`: `w`×`h`, white top left, the pure hue top right, black below.
-pub(super) fn sv_pixels(hue: f32, w: u32, h: u32) -> Vec<u32> {
-    let mut px = Vec::with_capacity((w * h) as usize);
-    for y in 0..h {
-        let v = 1.0 - y as f32 / (h - 1).max(1) as f32;
-        for x in 0..w {
-            let s = x as f32 / (w - 1).max(1) as f32;
-            let [r, g, b] = hsv_to_rgb([hue, s, v]);
-            px.push(u32::from_be_bytes([0xFF, r, g, b]));
-        }
-    }
-    px
-}
-
-/// The strip's pixels: every hue, left to right, `w`×`h`.
-fn hue_pixels(w: u32, h: u32) -> Vec<u32> {
-    let row: Vec<u32> = (0..w)
-        .map(|x| {
-            let [r, g, b] = hsv_to_rgb([x as f32 / (w - 1).max(1) as f32, 1.0, 1.0]);
-            u32::from_be_bytes([0xFF, r, g, b])
-        })
-        .collect();
-    (0..h).flat_map(|_| row.iter().copied()).collect()
-}
-
 /// Which part of the picker a press is dragging.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Part {
@@ -112,38 +75,13 @@ pub(super) struct Picker {
 /// The square's pixels for a hue (its bits) at a size.
 type Square = (u32, (u32, u32), Vec<u32>);
 
-/// The picker's parts (client coordinates).
-pub(super) struct Layout {
-    pub(super) rect: Rect,
-    pub(super) square: Rect,
-    pub(super) strip: Rect,
-    pub(super) swatch: Rect,
-    pub(super) hex: Rect,
-}
-
 impl Editor {
     /// The picker under the palette's picker swatch, beyond the bar and its panel, while it's open.
     pub(super) fn picker_layout(&self) -> Option<Layout> {
         self.picker.as_ref()?;
         let anchor = self.cells.iter().find(|(i, _)| *i == Item::Picker).map(|(_, r)| *r)?;
-        let (pad, gap) = (self.px(10.0) as i32, self.px(8.0) as i32);
-        let (sw, sh, strip_h, row) = (self.px(210.0) as i32, self.px(140.0) as i32, self.px(14.0) as i32, self.px(26.0) as i32);
-        let (w, h) = (sw + 2 * pad, 2 * pad + sh + strip_h + row + 2 * gap);
-        let (m, margin) = (self.bar_monitor, self.px(6.0) as i32);
-        let panel = self.panel_layout().map(|(_, r, _)| r);
-        let top = panel.map_or(self.bar.y, |p| p.y.min(self.bar.y));
-        let bottom = panel.map_or(self.bar.bottom(), |p| p.bottom().max(self.bar.bottom()));
-        let below = self.below_bar();
-        let mut y = if below { bottom + margin } else { top - margin - h };
-        if y < m.y || y + h > m.bottom() {
-            y = if below { top - margin - h } else { bottom + margin };
-        }
-        let x = (anchor.x + anchor.w / 2 - w / 2).clamp(m.x, (m.right() - w).max(m.x));
-        let square = Rect { x: x + pad, y: y + pad, w: sw, h: sh };
-        let strip = Rect { x: square.x, y: square.bottom() + gap, w: sw, h: strip_h };
-        let swatch = Rect { x: square.x, y: strip.bottom() + gap, w: row, h: row };
-        let hex = Rect { x: swatch.right() + gap, y: swatch.y, w: sw - row - gap, h: row };
-        Some(Layout { rect: Rect { x, y, w, h }, square, strip, swatch, hex })
+        let panel = self.panel_layout().map(|(_, rect, _)| rect);
+        Some(layout(anchor, self.bar, panel, self.bar_monitor, self.below_bar(), self.scale))
     }
 
     /// The palette's picker swatch: opens the picker on the colour shown, or closes it.
@@ -308,16 +246,16 @@ impl Editor {
         let ink = Ink(hsv_to_rgb(picker.hsv));
         c.circle(at, 7.5 * s, rgba(0, 0, 0, 0.45 * a));
         c.circle(at, 6.5 * s, faded(WHITE, a));
-        c.circle(at, 4.5 * s, faded(ink.d2d(), a));
+        c.circle(at, 4.5 * s, faded(ink.paint(), a));
         let [x, y, qw, qh] = local(l.strip);
         let hx = x + hue * (qw - 1.0);
         let pure = Ink(hsv_to_rgb([hue, 1.0, 1.0]));
         c.round_rect(hx - 4.5 * s, y - 3.5 * s, 9.0 * s, qh + 7.0 * s, 3.0 * s, rgba(0, 0, 0, 0.45 * a));
         c.round_rect(hx - 3.5 * s, y - 2.5 * s, 7.0 * s, qh + 5.0 * s, 2.5 * s, faded(WHITE, a));
-        c.round_rect(hx - 2.0 * s, y - 1.0 * s, 4.0 * s, qh + 2.0 * s, 1.5 * s, faded(pure.d2d(), a));
+        c.round_rect(hx - 2.0 * s, y - 1.0 * s, 4.0 * s, qh + 2.0 * s, 1.5 * s, faded(pure.paint(), a));
         // the colour itself, and its hex (what's being typed, with a caret)
         let [x, y, qw, qh] = local(l.swatch);
-        c.round_rect(x, y, qw, qh, 6.0 * s, faded(ink.d2d(), a));
+        c.round_rect(x, y, qw, qh, 6.0 * s, faded(ink.paint(), a));
         c.round_rect_outline([x, y, qw, qh], 6.0 * s, 1.0, rgba(255, 255, 255, 0.25 * a));
         let [x, y, qw, qh] = local(l.hex);
         let lit = if picker.hex_focus || self.hover == Some(Item::Hex) { 0.12 } else { 0.07 };

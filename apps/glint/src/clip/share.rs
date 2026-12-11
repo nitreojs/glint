@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
 use eframe::egui::{
@@ -8,10 +8,8 @@ use eframe::egui::{
 };
 use glint_core::clip::export;
 use glint_core::log::log;
-use glint_media::clip::media::Com;
-use glint_shell::{clipboard, drag};
 use glint_ui::widgets::{Look, sans, semibold};
-use windows::Win32::Foundation::HWND;
+use super::backend::{self, DragImage, Handle};
 
 use super::{ClipApp, Note, actions};
 
@@ -31,17 +29,16 @@ pub(super) struct SavedFile {
     subtitle: String,
     comparison: Option<String>,
     pub dragged: bool,
-    loading: Option<JoinHandle<Option<(ColorImage, drag::Image)>>>,
-    picture: Option<(TextureHandle, drag::Image)>,
+    loading: Option<JoinHandle<Option<(ColorImage, DragImage)>>>,
+    picture: Option<(TextureHandle, DragImage)>,
 }
 
 impl SavedFile {
     pub fn new(path: PathBuf, size: Option<u64>, before: Option<u64>) -> Self {
         let src = path.clone();
         let loading = std::thread::spawn(move || {
-            let _com = Com::init();
 
-            glint_ui::gallery::drag_preview(&src, (160, 100))
+            backend::drag_preview(&src, (160, 100))
                 .map_err(|e| log(&format!("clip: no preview for {}: {e}", src.display())))
                 .ok()
         });
@@ -190,7 +187,7 @@ impl SavedFile {
         if !self.dragged && resp.is_pointer_button_down_on() {
             let delta = resp.ctx.input(|i| Some(i.pointer.interact_pos()? - i.pointer.press_origin()?))?;
             let px = delta * resp.ctx.pixels_per_point();
-            if drag::started(px.x, px.y, drag::threshold()) {
+            if backend::drag_started(px.x, px.y) {
                 self.dragged = true;
 
                 return Some(Action::Drag);
@@ -208,8 +205,8 @@ fn file_button(ui: &Ui, rect: Rect, key: &'static str, label: &'static str) -> R
     resp
 }
 
-pub(super) fn copy_file(owner: Option<HWND>, path: &PathBuf) -> Note {
-    match clipboard::copy_files(owner, std::slice::from_ref(path)) {
+pub(super) fn copy_file(owner: Option<Handle>, path: &Path) -> Note {
+    match backend::copy_file(owner, path) {
         Ok(()) => Note::Copied,
         Err(e) => Note::Failed(format!("couldn't copy the file: {e}")),
     }
@@ -231,7 +228,7 @@ impl ClipApp {
             Action::Copy => self.toast(copy_file(self.hwnd, &path)),
             Action::Drag => {
                 let image = file.picture.as_ref().map(|(_, image)| image);
-                if let Err(e) = drag::files(self.hwnd, std::slice::from_ref(&path), image) {
+                if let Err(e) = backend::drag_file(self.hwnd, &path, image) {
                     self.toast(Note::Failed(format!("couldn't drag the file: {e}")));
                 }
             }

@@ -6,7 +6,6 @@ use super::info::Track;
 use super::keys::Keys;
 use super::math::Range;
 
-const UNDO_LIMIT: usize = 200;
 
 /// Playback rate in thousandths of the recording's speed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -536,48 +535,9 @@ pub fn snap_to(t: i64, targets: impl IntoIterator<Item = i64>, within: i64) -> i
     targets.into_iter().filter(|&s| (s - t).abs() <= within).min_by_key(|&s| (s - t).abs()).unwrap_or(t)
 }
 
-pub struct Undo<T> {
-    past: Vec<T>,
-    future: Vec<T>,
-}
-
-impl<T> Default for Undo<T> {
-    fn default() -> Self {
-        Undo { past: Vec::new(), future: Vec::new() }
-    }
-}
-
-impl<T> Undo<T> {
-    /// How many steps there are to undo, and to redo.
-    pub fn depth(&self) -> (usize, usize) {
-        (self.past.len(), self.future.len())
-    }
-}
-
-impl<T: Clone + PartialEq> Undo<T> {
-    pub fn record(&mut self, before: T, after: &T) {
-        if before == *after {
-            return;
-        }
-        if self.past.len() == UNDO_LIMIT {
-            self.past.remove(0);
-        }
-        self.past.push(before);
-        self.future.clear();
-    }
-
-    pub fn undo(&mut self, cur: &mut T) -> bool {
-        let Some(prev) = self.past.pop() else { return false };
-        self.future.push(std::mem::replace(cur, prev));
-        true
-    }
-
-    pub fn redo(&mut self, cur: &mut T) -> bool {
-        let Some(next) = self.future.pop() else { return false };
-        self.past.push(std::mem::replace(cur, next));
-        true
-    }
-}
+pub use crate::edit_history::Undo;
+#[cfg(test)]
+use crate::edit_history::UNDO_LIMIT;
 
 #[cfg(test)]
 mod tests {

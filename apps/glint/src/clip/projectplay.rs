@@ -18,7 +18,7 @@ use glint_core::clip::compose::{Place, fit};
 use glint_core::clip::info::Info;
 use glint_core::clip::math::SECOND;
 use glint_core::clip::project::{Clip, ClipId, Project};
-use glint_media::clip::audio::Audio;
+use super::backend::Audio;
 
 use super::Playback;
 use super::player::{AHEAD, Cmd, NO_CLOCK, Player, Shown};

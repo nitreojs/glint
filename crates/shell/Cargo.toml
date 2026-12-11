@@ -6,8 +6,13 @@ repository.workspace = true
 
 [dependencies]
 glint-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 glint-media.workspace = true
 # WinRT: the clipboard history (Win+V) the screenshot editor's clipboard strip shows
 windows = { workspace = true, features = ["ApplicationModel_DataTransfer", "Foundation_Collections", "Storage_Streams"] }
 windows-core.workspace = true
 windows-numerics.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

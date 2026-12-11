@@ -6,27 +6,39 @@ use glint_core::config::Config;
 use glint_core::icon::icon_rgba;
 use glint_core::naming::pattern_problem;
 use glint_core::paths::app_dir;
+#[cfg(windows)]
 use glint_ui::audio::AudioEditor;
+#[cfg(windows)]
 use glint_ui::capture::Recorder;
 use glint_ui::settings::{self as frame, Pages};
+#[cfg(windows)]
 use glint_ui::updates::{self, Updater};
 use glint_ui::widgets::Look;
 
-use crate::app::ipc::{self, MAIN_CLASS, SETTINGS_TITLE, WM_RELOAD};
+#[cfg(windows)]
+use crate::app::ipc::{self, MAIN_CLASS, WM_RELOAD};
+#[cfg(windows)]
 use crate::app::updates::BUILD;
+#[cfg(windows)]
 use crate::platform::paths::{output_dir, remember_previous_output_dir};
 
+#[cfg(windows)]
 mod hotkey_capture;
 mod sections;
+use crate::launch::SETTINGS_TITLE;
 
+#[cfg(windows)]
 pub use hotkey_capture::{CAPTURE_ARG, capture_keys};
+#[cfg(windows)]
 use hotkey_capture::{HotkeyField, release_tray_hotkeys};
+#[cfg(windows)]
 use sections::output::Mover;
 use sections::toolbar::ToolbarRows;
 use sections::uploads::Uploaders;
 use sections::{SECTIONS, Section};
 
 pub fn run() {
+    #[cfg(windows)]
     if let Some(h) = ipc::find_settings() {
         return glint_ui::window::bring_forward(h);
     }
@@ -35,7 +47,12 @@ pub fn run() {
         Err(e) => (Config::default(), Some(format!("couldn't read the settings, showing defaults: {e}"))),
     };
     let icon = icon_rgba(64, cfg.accent_rgb());
-    let app = SettingsApp::new(cfg, load_error, Updater::new(BUILD, MAIN_CLASS));
+    let app = SettingsApp::new(
+        cfg,
+        load_error,
+        #[cfg(windows)]
+        Updater::new(BUILD, MAIN_CLASS),
+    );
     frame::run(SETTINGS_TITLE, app_dir().join("settings-window.json"), icon, app);
 }
 
@@ -46,14 +63,19 @@ struct SettingsApp {
     cfg: Config,
     error: Option<String>,
     /// Records a new hotkey, for `listen_for`.
+    #[cfg(windows)]
     keys: Recorder,
+    #[cfg(windows)]
     listen_for: HotkeyField,
     /// The licences dialog is open.
     licences: bool,
     uploaders: Uploaders,
+    #[cfg(windows)]
     updater: Updater,
     /// The audio page's sources, devices and running apps.
+    #[cfg(windows)]
     audio: AudioEditor,
+    #[cfg(windows)]
     mover: Mover,
     /// What's typed in the custom accent field; `cfg.accent` follows it while it's a colour.
     accent_text: String,
@@ -61,23 +83,29 @@ struct SettingsApp {
     toolbar: ToolbarRows,
 }
 
+#[cfg(windows)]
 fn repaint() {
     frame::repaint();
 }
 
 impl SettingsApp {
-    fn new(cfg: Config, error: Option<String>, updater: Updater) -> SettingsApp {
+    fn new(cfg: Config, error: Option<String>, #[cfg(windows)] updater: Updater) -> SettingsApp {
         SettingsApp {
             saved: cfg.clone(),
             accent_text: cfg.accent.clone(),
             cfg,
             error,
+            #[cfg(windows)]
             keys: Recorder::new(release_tray_hotkeys),
+            #[cfg(windows)]
             listen_for: HotkeyField::Record,
             licences: false,
             uploaders: Uploaders::load(),
-            updater,
+            #[cfg(windows)]
+                    updater,
+            #[cfg(windows)]
             audio: AudioEditor::default(),
+            #[cfg(windows)]
             mover: Mover::default(),
             toolbar: ToolbarRows::default(),
         }
@@ -89,7 +117,7 @@ impl Pages for SettingsApp {
     const APP: &'static str = "glint";
 
     fn pages(&self) -> &'static [Section] {
-        &SECTIONS
+        SECTIONS
     }
 
     fn name(&self, page: Section) -> &'static str {
@@ -117,11 +145,15 @@ impl Pages for SettingsApp {
             Section::General => self.general(ui, look),
             Section::Recording => self.recording(ui, look),
             Section::Overlays => self.overlays_page(ui, look),
-            Section::Audio => self.audio(ui, look),
+            Section::Audio => {
+                #[cfg(windows)]
+                self.audio(ui, look);
+            }
             Section::Screenshots => self.screenshots(ui, look),
             Section::Toolbar => self.toolbar_page(ui, look),
             Section::Uploads => self.uploads(ui, look),
             Section::Output => self.output(ui, look),
+            #[cfg(windows)]
             Section::Updates => {
                 updates::section(ui, look, &mut self.updater, &mut self.cfg.update_mode, &mut self.cfg.update_beta)
             }
@@ -134,7 +166,9 @@ impl Pages for SettingsApp {
     }
 
     fn can_save(&self) -> bool {
-        !self.keys.listening() && !self.toolbar.listening() && pattern_problem(&self.cfg.file_name).is_none()
+        #[cfg(windows)]
+        let valid_hotkey = !self.keys.listening();
+        valid_hotkey && !self.toolbar.listening() && pattern_problem(&self.cfg.file_name).is_none()
     }
 
     /// Writes config.toml and tells the tray app; returns whether it worked.
@@ -146,11 +180,14 @@ impl Pages for SettingsApp {
         }
         match self.cfg.save() {
             Ok(()) => {
-                let before = output_dir(&self.saved);
-                if before != dir {
-                    remember_previous_output_dir(&before);
+                #[cfg(windows)]
+                        {
+                    let before = output_dir(&self.saved);
+                    if before != dir {
+                        remember_previous_output_dir(&before);
+                    }
+                    ipc::post_to_main(WM_RELOAD, 0);
                 }
-                ipc::post_to_main(WM_RELOAD, 0);
                 self.saved = self.cfg.clone();
                 self.error = None;
                 true
@@ -167,18 +204,25 @@ impl Pages for SettingsApp {
     }
 
     fn leave(&mut self) {
+        #[cfg(windows)]
         self.stop_listening();
         self.toolbar.stop();
+        #[cfg(windows)]
         self.audio.leave();
     }
 
     fn tick(&mut self) {
+        #[cfg(windows)]
         self.poll_capture();
         self.toolbar.tick();
     }
 
     fn busy(&self) -> bool {
-        self.keys.listening() || self.toolbar.busy() || self.audio.busy()
+        #[cfg(windows)]
+        if self.keys.listening() || self.audio.busy() {
+            return true;
+        }
+        self.toolbar.busy()
     }
 
     fn overlays(&mut self, ctx: &egui::Context, look: &Look) -> bool {
@@ -189,6 +233,7 @@ impl Pages for SettingsApp {
         self.licences
     }
 
+    #[cfg(windows)]
     fn updater(&mut self) -> Option<&mut Updater> {
         Some(&mut self.updater)
     }
@@ -328,7 +373,7 @@ mod tests {
             h.app.pages.cfg.upload_destination = "litterbox".into();
             h.app.pages.cfg.audio_sources =
                 [SourceKind::Desktop, SourceKind::App, SourceKind::Mic].iter().enumerate().map(|(i, &k)| AudioSource::new(k, i)).collect();
-            for section in SECTIONS {
+            for &section in SECTIONS {
                 h.app.go(section);
                 for _ in 0..40 {
                     h.frame(Vec::new(), "");
@@ -421,7 +466,7 @@ mod tests {
             tree.iter().filter(|(_, n)| n.role() == role && n.label() == Some(name)).map(|(_, n)| n.clone()).collect::<Vec<_>>()
         };
         let mut counts = Vec::new();
-        for section in SECTIONS {
+        for &section in SECTIONS {
             h.app.go(section);
             h.settle();
             let tree = std::mem::take(&mut h.tree);
@@ -854,4 +899,3 @@ mod tests {
         assert_eq!(h.app.pages.cfg, h.app.pages.saved);
     }
 }
-

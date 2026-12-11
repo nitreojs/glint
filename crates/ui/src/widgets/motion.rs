@@ -1,12 +1,16 @@
+#[cfg(windows)]
 use std::sync::LazyLock;
 
 use eframe::egui::{Color32, Context, Id, Rect, Ui, UiBuilder, pos2, vec2};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
+#[cfg(windows)]
 use windows::core::BOOL;
 
 /// Windows' "show animations in Windows" setting; when it's off every transition snaps.
+#[cfg(windows)]
 static MOTION: LazyLock<bool> = LazyLock::new(|| {
     let mut on = BOOL(1);
     let ok = unsafe {
@@ -20,9 +24,14 @@ static MOTION: LazyLock<bool> = LazyLock::new(|| {
     ok.is_err() || on.as_bool()
 });
 
+
 /// Whether transitions animate at all.
 pub fn motion() -> bool {
-    *MOTION
+    #[cfg(windows)]
+    let enabled = *MOTION;
+    #[cfg(not(windows))]
+    let enabled = true;
+    enabled
 }
 
 /// Linear 0..=1 progress toward `on`, over `secs`.
@@ -31,7 +40,7 @@ pub fn anim(ui: &Ui, id: Id, on: bool, secs: f32) -> f32 {
 }
 
 pub fn anim_ctx(ctx: &Context, id: Id, on: bool, secs: f32) -> f32 {
-    if *MOTION {
+    if motion() {
         ctx.animate_bool_with_time(id, on, secs)
     } else if on {
         1.0
@@ -70,7 +79,7 @@ struct Glide {
 pub fn glide(ui: &Ui, id: Id, target: f32, secs: f32) -> f32 {
     let now = ui.input(|i| i.time);
     let ctx = ui.ctx();
-    let progress = |g: &Glide| if *MOTION && secs > 0.0 { ((now - g.start) as f32 / secs).clamp(0.0, 1.0) } else { 1.0 };
+    let progress = |g: &Glide| if motion() && secs > 0.0 { ((now - g.start) as f32 / secs).clamp(0.0, 1.0) } else { 1.0 };
     let value = |g: &Glide| g.from + (g.to - g.from) * ease(progress(g));
     let mut g = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || Glide { from: target, to: target, start: now }));
     if g.to != target {

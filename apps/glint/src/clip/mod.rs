@@ -26,16 +26,13 @@ use glint_core::icon::icon_rgba;
 use glint_core::log::log;
 use glint_core::paths::appdata;
 use glint_core::upload::{Destination, Payload};
-use glint_media::clip::audio::{Audio, Clock};
-use glint_media::clip::media::Com;
-use glint_media::clip::trim::Progress;
-use glint_media::clip::{media, trim};
 use glint_ui::widgets::{self, BAR_H, Look, TitleAction};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::Media::MediaFoundation::MFVideoFormat_HEVC;
+use raw_window_handle::HasWindowHandle;
+
+use backend::{Audio, Clock, Handle, Progress, window};
 
 mod actions;
+mod backend;
 mod clicklane;
 mod closing;
 mod keylane;
@@ -59,8 +56,9 @@ use keylane::KeyDrag;
 use timeline::{Drag, Nudge, View};
 use wave::Waves;
 
-pub const CLIP_ARG: &str = "--clip";
+pub use crate::launch::CLIP_ARG;
 /// What the editor opens: dropped, picked, or given to `--clip`.
+#[cfg(windows)]
 pub const VIDEO_EXTS: [&str; 4] = ["mp4", "mov", "m4v", "mkv"];
 const TITLE: &str = "glint clip";
 const WINDOW: [f32; 2] = [1100.0, 740.0];
@@ -84,9 +82,9 @@ struct Opened {
     index: Option<Index>,
 }
 
-/// Reads what the editor needs to know of `path`; the calling thread needs COM.
+/// Reads what the editor needs to know of `path`.
 fn probe(path: PathBuf) -> Opened {
-    let info = media::probe(&path);
+    let info = backend::probe(&path);
     if let Err(e) = &info {
         log(&format!("clip: {}: {e}", path.display()));
     }
@@ -108,8 +106,7 @@ fn title(name: &str) -> String {
 /// Opens the editor on `path`, or on its start screen without one.
 pub fn run(path: Option<PathBuf>) {
     let (file, hevc) = std::thread::spawn(move || {
-        let _com = Com::init();
-        (path.map(probe), media::has_encoder(MFVideoFormat_HEVC))
+        (path.map(probe), backend::hevc())
     })
     .join()
     .unwrap_or((None, false));
@@ -119,17 +116,18 @@ pub fn run(path: Option<PathBuf>) {
     saved.track_volumes = cfg.editor_track_volumes.into_iter().map(|(name, volume)| (name.trim().to_lowercase(), volume)).collect();
     let name = file.as_ref().and_then(|f| f.path.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let background = std::env::var_os(glint_ui::gallery::BACKGROUND_EDITOR).is_some_and(|v| v == "1");
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(title(&name))
+        .with_inner_size(WINDOW)
+        .with_min_inner_size(MIN_WINDOW)
+        .with_resizable(true)
+        .with_decorations(false)
+        .with_transparent(window::transparent())
+        .with_active(!background && !window::quiet())
+        .with_drag_and_drop(true)
+        .with_icon(egui::IconData { rgba: icon_rgba(64, accent), width: 64, height: 64 });
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(title(&name))
-            .with_inner_size(WINDOW)
-            .with_min_inner_size(MIN_WINDOW)
-            .with_resizable(true)
-            .with_decorations(false)
-            .with_transparent(glint_ui::window::transparent())
-            .with_active(!background && !glint_ui::window::quiet())
-            .with_drag_and_drop(true)
-            .with_icon(egui::IconData { rgba: icon_rgba(64, accent), width: 64, height: 64 }),
+        viewport,
         centered: saved.rect.is_none(),
         ..Default::default()
     };
@@ -138,15 +136,13 @@ pub fn run(path: Option<PathBuf>) {
         options,
         Box::new(move |cc| {
             glint_ui::theme::fonts(&cc.egui_ctx);
-            let hwnd = match cc.window_handle().map(|h| h.as_raw()) {
-                Ok(RawWindowHandle::Win32(h)) => Some(HWND(h.hwnd.get() as _)),
-                _ => None,
-            };
+            let hwnd = cc.window_handle().ok().and_then(|h| backend::handle(h.as_raw()));
+            #[cfg(windows)]
             if let Some(h) = hwnd {
-                glint_ui::window::frameless(h, true);
-            }
-            if let (Some(h), Some(r)) = (hwnd, saved.rect) {
-                glint_ui::window::place(h, r);
+                window::frameless(h, true);
+                if let Some(r) = saved.rect {
+                    window::place(h, r);
+                }
             }
             let mut app = ClipApp::new(file, cfg.effort, cfg.after_trim, cfg.upload_destination.trim().to_string(), saved, accent);
             (app.hwnd, app.live, app.hevc, app.strip_single) = (hwnd, true, hevc, true);
@@ -298,7 +294,7 @@ struct ClipApp {
     trimmed: Vec<closing::Trimmed>,
     confirm_cleanup: Option<Vec<PathBuf>>,
     closing: bool,
-    hwnd: Option<HWND>,
+    hwnd: Option<Handle>,
     live: bool,
     player: Option<Player>,
     player_size: (u32, u32),
@@ -550,7 +546,7 @@ impl ClipApp {
         frame_len(self.fps())
     }
 
-    fn owner(&self) -> HWND {
+    fn owner(&self) -> Handle {
         self.hwnd.unwrap_or_default()
     }
 
@@ -564,8 +560,8 @@ impl ClipApp {
         let src = self.source()?;
         // several clips that are still one recording in order save as that recording's edit
         match self.one_edit() {
-            Some(edit) => Some(export::plan_why(&edit, &self.saved.export, &src)),
-            None => Some(export::plan_why(&self.edit, &self.saved.export, &src)),
+            Some(edit) => Some(backend::plan(&edit, &self.saved.export, &src)),
+            None => Some(backend::plan(&self.edit, &self.saved.export, &src)),
         }
     }
 
@@ -941,7 +937,7 @@ impl ClipApp {
         }
         let Some(job) = self.job() else { return };
         let Some(info) = self.info().cloned() else { return };
-        let whole = matches!(&job, Job::Video(v) if v.whole(&info));
+        let whole = matches!(&job, Job::Video(v) if v.whole(&info) && backend::can_copy(&self.path, v));
         if whole && dest.is_none() {
             match then {
                 Then::Nothing => {}
@@ -956,6 +952,7 @@ impl ClipApp {
 
             s.bytes_for(source_len)
         });
+        #[cfg(windows)]
         let out = match &dest {
             Some(d) => {
                 let ext = d.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "mp4".into());
@@ -972,16 +969,17 @@ impl ClipApp {
         let (src, dst, effort) = (self.path.clone(), out.clone(), self.effort);
         let (pm, c) = (permille.clone(), cancel.clone());
         let thread = std::thread::spawn(move || {
-            let _com = Com::init();
             let p = Progress { permille: &pm, cancel: &c };
             if whole {
                 std::fs::copy(&src, &dst).map(|_| true).map_err(|e| e.to_string())
             } else {
-                trim::export(&src, &info, &job, &dst, effort, &p)
+                backend::export(&src, &info, &job, &dst, effort, &p)
             }
         });
         self.toast = None;
-        self.task = Some(Task { out, dest, then, copy: whole, edit, before, permille, cancel, thread: Some(thread) });
+        self.task = Some(Task {
+            out, dest, then, copy: whole, edit, before, permille, cancel, thread: Some(thread),
+        });
     }
 
     fn poll_task(&mut self, ctx: &egui::Context) {
@@ -1000,6 +998,7 @@ impl ClipApp {
                     Err(format!("can't write {}: {e}", dest.display()))
                 }
             },
+            #[cfg(windows)]
             (Ok(true), None) => Ok(task.out.clone()),
             (Ok(false), _) => {
                 let _ = std::fs::remove_file(&task.out);
@@ -1082,7 +1081,7 @@ impl ClipApp {
         let note = match res {
             Ok(url) => {
                 history::add(Entry::new(HistoryKind::Recording, Some(&up.path), up.size).with_url(&url));
-                let copied = up.copy_link && glint_shell::clipboard::copy_text(self.hwnd, &url).is_ok();
+                let copied = up.copy_link && backend::copy_text(self.hwnd, &url).is_ok();
                 Note::Uploaded { url, copied }
             }
             Err(e) => {
@@ -1114,7 +1113,7 @@ impl ClipApp {
 
     fn delete(&mut self, ctx: &egui::Context) {
         self.release_media();
-        match glint_shell::explorer::recycle(self.owner(), &self.path) {
+        match backend::recycle(self.owner(), &self.path) {
             Ok(()) => {
                 self.gone = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1354,7 +1353,8 @@ fn describe(info: &Info) -> String {
 
 impl eframe::App for ClipApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        glint_ui::window::closing();
+        #[cfg(windows)]
+        window::closing();
     }
 
     /// Past the window's painted corners is the desktop.
@@ -1368,7 +1368,8 @@ impl eframe::App for ClipApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.request_close(&ctx);
         }
-        glint_ui::window::shots(&ctx);
+        #[cfg(windows)]
+        window::shots(&ctx);
         self.now = ctx.input(|i| i.time);
         let light = ctx.system_theme() == Some(egui::Theme::Light);
         let p = widgets::palette(light, self.accent);
@@ -1383,13 +1384,13 @@ impl eframe::App for ClipApp {
                 self.keyboard = true;
             }
         });
-        if let Some(r) = self.hwnd.and_then(glint_ui::window::placement) {
+        if let Some(r) = self.hwnd.and_then(|h| backend::placement(h, &ctx)) {
             self.saved.rect = Some(r);
         }
         let look = Look { p, keyboard: self.keyboard };
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         let active = widgets::anim(ui, Id::unique("clip-active"), focused, 0.15);
-        let radius = glint_ui::window::radius(&ctx);
+        let radius = window::radius(&ctx);
         let esc = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
 
         let full = ui.max_rect();
@@ -1410,7 +1411,7 @@ impl eframe::App for ClipApp {
         }
         if self.start.is_some() {
             self.start_screen(ui, &look, body, held.as_ref());
-            glint_ui::window::border(ui, full, p.line2);
+            window::border(ui, full, p.line2);
             self.show_toast(&ctx, &look, body);
             if esc {
                 self.request_close(&ctx);
@@ -1474,7 +1475,7 @@ impl eframe::App for ClipApp {
         }
         self.hint_row(ui, &look, hint);
         self.panel(ui, &look, side);
-        glint_ui::window::border(ui, full, p.line2);
+        window::border(ui, full, p.line2);
         self.menu_popup(&ctx, &look, self.save_rect);
         self.lane_menu_popup(&ctx, &look);
         self.volume_popup(&ctx, &look);
