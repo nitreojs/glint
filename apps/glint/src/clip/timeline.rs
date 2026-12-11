@@ -38,9 +38,9 @@ const VOLUME_TIP: &str = "volume · drag, scroll or click · double-click for 10
 /// How far a drag (in percent, a pixel each) has to pull to leave 100 %.
 const DETENT: f32 = 6.0;
 /// Wheel points per percent: one notch (40 points) is 5 %.
-const WHEEL_PX: f32 = 8.0;
+pub(super) const WHEEL_PX: f32 = 8.0;
 /// A volume gesture this long at rest becomes one undo step.
-const SETTLE: f64 = 0.6;
+pub(super) const SETTLE: f64 = 0.6;
 const POP_W: f32 = 240.0;
 const POP_H: f32 = 40.0;
 const SNAP_PX: f32 = 8.0;
@@ -279,7 +279,7 @@ pub(super) struct Nudge {
 
 /// `vol` pulled by `delta` percent, carrying what doesn't make a whole percent in the returned rest.
 /// `sticky` (a drag) holds 100 % until the pull passes [`DETENT`] and catches a drag passing through it.
-fn step_volume(vol: u16, rest: f32, delta: f32, sticky: bool) -> (u16, f32) {
+pub(super) fn step_volume(vol: u16, rest: f32, delta: f32, sticky: bool) -> (u16, f32) {
     let (pull, full) = (rest + delta, FULL_VOLUME as f32);
     if sticky && vol == FULL_VOLUME && pull.abs() < DETENT {
         return (vol, pull);

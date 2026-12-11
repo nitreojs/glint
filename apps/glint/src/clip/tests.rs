@@ -2336,6 +2336,62 @@ impl Harness {
 }
 
 #[test]
+fn interrupting_a_volume_wheel_gesture_never_zooms_until_the_next_notch() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    let name = h.at("desktop");
+    let row = h.sound_row("desktop");
+    h.frame(vec![Event::PointerMoved(name), Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, 3.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    }]);
+    let volume = h.app.edit.lanes[0].volume;
+    assert!(volume > 100);
+    h.key(Key::Space, true);
+    h.key(Key::Space, false);
+    h.frame(vec![Event::PointerMoved(row.center())]);
+    h.settle();
+    assert_eq!(h.strip_view(), None);
+    assert_eq!(h.app.edit.lanes[0].volume, volume);
+    h.wheel(row.center(), 2.0);
+    assert!(h.strip_view().is_some());
+}
+
+#[test]
+fn wheel_over_the_sound_name_or_volume_adjusts_every_clip_without_zooming() {
+    let mut h = Harness::new(2);
+    h.add_video("second.mp4", 10, 1);
+    let row = h.sound_row("desktop");
+    h.wheel(row.center(), 3.0);
+    let zoomed = h.strip_view();
+    assert!(zoomed.is_some());
+    assert_eq!(h.named_lanes("desktop"), [(false, 100), (false, 100)]);
+
+    h.wheel(h.at("desktop"), 2.0);
+    assert_eq!(h.named_lanes("desktop"), [(false, 110), (false, 110)]);
+    assert_eq!(h.strip_view(), zoomed);
+    h.undo();
+    assert_eq!(h.named_lanes("desktop"), [(false, 100), (false, 100)]);
+
+    h.hover(h.at("desktop"));
+    let pill = h.widget(("clip-sound-volume", 0)).center();
+    h.wheel(pill, -3.0);
+    assert_eq!(h.named_lanes("desktop"), [(false, 85), (false, 85)]);
+    h.wheel(h.at("spotifast.exe"), 1.0);
+    assert_eq!(h.named_lanes("spotifast.exe"), [(false, 105)]);
+    assert_eq!(h.strip_view(), zoomed);
+    h.undo();
+    assert_eq!(h.named_lanes("spotifast.exe"), [(false, 100)]);
+    assert_eq!(h.named_lanes("desktop"), [(false, 85), (false, 85)]);
+    h.undo();
+    assert_eq!(h.named_lanes("desktop"), [(false, 100), (false, 100)]);
+}
+
+#[test]
 fn a_sound_rows_header_mutes_sets_volume_renames_and_deletes_that_track_in_every_clip() {
     let mut h = Harness::new(2);
     h.add_video("second.mp4", 10, 1);
