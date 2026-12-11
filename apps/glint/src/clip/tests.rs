@@ -2568,6 +2568,90 @@ fn wheel_over_the_sound_name_or_volume_adjusts_every_clip_without_zooming() {
 }
 
 #[test]
+fn disjoint_sound_rows_move_in_both_directions_and_keep_their_order_on_rename() {
+    let mut first = info(1, None, None);
+    first.tracks[0].name = "voice".into();
+    let mut h = Harness::opened(first, None);
+    h.add_video("second.mp4", 10, 1);
+    assert_eq!(h.app.sound_names(), ["voice", "desktop"]);
+
+    h.right_click(h.at("desktop"));
+    h.click(h.at("move up"));
+    assert!(h.at("desktop").y < h.at("voice").y);
+    assert_eq!(h.app.sound_names(), ["desktop", "voice"]);
+    assert_eq!(h.project_clip(0).edit.lanes.len(), 1);
+    assert_eq!(h.project_clip(1).edit.lanes.len(), 1);
+    h.undo();
+    assert_eq!(h.app.sound_names(), ["voice", "desktop"]);
+    h.redo();
+    assert_eq!(h.app.sound_names(), ["desktop", "voice"]);
+
+    h.right_click(h.at("desktop"));
+    h.click(h.at("rename"));
+    h.chord(Key::A, Modifiers::COMMAND, true);
+    h.frame(vec![Event::Text("game".into())]);
+    h.key(Key::Enter, true);
+    h.settle();
+    assert_eq!(h.app.sound_names(), ["game", "voice"]);
+
+    h.right_click(h.at("game"));
+    h.click(h.at("move down"));
+    assert_eq!(h.app.sound_names(), ["voice", "game"]);
+    h.right_click(h.at("voice"));
+    h.click(h.at("delete track"));
+    assert_eq!(h.app.sound_names(), ["game"]);
+    h.undo();
+    assert_eq!(h.app.sound_names(), ["voice", "game"]);
+}
+
+#[test]
+fn moving_a_muted_row_past_a_shared_row_preserves_the_source_lanes() {
+    let mut first = info(2, None, None);
+    first.tracks[1].name = "voice".into();
+    let mut h = Harness::opened(first, None);
+    h.add_video("second.mp4", 10, 2);
+    h.click(h.at("spotifast.exe"));
+    assert_eq!(h.app.sound_names(), ["desktop", "voice", "spotifast.exe"]);
+    assert_eq!(h.named_lanes("spotifast.exe"), [(true, 100)]);
+
+    h.right_click(h.at("spotifast.exe"));
+    h.click(h.at("move up"));
+    assert_eq!(h.app.sound_names(), ["desktop", "spotifast.exe", "voice"]);
+    h.right_click(h.at("spotifast.exe"));
+    h.click(h.at("move up"));
+    assert_eq!(h.app.sound_names(), ["spotifast.exe", "desktop", "voice"]);
+    assert_eq!(h.named_lanes("spotifast.exe"), [(true, 100)]);
+    assert_eq!(h.named_lanes("desktop"), [(false, 100), (false, 100)]);
+    assert_eq!(h.project_clip(0).edit.lanes[0].source, Some(0));
+    assert_eq!(h.app.edit.lanes[0].source, Some(1));
+    h.undo();
+    assert_eq!(h.app.edit.lanes[0].source, Some(0));
+    assert_eq!(h.app.sound_names(), ["desktop", "spotifast.exe", "voice"]);
+}
+
+#[test]
+fn a_reordered_single_recording_still_saves_in_row_order_after_a_split() {
+    let mut h = Harness::opened(info(2, None, None), Some(index(2)));
+    h.app.strip_single = true;
+    h.settle();
+    h.right_click(h.at("desktop"));
+    h.click(h.at("move down"));
+    assert_eq!(h.app.edit.lanes[0].source, Some(1));
+    assert_eq!(h.app.sound_names(), ["spotifast.exe", "desktop"]);
+
+    h.app.pos = 10 * SECOND;
+    h.key(Key::S, true);
+    h.key(Key::S, false);
+    h.settle();
+    let edit = h.app.one_edit().unwrap();
+    assert_eq!(edit.lanes[0].source, Some(1));
+    h.right_click(h.at("desktop"));
+    h.click(h.at("move up"));
+    let edit = h.app.one_edit().unwrap();
+    assert_eq!(edit.lanes[0].source, Some(0));
+}
+
+#[test]
 fn a_sound_rows_header_mutes_sets_volume_renames_and_deletes_that_track_in_every_clip() {
     let mut h = Harness::new(2);
     h.add_video("second.mp4", 10, 1);

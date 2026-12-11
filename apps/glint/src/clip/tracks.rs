@@ -407,10 +407,13 @@ impl ClipApp {
     /// The project's sound rows: each sound track name once, with the editor's edit for its clip.
     pub(super) fn sound_names(&self) -> Vec<String> {
         let Some(state) = &self.project else { return Vec::new() };
-        sound_rows(state.project.clips().map(|(_, c)| {
+        let mut rows = sound_rows(state.project.clips().map(|(_, c)| {
             let edit = if c.key == state.current { &self.edit } else { &c.edit };
             (edit, state.sources[c.source].info.tracks.as_slice())
-        }))
+        }));
+        rows.sort_by_key(|name| state.project.sound_rank(name));
+
+        rows
     }
 
     /// A new edit of `info` as the editor starts one: remembered track volumes, clicks and keys.
@@ -461,7 +464,7 @@ impl ClipApp {
         };
         let Some(own) = self.info().cloned() else { return };
         self.sync_edit();
-        let edit = self.fresh_edit(&info);
+        let mut edit = self.fresh_edit(&info);
         let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
         let state = self.project.get_or_insert_with(|| {
             let first = Media::of(self.path.clone(), own, self.index.clone(), self.file_bytes);
@@ -475,6 +478,8 @@ impl ClipApp {
                 state.sources.len() - 1
             }
         };
+        let tracks = &state.sources[source].info.tracks;
+        edit.lanes.sort_by_key(|lane| state.project.sound_rank(lane.name(tracks)));
         let id = state.project.add_track(source, edit);
         state.undo.record(before, &state.project);
         state.done.push(Tag::Project);
@@ -889,28 +894,44 @@ impl ClipApp {
             }
             RowAct::Rename(new) => {
                 if !new.is_empty() && new != name {
-                    self.change_project(|pr| each_named(pr, &tracks, &name, |e, k, tr| e.rename(k, &new, tr)));
+                    let mut rows = self.sound_names();
+                    self.change_project(|pr| {
+                        if !each_named(pr, &tracks, &name, |e, k, tr| e.rename(k, &new, tr)) {
+                            return false;
+                        }
+
+                        if rows.contains(&new) {
+                            rows.retain(|row| row != &name);
+                        } else if let Some(row) = rows.iter_mut().find(|row| **row == name) {
+                            *row = new;
+                        }
+                        set_sound_order(pr, &tracks, rows);
+
+                        true
+                    });
                 }
             }
             RowAct::Move(to) => {
-                self.change_project(|pr| {
-                    let ids: Vec<ClipId> = pr.clips().map(|(id, _)| id).collect();
-                    let mut moved = false;
-                    for id in ids {
-                        let Some(c) = pr.clip_mut(id) else { continue };
-                        let tr = &tracks[c.source];
-                        let at = |n: &str| c.edit.lanes.iter().position(|l| l.name(tr) == n);
-                        if let (Some(from), Some(to)) = (at(&name), at(&to)) {
-                            moved |= c.edit.move_lane(from, to);
-                        }
-                    }
+                let mut rows = self.sound_names();
+                let at = |n: &str| rows.iter().position(|row| row == n);
+                let (Some(from), Some(to)) = (at(&name), at(&to)) else { return };
+                if from == to {
+                    return;
+                }
 
-                    moved
+                let row = rows.remove(from);
+                rows.insert(to, row);
+                self.change_project(|pr| {
+                    set_sound_order(pr, &tracks, rows);
+                    true
                 });
             }
             RowAct::Delete => {
                 self.select_timeline(None);
-                self.change_project(|pr| each_named(pr, &tracks, &name, |e, k, _| e.delete_lane(k)));
+                self.change_project(|pr| {
+                    pr.sound_order.retain(|row| row != &name);
+                    each_named(pr, &tracks, &name, |e, k, _| e.delete_lane(k))
+                });
             }
             RowAct::AddEmpty => {
                 self.change_project(|pr| {
@@ -1107,7 +1128,8 @@ impl ClipApp {
             Some(info) => self.edit.lanes.iter().map(|l| (l.name(&info.tracks).to_string(), l.source.map(|s| self.apart.contains(&s)))).collect(),
             None => Vec::new(),
         };
-        let sound_count = self.sound_names().len();
+        let rows = self.sound_names();
+        let sound_count = rows.len();
         let now_t = self.project_time().unwrap_or(0);
         let min_len = self.frame_len();
         let playing = matches!(self.play, Play::Running { .. }) || self.engine.is_some();
@@ -1599,7 +1621,6 @@ impl ClipApp {
             Rect::from_min_size(pos2(area.left(), sound_head.bottom() + GAP + j as f32 * (sound_h + GAP)), vec2(area.width(), sound_h))
         };
         let overlay_at = (overlays.clicks.then(|| overlay_row(0)), overlays.keys.then(|| overlay_row(usize::from(overlays.clicks))));
-        let rows = sound_rows(clips.iter().map(|(_, c)| (&c.edit, state.sources[c.source].info.tracks.as_slice())));
         if !rows.is_empty() {
             let (header, color) = if grouped { (HEADER, p.t3) } else { (UNGROUPED, p.acct) };
             painter.text(sound_head.left_center(), Align2::LEFT_CENTER, header, sans(12.0), color);
@@ -2691,6 +2712,17 @@ fn new_state(edit: Edit, first: Media) -> Box<ProjectState> {
         row_wheel: None,
         discard_wheel_tail: false,
     })
+}
+
+fn set_sound_order(project: &mut Project, tracks: &[Vec<Track>], rows: Vec<String>) {
+    for clip in project.tracks.iter_mut().flat_map(|track| &mut track.clips) {
+        let tracks = &tracks[clip.source];
+        clip.edit.lanes.sort_by_key(|lane| {
+            let name = lane.name(tracks);
+            rows.iter().position(|row| row == name).unwrap_or(usize::MAX)
+        });
+    }
+    project.sound_order = rows;
 }
 
 fn sound_rows<'a>(clips: impl IntoIterator<Item = (&'a Edit, &'a [Track])>) -> Vec<String> {

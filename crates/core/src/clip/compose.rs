@@ -120,6 +120,28 @@ fn part_job(edit: &super::edit::Edit, s: &Settings, src: &Source) -> VideoJob {
     v
 }
 
+fn order_sounds<'a>(
+    project: &Project,
+    names: &mut Vec<String>,
+    channels: impl Iterator<Item = &'a mut usize>,
+) {
+    if project.sound_order.is_empty() {
+        return;
+    }
+
+    let mut ordered: Vec<_> = names.drain(..).enumerate().collect();
+    ordered.sort_by_key(|(_, name)| project.sound_rank(name));
+    let mut remap = vec![0; ordered.len()];
+    for (old, name) in ordered {
+        remap[old] = names.len();
+        names.push(name);
+    }
+
+    for channel in channels {
+        *channel = remap[*channel];
+    }
+}
+
 /// The project's export. Its canvas and frame rate are the first source video's (cropped as its
 /// first clip is), lowered as `s` asks.
 pub fn plan(project: &Project, s: &Settings, sources: &[Source]) -> Result<ComposeJob, String> {
@@ -167,6 +189,8 @@ pub fn plan(project: &Project, s: &Settings, sources: &[Source]) -> Result<Compo
     if parts.is_empty() {
         return Err("the selection has no frames".into());
     }
+
+    order_sounds(project, &mut names, parts.iter_mut().flat_map(|part| &mut part.sounds));
     if s.combine && names.len() > 1 {
         names = vec![names.join(" + ")];
         for p in &mut parts {
@@ -256,6 +280,28 @@ mod tests {
         let combined = plan(&p, &Settings { combine: true, ..Settings::default() }, &sources).unwrap();
         assert_eq!(combined.tracks, ["t0 + t1 + mic"]);
         assert!(combined.parts.iter().all(|p| p.sounds.iter().all(|&o| o == 0)));
+    }
+
+    #[test]
+    fn project_order_remaps_each_sources_tracks_and_skips_muted_rows() {
+        let a = info(3);
+        let mut b = info(2);
+        b.tracks[0].name = "mic".into();
+        let sources = [src(&a, None), src(&b, None)];
+        let mut p = Project::single(Edit::new(20 * S, 3));
+        p.tracks[0].clips[0].edit.lanes[2].muted = true;
+        p.add_track(1, Edit::new(20 * S, 2));
+        p.sound_order = ["mic", "t2", "t1", "t0"].map(String::from).into();
+
+        let job = plan(&p, &Settings::default(), &sources).unwrap();
+        assert_eq!(job.tracks, ["mic", "t1", "t0"]);
+        assert_eq!(job.parts[0].sounds, [2, 1]);
+        assert_eq!(job.parts[1].sounds, [0, 1]);
+
+        let settings = Settings { combine: true, ..Settings::default() };
+        let mixed = plan(&p, &settings, &sources).unwrap();
+        assert_eq!(mixed.tracks, ["mic + t1 + t0"]);
+        assert!(mixed.parts.iter().all(|part| part.sounds == [0, 0]));
     }
 
     #[test]

@@ -218,6 +218,7 @@ pub struct Frame {
 pub struct Project {
     /// Top first: a clip covers the ones on the tracks after its own.
     pub tracks: Vec<VideoTrack>,
+    pub sound_order: Vec<String>,
     next_key: u32,
 }
 
@@ -225,7 +226,15 @@ impl Project {
     /// One video on one track, at the start: the single-video editor's timeline.
     pub fn single(edit: Edit) -> Self {
         let clip = Clip { key: 1, ..Clip::new(0, 0, edit) };
-        Project { tracks: vec![VideoTrack { clips: vec![clip], hidden: false }], next_key: 2 }
+        Project {
+            tracks: vec![VideoTrack { clips: vec![clip], hidden: false }],
+            sound_order: Vec::new(),
+            next_key: 2,
+        }
+    }
+
+    pub fn sound_rank(&self, name: &str) -> usize {
+        self.sound_order.iter().position(|row| row == name).unwrap_or(usize::MAX)
     }
 
     fn keyed(&mut self, clip: Clip) -> Clip {
