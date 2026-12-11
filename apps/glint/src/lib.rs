@@ -1,22 +1,32 @@
 #[cfg(windows)]
 pub mod app;
+#[cfg(windows)]
 pub mod clip;
+#[cfg(windows)]
 pub mod gallery;
 #[cfg(windows)]
 mod indicator;
 #[cfg(windows)]
 mod picker;
+#[cfg(windows)]
 mod menu;
+#[cfg(windows)]
 mod output;
+#[cfg(windows)]
 mod session;
+#[cfg(windows)]
 pub mod platform;
+#[cfg(windows)]
 pub mod settings;
+#[cfg(windows)]
 mod shot;
+#[cfg(windows)]
 mod upload;
 
-
+#[cfg(windows)]
 mod launch;
 
+#[cfg(windows)]
 pub fn run() {
     use glint_core::gallery::Maker;
     use launch::Launch;
@@ -35,4 +45,10 @@ pub fn run() {
         #[cfg(windows)]
         Launch::CaptureKeys => settings::capture_keys(),
     }
+}
+
+#[cfg(not(windows))]
+pub fn run() {
+    eprintln!("glint has no runtime for this platform yet");
+    std::process::exit(1);
 }

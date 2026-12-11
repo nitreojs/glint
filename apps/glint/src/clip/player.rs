@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -44,16 +44,20 @@ impl Player {
         let clock = Arc::new(AtomicI64::new(NO_CLOCK));
         let (q, c) = (queued.clone(), clock.clone());
         let thread = thread::spawn(move || {
-            let mut w = Worker {
-                size, out, queued: q, clock: c, ctx, epoch: 0,
-                head: None, ahead: None, sent: false, fresh: true, eof: false,
-                cache: VecDeque::new(),
-                cache_limit: (CACHE_BYTES / (size.0 as usize * size.1 as usize * size_of::<Color32>()))
-                    .min(CACHE_FRAMES),
-            };
-            if let Err(e) = w.run(&path, &cmds) {
-                let _ = w.out.send(Err(e));
-                w.ctx.request_repaint();
+            let result = Decoder::new(&path, size).and_then(|reader| {
+                // Drop pending frames before the decoder shuts down the media runtime.
+                let mut w = Worker {
+                    size, out: out.clone(), queued: q, clock: c, ctx: ctx.clone(), epoch: 0,
+                    head: None, ahead: None, sent: false, fresh: true, eof: false,
+                    cache: VecDeque::new(),
+                    cache_limit: (CACHE_BYTES / (size.0 as usize * size.1 as usize * size_of::<Color32>()))
+                        .min(CACHE_FRAMES),
+                };
+                w.run(&reader, &cmds)
+            });
+            if let Err(e) = result {
+                let _ = out.send(Err(e));
+                ctx.request_repaint();
             }
         });
         Player { tx: Some(tx), rx, queued, clock, thread: Some(thread) }
@@ -154,8 +158,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn run(&mut self, path: &Path, cmds: &Receiver<Cmd>) -> Result<(), String> {
-        let reader = Decoder::new(path, self.size)?;
+    fn run(&mut self, reader: &Decoder, cmds: &Receiver<Cmd>) -> Result<(), String> {
         let mut playing = false;
         let mut seek = None;
         let mut reposition = false;
@@ -191,10 +194,10 @@ impl Worker {
                     continue;
                 }
 
-                self.seek(&reader, t)?;
+                self.seek(reader, t)?;
             }
             if self.head.is_none() || (seek.is_none() && self.sent) {
-                if !self.advance(&reader)? {
+                if !self.advance(reader)? {
                     playing = false;
                     seek = None;
                 }
@@ -206,13 +209,13 @@ impl Worker {
             let f = &self.head.as_ref().unwrap().decoded;
             match frame_action(t, f.ts, f.dur, self.ahead.as_ref().map(|f| f.ts), self.eof) {
                 FrameAction::Show => {
-                    self.show(&reader)?;
+                    self.show(reader)?;
                     self.sent = true;
                     seek = None;
                 }
-                FrameAction::ReadAhead => self.ahead = self.read(&reader)?,
+                FrameAction::ReadAhead => self.ahead = self.read(reader)?,
                 FrameAction::Advance => {
-                    self.advance(&reader)?;
+                    self.advance(reader)?;
                 }
             }
         }

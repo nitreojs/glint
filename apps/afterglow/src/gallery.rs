@@ -8,8 +8,7 @@ use glint_core::gallery::{Item, Kind};
 use glint_core::history::{self, Entry, Kind as HistoryKind};
 use glint_core::naming::Source;
 use glint_core::paths::app_dir_for;
-use glint_ui::gallery::{self, Extra, Host, Setup, Work};
-use windows::Win32::Foundation::HWND;
+use glint_ui::gallery::{self, Extra, Handle, Host, Setup, Work};
 
 use crate::app::AMBER;
 use crate::config::APP;
@@ -67,7 +66,7 @@ impl Host for Afterglow {
         if self.trims(item) { vec![Extra { key: PLAYER, name: "open in player", top: true }] } else { Vec::new() }
     }
 
-    fn pick(&mut self, key: u32, item: &Item, _owner: HWND) -> Result<Option<Work>, String> {
+    fn pick(&mut self, key: u32, item: &Item, _owner: Handle) -> Result<Option<Work>, String> {
         if key == PLAYER {
             gallery::open_file(&item.path);
         }

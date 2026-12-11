@@ -19,15 +19,31 @@ fn open(target: &OsStr) -> Result<(), String> {
     if result > 32 { Ok(()) } else { Err(format!("couldn't open {} ({result})", target.to_string_lossy())) }
 }
 
-pub fn reveal(path: &Path) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        crate::explorer::reveal(path);
-        Ok(())
-    }
+#[cfg(not(windows))]
+fn open(_: &OsStr) -> Result<(), String> {
+    Err(UNSUPPORTED.into())
 }
 
-pub fn trash(path: &Path) -> Result<(), String> {
-    #[cfg(windows)]
-    return crate::explorer::recycle(windows::Win32::Foundation::HWND::default(), path);
+#[cfg(windows)]
+pub fn reveal(path: &Path) -> Result<(), String> {
+    crate::explorer::reveal(path);
+    Ok(())
 }
+
+#[cfg(not(windows))]
+pub fn reveal(_: &Path) -> Result<(), String> {
+    Err(UNSUPPORTED.into())
+}
+
+#[cfg(windows)]
+pub fn trash(path: &Path) -> Result<(), String> {
+    crate::explorer::recycle(windows::Win32::Foundation::HWND::default(), path)
+}
+
+#[cfg(not(windows))]
+pub fn trash(_: &Path) -> Result<(), String> {
+    Err(UNSUPPORTED.into())
+}
+
+#[cfg(not(windows))]
+const UNSUPPORTED: &str = "file operations are not supported on this platform";

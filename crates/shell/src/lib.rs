@@ -38,6 +38,9 @@ pub mod paste;
 pub mod start_menu;
 #[cfg(windows)]
 pub mod time;
+#[cfg(unix)]
+#[path = "time/unix.rs"]
+pub mod time;
 #[cfg(windows)]
 pub mod tray;
 #[cfg(windows)]

@@ -121,6 +121,19 @@ pub struct Note {
 /// ends. An error is the toast's text.
 pub type Work = JoinHandle<Result<Note, String>>;
 
+#[derive(Clone, Copy, Default)]
+pub struct Handle {
+    #[cfg(windows)]
+    hwnd: HWND,
+}
+
+impl Handle {
+    #[cfg(windows)]
+    pub fn hwnd(self) -> HWND {
+        self.hwnd
+    }
+}
+
 /// What the app does with its items, on the window's thread.
 pub trait Host {
     /// The menu's first line for `item`: what a click and enter do.
@@ -140,7 +153,7 @@ pub trait Host {
     }
 
     /// The extra `key` was picked on `item`; work it starts runs with a bar on the tile.
-    fn pick(&mut self, _key: u32, _item: &Item, #[cfg(windows)] _owner: HWND) -> Result<Option<Work>, String> {
+    fn pick(&mut self, _key: u32, _item: &Item, _owner: Handle) -> Result<Option<Work>, String> {
         Ok(None)
     }
 
@@ -878,13 +891,11 @@ impl Gallery {
         if self.is_busy(id) && !self.host.can_pick_busy(key) {
             return;
         }
-        #[cfg(windows)]
-        let owner = self.owner();
-        match self.host.pick(
-            key, &item,
+        let owner = Handle {
             #[cfg(windows)]
-            owner,
-        ) {
+            hwnd: self.owner(),
+        };
+        match self.host.pick(key, &item, owner) {
             Ok(Some(work)) => self.busy.push(Busy { id, work: Some(work) }),
             Ok(None) => {}
             Err(e) => self.say(&e, None, true),

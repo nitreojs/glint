@@ -35,15 +35,7 @@ impl Editor {
     pub(super) fn place_bar(&mut self) {
         let groups = groups(self.region, self.customs.len(), &self.slots, &[Item::Upload, Item::Pin]);
         let margin = self.px(10.0) as i32;
-        let width = if self.selected {
-            let cx = self.sel.x + self.sel.w / 2;
-            let top = nearest(&self.monitors, (cx, self.sel.y));
-            let bottom = nearest(&self.monitors, (cx, self.sel.bottom() - 1));
-            top.w.min(bottom.w)
-        } else {
-            nearest(&self.monitors, self.mouse).w
-        };
-        let layout = toolbar::layout(&groups, self.scale, width - 2 * margin);
+        let layout = toolbar::layout(&groups, self.scale);
         let (w, h) = layout.size;
         let (bar, monitor) = if self.selected {
             place(self.sel, (w, h), margin, &self.monitors)

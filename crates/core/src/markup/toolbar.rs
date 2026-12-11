@@ -215,29 +215,23 @@ pub struct Layout {
     pub dividers: Vec<(i32, i32)>,
 }
 
-pub fn layout(groups: &[Vec<Item>], scale: f32, max_width: i32) -> Layout {
+pub fn layout(groups: &[Vec<Item>], scale: f32) -> Layout {
     let px = |value: f32| (value * scale).round() as i32;
-    let (cell, pad, gap) = (px(32.0).max(1), px(4.0), px(9.0));
-    let (mut x, mut y, mut right) = (pad, pad, pad);
+    let (cell, pad, gap) = (px(32.0), px(4.0), px(9.0));
+    let mut x = pad;
     let mut cells = Vec::new();
     let mut dividers = Vec::new();
     for (index, group) in groups.iter().enumerate() {
-        for (i, &item) in group.iter().enumerate() {
-            let separates = index > 0 && i == 0 && x > pad;
-            let spacing = if separates { gap } else { 0 };
-            if x > pad && x + spacing + cell + pad > max_width {
-                x = pad;
-                y += cell;
-            } else if separates {
-                dividers.push((x + px(4.0), y - pad));
-                x += gap;
-            }
-            cells.push((item, Rect { x, y, w: cell, h: cell }));
+        if index > 0 {
+            dividers.push((x + px(4.0), 0));
+            x += gap;
+        }
+        for &item in group {
+            cells.push((item, Rect { x, y: pad, w: cell, h: cell }));
             x += cell;
-            right = right.max(x);
         }
     }
-    Layout { size: (right + pad, y + cell + pad), cells, dividers }
+    Layout { size: (x + pad, cell + 2 * pad), cells, dividers }
 }
 
 /// The bar and the monitor it lies on; it never straddles monitors or sits in a gap.

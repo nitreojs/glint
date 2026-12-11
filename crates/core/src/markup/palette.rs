@@ -49,7 +49,7 @@ pub struct Layout {
 }
 
 pub fn layout(anchor: Rect, bar: Rect, panel: Option<Rect>, monitor: Rect, below: bool, scale: f32) -> Layout {
-    let px = |value: f32| (value * scale) as i32;
+    let px = |value: f32| (value * scale).round() as i32;
     let (pad, gap) = (px(10.0), px(8.0));
     let (sw, sh, strip_h, row) = (px(210.0), px(140.0), px(14.0), px(26.0));
     let (w, h) = (sw + 2 * pad, 2 * pad + sh + strip_h + row + 2 * gap);
