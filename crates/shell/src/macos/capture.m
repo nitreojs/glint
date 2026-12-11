@@ -43,23 +43,50 @@ static GlintEditorArea pixel_rect(NSRect rect, NSRect frame, NSSize pixels) {
     };
 }
 
-static void target_rects(NSRect frame, NSSize pixels, GlintReadTarget read, void *context) {
+typedef struct {
+    NSRect rect;
+    pid_t pid;
+} GlintWindowTarget;
+
+static NSData *window_targets(void) {
+    NSMutableData *targets = [NSMutableData data];
+    CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
+    pid_t glint = NSProcessInfo.processInfo.processIdentifier;
+    NSArray *info = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    for (NSDictionary *window in info) {
+        pid_t pid = [window[(id)kCGWindowOwnerPID] intValue];
+        NSInteger layer = [window[(id)kCGWindowLayer] integerValue];
+        if (pid == glint || (layer != NSNormalWindowLevel && layer != NSFloatingWindowLevel)
+            || [window[(id)kCGWindowAlpha] doubleValue] < 0.1) continue;
+        CGRect bounds;
+        CFDictionaryRef extent = (__bridge CFDictionaryRef)window[(id)kCGWindowBounds];
+        if (!extent || !CGRectMakeWithDictionaryRepresentation(extent, &bounds) || CGRectIsEmpty(bounds)) continue;
+        GlintWindowTarget target = {
+            NSMakeRect(bounds.origin.x, top - CGRectGetMaxY(bounds), bounds.size.width, bounds.size.height), pid,
+        };
+        [targets appendBytes:&target length:sizeof(target)];
+    }
+    return targets;
+}
+
+static GlintWindowTarget window_at(NSData *windows, NSPoint mouse) {
+    const GlintWindowTarget *targets = windows.bytes;
+    for (size_t i = 0; i < windows.length / sizeof(*targets); ++i) {
+        if (NSPointInRect(mouse, targets[i].rect)) return targets[i];
+    }
+    return (GlintWindowTarget){0};
+}
+
+static void target_rects(NSRect frame, NSSize pixels, NSData *windows, GlintReadTarget read, void *context) {
     for (NSScreen *screen in NSScreen.screens) {
         if (NSIsEmptyRect(NSIntersectionRect(screen.frame, frame))) continue;
         GlintEditorArea area = pixel_rect(screen.frame, frame, pixels);
         read(context, true, area);
     }
-    CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
-    NSArray *info = CFBridgingRelease(CGWindowListCopyWindowInfo(
-        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
-    for (NSDictionary *window in info) {
-        if ([window[(id)kCGWindowOwnerPID] intValue] == NSProcessInfo.processInfo.processIdentifier
-            || [window[(id)kCGWindowLayer] intValue] != 0
-            || [window[(id)kCGWindowAlpha] doubleValue] < 0.1) continue;
-        CGRect bounds;
-        CFDictionaryRef extent = (__bridge CFDictionaryRef)window[(id)kCGWindowBounds];
-        if (!extent || !CGRectMakeWithDictionaryRepresentation(extent, &bounds)) continue;
-        NSRect rect = NSMakeRect(bounds.origin.x, top - CGRectGetMaxY(bounds), bounds.size.width, bounds.size.height);
+    const GlintWindowTarget *targets = windows.bytes;
+    for (size_t i = 0; i < windows.length / sizeof(*targets); ++i) {
+        NSRect rect = targets[i].rect;
         if (NSIsEmptyRect(NSIntersectionRect(rect, frame))) continue;
         GlintEditorArea area = pixel_rect(rect, frame, pixels);
         read(context, false, area);
@@ -77,10 +104,10 @@ static void append_snap_rect(void *context, bool screen, GlintEditorArea area) {
     [data appendBytes:&area length:sizeof(area)];
 }
 
-void *glint_mac_snap_targets(NSRect frame, NSSize pixels) {
+static void *snap_targets(NSRect frame, NSSize pixels, NSData *targets) {
     NSMutableData *screens = [NSMutableData data], *windows = [NSMutableData data];
     GlintSnapRects rects = { (__bridge void *)screens, (__bridge void *)windows };
-    target_rects(frame, pixels, append_snap_rect, &rects);
+    target_rects(frame, pixels, targets, append_snap_rect, &rects);
     return glint_editor_snap_new(windows.bytes, windows.length / sizeof(GlintEditorArea),
         screens.bytes, screens.length / sizeof(GlintEditorArea));
 }
@@ -100,7 +127,7 @@ bool glint_mac_editor_geometry(const GlintShotRegion *shot, uint32_t width, uint
     out->desktop = (GlintPinLocation){ frame.origin.x, frame.origin.y, frame.size.width, frame.size.height };
     out->pointer = (GlintEditorPixel){ lround((mouse.x - NSMinX(frame)) * sx), lround((NSMaxY(frame) - mouse.y) * sy) };
     out->options = shot->options;
-    target_rects(frame, pixels, read, context);
+    target_rects(frame, pixels, window_targets(), read, context);
     return true;
 }
 
@@ -211,31 +238,10 @@ void glint_mac_draw_selection_aids(NSView *view, NSImage *source, GlintShotOptio
     [hex drawAtPoint:NSMakePoint(pen + 18, topLine) withAttributes:attrs];
 }
 
-static NSRect window_at(NSPoint mouse, pid_t *owner) {
+static NSRect element_at(NSPoint mouse, GlintWindowTarget window) {
+    if (!window.pid || !AXIsProcessTrusted()) return NSZeroRect;
     CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
-    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
-        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
-    for (NSDictionary *window in windows) {
-        if ([window[(id)kCGWindowOwnerPID] intValue] == NSProcessInfo.processInfo.processIdentifier
-            || [window[(id)kCGWindowLayer] intValue] != 0 || [window[(id)kCGWindowAlpha] doubleValue] < 0.1) continue;
-        CGRect bounds;
-        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) continue;
-        NSRect rect = NSMakeRect(bounds.origin.x, top - CGRectGetMaxY(bounds), bounds.size.width, bounds.size.height);
-        if (NSPointInRect(mouse, rect)) {
-            if (owner) *owner = [window[(id)kCGWindowOwnerPID] intValue];
-            return rect;
-        }
-    }
-    return NSZeroRect;
-}
-
-static NSRect element_at(NSPoint mouse) {
-    if (!AXIsProcessTrusted()) return NSZeroRect;
-    CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
-    pid_t pid = 0;
-    NSRect window = window_at(mouse, &pid);
-    if (!pid) return NSZeroRect;
-    AXUIElementRef root = AXUIElementCreateApplication(pid);
+    AXUIElementRef root = AXUIElementCreateApplication(window.pid);
     AXUIElementSetMessagingTimeout(root, 0.04);
     AXUIElementRef element = NULL;
     AXError error = AXUIElementCopyElementAtPosition(root, mouse.x, top - mouse.y, &element);
@@ -253,7 +259,7 @@ static NSRect element_at(NSPoint mouse) {
     if (size) CFRelease(size);
     CFRelease(element);
     NSRect rect = NSMakeRect(p.x, top - p.y - s.height, s.width, s.height);
-    return NSPointInRect(mouse, rect) ? NSIntersectionRect(rect, window) : NSZeroRect;
+    return NSPointInRect(mouse, rect) ? NSIntersectionRect(rect, window.rect) : NSZeroRect;
 }
 
 bool glint_mac_editor_element(GlintPinLocation desktop, uint32_t width, uint32_t height,
@@ -262,7 +268,7 @@ bool glint_mac_editor_element(GlintPinLocation desktop, uint32_t width, uint32_t
     if (width == 0 || height == 0 || NSIsEmptyRect(frame)) return false;
     NSPoint mouse = NSMakePoint(NSMinX(frame) + at.x * NSWidth(frame) / width,
         NSMaxY(frame) - at.y * NSHeight(frame) / height);
-    NSRect part = NSIntersectionRect(element_at(mouse), frame);
+    NSRect part = NSIntersectionRect(element_at(mouse, window_at(window_targets(), mouse)), frame);
     if (NSIsEmptyRect(part)) return false;
     *out = pixel_rect(part, frame, NSMakeSize(width, height));
     return true;
@@ -273,6 +279,7 @@ typedef void (^FinishDrag)(CGRect region);
 
 @interface GlintRegion : NSView
 @property NSImage *background;
+@property NSPoint down;
 @property NSPoint anchor;
 @property NSPoint guide;
 @property BOOL hasGuide;
@@ -280,9 +287,13 @@ typedef void (^FinishDrag)(CGRect region);
 @property void *snapTargets;
 @property NSRect selection;
 @property NSRect target;
+@property NSData *frozenWindows;
+@property NSTrackingArea *pointerTracking;
 @property BOOL windowSelection;
+@property BOOL pressing;
 @property BOOL dragging;
 @property (copy) FinishDrag finish;
+- (void)refreshHover:(NSEventModifierFlags)flags;
 @end
 
 @implementation GlintRegion
@@ -302,6 +313,11 @@ typedef void (^FinishDrag)(CGRect region);
     [[NSColor colorWithWhite:0 alpha:0.46] setFill];
     [shade fill];
     if (!NSIsEmptyRect(clear)) {
+        if (self.options.live) {
+            // Keep the highlighted area hittable on the transparent panel.
+            [[NSColor colorWithWhite:1 alpha:0.06] setFill];
+            NSRectFillUsingOperation(clear, NSCompositingOperationSourceOver);
+        }
         [NSColor.whiteColor setStroke];
         NSFrameRectWithWidth(clear, 1);
     }
@@ -314,25 +330,33 @@ typedef void (^FinishDrag)(CGRect region);
     }
 }
 
-- (void)updateTarget:(NSEvent *)event {
-    if (!self.windowSelection || (event.modifierFlags & NSEventModifierFlagOption)) {
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (!self.windowSelection) return;
+    if (self.pointerTracking) [self removeTrackingArea:self.pointerTracking];
+    self.pointerTracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect owner:self userInfo:nil];
+    [self addTrackingArea:self.pointerTracking];
+}
+
+- (void)updateTargetAt:(NSPoint)mouse flags:(NSEventModifierFlags)flags {
+    if (!self.windowSelection || (flags & NSEventModifierFlagOption)) {
         self.target = NSZeroRect;
         return;
     }
-    NSPoint mouse = NSEvent.mouseLocation;
-    bool element = self.options.elements == 2 || (self.options.elements == 1 && (event.modifierFlags & NSEventModifierFlagShift));
-    NSRect target = element ? element_at(mouse) : NSZeroRect;
-    if (NSIsEmptyRect(target)) target = window_at(mouse, NULL);
+    GlintWindowTarget window = window_at(self.frozenWindows ?: window_targets(), mouse);
+    bool part = self.options.elements == 2 || (self.options.elements == 1 && (flags & NSEventModifierFlagShift));
+    NSRect target = part ? element_at(mouse, window) : NSZeroRect;
+    if (NSIsEmptyRect(target)) target = window.rect;
     NSRect frame = self.window.frame;
     target = NSIntersectionRect(target, frame);
     self.target = NSIsEmptyRect(target) ? NSZeroRect
         : NSMakeRect(NSMinX(target) - NSMinX(frame), NSMaxY(frame) - NSMaxY(target), NSWidth(target), NSHeight(target));
 }
 
-- (NSPoint)location:(NSEvent *)event {
-    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+- (NSPoint)snapped:(NSPoint)p flags:(NSEventModifierFlags)flags {
     GlintEditorPixel raw = { lround(p.x), lround(p.y) };
-    BOOL snap = !(event.modifierFlags & NSEventModifierFlagOption);
+    BOOL snap = !(flags & NSEventModifierFlagOption);
     GlintEditorPixel point = glint_editor_snap_point(raw, self.snapTargets, 1, snap);
     if (snap && !NSIsEmptyRect(self.target)) {
         double bestX = point.x == raw.x ? 5 : fabs(p.x - point.x);
@@ -348,45 +372,60 @@ typedef void (^FinishDrag)(CGRect region);
     return NSMakePoint(fmax(0, fmin(self.bounds.size.width, point.x)), fmax(0, fmin(self.bounds.size.height, point.y)));
 }
 
+- (void)trackPointer:(NSPoint)point flags:(NSEventModifierFlags)flags {
+    if (!self.pressing) {
+        NSPoint mouse = [self.window convertPointToScreen:[self convertPoint:point toView:nil]];
+        [self updateTargetAt:mouse flags:flags];
+    }
+    self.hasGuide = YES;
+    self.guide = [self snapped:point flags:flags];
+    self.needsDisplay = YES;
+}
+
+- (void)refreshHover:(NSEventModifierFlags)flags {
+    NSPoint location = [self.window convertPointFromScreen:NSEvent.mouseLocation];
+    [self trackPointer:[self convertPoint:location fromView:nil] flags:flags];
+}
+
 - (void)mouseDown:(NSEvent *)event {
-    [self updateTarget:event];
-    self.anchor = [self location:event];
-    self.dragging = YES;
-    [self mouseDragged:event];
+    self.down = [self convertPoint:event.locationInWindow fromView:nil];
+    [self trackPointer:self.down flags:event.modifierFlags];
+    self.anchor = self.guide;
+    self.pressing = YES;
+    self.dragging = NO;
 }
 
 - (void)mouseMoved:(NSEvent *)event {
-    if (!self.dragging) [self updateTarget:event];
-    self.hasGuide = YES;
-    self.guide = [self location:event];
-    self.needsDisplay = YES;
+    [self trackPointer:[self convertPoint:event.locationInWindow fromView:nil] flags:event.modifierFlags];
 }
 
 - (void)flagsChanged:(NSEvent *)event {
-    if (!self.dragging) {
-        [self updateTarget:event];
-        self.needsDisplay = YES;
-    }
+    if (!self.pressing) [self refreshHover:event.modifierFlags];
 }
 
 - (void)mouseDragged:(NSEvent *)event {
+    if (!self.pressing) return;
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    [self trackPointer:point flags:event.modifierFlags];
+    if (!self.dragging) {
+        self.dragging = NSIsEmptyRect(self.target)
+            || fabs(point.x - self.down.x) >= 4 || fabs(point.y - self.down.y) >= 4;
+    }
     if (!self.dragging) return;
-    [self mouseMoved:event];
     NSPoint p = self.guide;
     self.selection = NSMakeRect(fmin(self.anchor.x, p.x), fmin(self.anchor.y, p.y), fabs(p.x - self.anchor.x), fabs(p.y - self.anchor.y));
-    self.needsDisplay = YES;
 }
 
 - (void)mouseUp:(NSEvent *)event {
-    if (!self.dragging) return;
+    if (!self.pressing) return;
     [self mouseDragged:event];
-    CGRect region = CGRectIntegral(self.selection);
-    if (region.size.width < 2 && region.size.height < 2) region = CGRectIntegral(self.target);
+    CGRect region = CGRectIntegral(self.dragging ? self.selection : self.target);
+    self.pressing = NO;
+    self.dragging = NO;
     if (region.size.width >= 2 && region.size.height >= 2) {
         self.finish(region);
     } else {
-        self.dragging = NO;
-        self.needsDisplay = YES;
+        [self mouseMoved:event];
     }
 }
 
@@ -401,7 +440,11 @@ static void select_region(NSRect frame, CGImageRef image, BOOL keepPanel, GlintS
     view.background = [[NSImage alloc] initWithCGImage:image size:frame.size];
     view.options = options;
     view.windowSelection = keepPanel;
-    if (!options.drawFirst) view.snapTargets = glint_mac_snap_targets(frame, frame.size);
+    if (!options.drawFirst) {
+        NSData *windows = window_targets();
+        if (keepPanel && !options.live) view.frozenWindows = windows;
+        view.snapTargets = snap_targets(frame, frame.size, windows);
+    }
     overlay = [[GlintPanel alloc] initWithContentRect:frame styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
         backing:NSBackingStoreBuffered defer:NO];
     overlay.contentView = view;
@@ -423,6 +466,7 @@ static void select_region(NSRect frame, CGImageRef image, BOOL keepPanel, GlintS
     [overlay makeFirstResponder:view];
     [overlay makeKeyAndOrderFront:nil];
     if (options.drawFirst) view.finish(view.bounds);
+    else [view refreshHover:NSEvent.modifierFlags];
 }
 
 void glint_mac_cancel_shot(void) {

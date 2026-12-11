@@ -121,7 +121,6 @@ void *glint_editor_snap_new(const GlintEditorArea *windows, size_t windowCount, 
 void glint_editor_snap_free(void *targets);
 GlintEditorPixel glint_editor_snap_point(GlintEditorPixel point, const void *targets, float scale, bool enabled);
 GlintEditorArea glint_loupe_layout(GlintEditorPixel at, GlintEditorArea screen, bool left, bool top, int32_t *cells);
-void *glint_mac_snap_targets(NSRect frame, NSSize pixels);
 NSPoint glint_mac_aid_corner(NSRect selection, NSPoint cursor, bool left, bool top);
 void glint_mac_draw_selection_aids(NSView *view, NSImage *source, GlintShotOptions options,
     NSPoint at, NSRect clear, bool left, bool top);
