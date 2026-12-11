@@ -1,4 +1,4 @@
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use std::sync::LazyLock;
 
 use eframe::egui::{Color32, Context, Id, Rect, Ui, UiBuilder, pos2, vec2};
@@ -25,11 +25,14 @@ static MOTION: LazyLock<bool> = LazyLock::new(|| {
 });
 
 
+#[cfg(target_os = "macos")]
+static MOTION: LazyLock<bool> = LazyLock::new(glint_shell::macos::animations);
+
 /// Whether transitions animate at all.
 pub fn motion() -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let enabled = *MOTION;
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let enabled = true;
     enabled
 }

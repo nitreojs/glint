@@ -189,6 +189,18 @@ impl Editor {
         self.draw_controls(&WindowTarget { dc, origin: area, painter }, rp, font)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn paint_macos(&self, canvas: &Canvas, dirty: Rect, font: &UiFont) -> Result<(), String> {
+        if let Some(view) = &self.view
+            && let Some(part) = self.area.intersect(&dirty)
+        {
+            let ix = index(self.area, part.y, part.x);
+            canvas.opaque_image(&view.pixels()[ix..], view.w as usize, (part.w as u32, part.h as u32),
+                [part.x as f32, part.y as f32, part.w as f32, part.h as f32]);
+        }
+        self.draw_handles(canvas, dirty)?;
+        self.draw_controls(canvas, dirty, font)
+    }
 
     fn draw_handles(&self, target: &impl Target, rp: Rect) -> Result<(), String> {
         let visible = |r: Rect| r.intersect(&rp).is_some();
@@ -395,6 +407,19 @@ impl Target for WindowTarget<'_> {
     }
 }
 
+#[cfg(target_os = "macos")]
+impl Target for Canvas<'_> {
+    fn solid(&self, rect: Rect, color: PaintColor) {
+        if rect.w > 0 && rect.h > 0 {
+            self.fill(rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32, color);
+        }
+    }
+
+    fn layer(&self, rect: Rect, draw: impl FnOnce(&Canvas)) -> Result<(), String> {
+        self.with_area(rect, draw);
+        Ok(())
+    }
+}
 
 fn dashed_box(target: &impl Target, rect: Rect, dash: i32) {
     let outer = rect.inflate(1);

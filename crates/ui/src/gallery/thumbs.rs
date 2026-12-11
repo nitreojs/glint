@@ -21,7 +21,7 @@ use glint_media::clip::media::{self, Com, Gpu};
 use glint_media::image::{ImageFormat, encode};
 
 use super::decode::{Decoder, Pixels};
-#[cfg(test)]
+#[cfg(all(test, windows))]
 use super::decode::Decoder as Wic;
 use super::play;
 
@@ -70,6 +70,8 @@ pub(super) struct Pool {
 pub(super) fn cache_dir(app: &str) -> PathBuf {
     #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    #[cfg(target_os = "macos")]
+    let base = std::env::home_dir().map(|home| home.join("Library/Caches")).unwrap_or_else(std::env::temp_dir);
     base.join(app).join("thumbs")
 }
 
@@ -279,6 +281,31 @@ fn recording(
     Ok((Pixels::opaque(s.size.0, s.size.1, s.bgrx), meta))
 }
 
+#[cfg(target_os = "macos")]
+fn recording(
+    path: &Path,
+    at: impl FnOnce(i64) -> i64,
+    fit: impl FnOnce(u32, u32) -> (u32, u32),
+) -> Result<(Pixels, Meta), String> {
+    use glint_shell::macos::media::VideoReader;
+    let duration_ms = glint_core::record::mp4::duration_ms(path).unwrap_or_default();
+    let time = (at(i64::from(duration_ms) * 10_000) / 10_000).max(0) as u64;
+    let reader = VideoReader::new(path, (0, 0))?;
+    let frame = reader.frame(time, false)?;
+    let (width, height) = (frame.width, frame.height);
+    let mut rgba = frame.bgra;
+    for px in rgba.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    let source = image::RgbaImage::from_raw(width, height, rgba).ok_or("invalid video frame")?;
+    let (w, h) = fit(width, height);
+    let mut bgra = image::imageops::resize(&source, w, h, image::imageops::FilterType::Triangle).into_raw();
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    Ok((Pixels { w, h, bgra }, Meta { width, height, duration_ms, alpha: false }))
+}
+
 fn make(decoder: &Decoder, dir: &Path, job: &Job) -> Result<(Pixels, Meta), String> {
     let fit = |w, h| thumb::size_for(w, h, SHORT, LONG);
     let (pixels, meta) = match job.kind {
@@ -312,6 +339,21 @@ fn store(dir: &Path, key: u64, pixels: &Pixels, meta: Meta) {
             Err(e) => return log(&format!("gallery: can't encode a thumbnail: {e}")),
         }
     };
+    #[cfg(target_os = "macos")]
+    let encoded = {
+        let mut rgba = pixels.bgra.clone();
+        for px in rgba.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        let mut bytes = Vec::new();
+        let encoded = image::ImageEncoder::write_image(
+            image::codecs::png::PngEncoder::new(&mut bytes), &rgba, pixels.w, pixels.h, image::ExtendedColorType::Rgba8,
+        );
+        if let Err(error) = encoded {
+            return log(&format!("gallery: can't encode a thumbnail: {error}"));
+        }
+        bytes
+    };
     let file = dir.join(thumb::file_name(key));
     let tmp = file.with_extension("tmp");
     let written = std::fs::write(&tmp, thumb::pack(meta, &encoded)).and_then(|_| std::fs::rename(&tmp, &file));
@@ -334,7 +376,7 @@ pub(super) fn sweep(dir: &Path, live: HashSet<u64>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 

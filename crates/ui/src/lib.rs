@@ -2,9 +2,9 @@
 pub mod audio;
 #[cfg(windows)]
 pub mod capture;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod diagnostics;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod gallery;
 pub mod launch;
 pub mod naming;

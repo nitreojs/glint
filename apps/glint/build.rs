@@ -5,7 +5,11 @@ use glint_core::icon::{EXE_SIZES, ico};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    let target = std::env::var("CARGO_CFG_TARGET_OS");
+    if target.as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-arg-bin=glint=-mmacosx-version-min=15.2");
+    }
+    if target.as_deref() != Ok("windows") {
         return;
     }
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));

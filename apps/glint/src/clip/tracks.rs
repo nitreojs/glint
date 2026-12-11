@@ -218,38 +218,38 @@ impl ProjectState {
         usize::from(first.is_some())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn project_for_tests(&self) -> &Project {
         &self.project
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn project_mut_for_tests(&mut self) -> &mut Project {
         &mut self.project
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn current_for_tests(&self) -> u32 {
         self.current
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn tracks_for_tests(&self, source: usize) -> Vec<Track> {
         self.sources[source].info.tracks.clone()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn view_for_tests(&self) -> Option<(i64, i64)> {
         self.view
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     /// Each source: whether its frames were asked for, and how many have come.
     pub(super) fn stills_for_tests(&self) -> Vec<(bool, usize)> {
         self.stills.iter().map(|s| (s.job.is_some(), s.frames.len())).collect()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn add_still_for_tests(&mut self, ctx: &egui::Context, source: usize, t: i64, image: ColorImage) {
         self.take_still(ctx, source, t, image);
     }
@@ -780,6 +780,15 @@ impl ClipApp {
             Some(d) => math::unique_sibling(d, ".part", "mp4"),
             None => math::unique_sibling(&first, "_edit", "mp4"),
         };
+        #[cfg(target_os = "macos")]
+        let out_name = math::unique_sibling(&first, "_edit", "mp4");
+        #[cfg(target_os = "macos")]
+        let scratch = match super::stage_export(dest.as_deref().unwrap_or(&out_name)) {
+            Ok(scratch) => scratch,
+            Err(error) => return self.toast(Note::Failed(error)),
+        };
+        #[cfg(target_os = "macos")]
+        let out = scratch.path().join("clip.mp4");
         self.pause();
         let permille = Arc::new(AtomicU32::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -792,6 +801,14 @@ impl ClipApp {
         self.toast = None;
         self.task = Some(Task {
             out, dest, then, copy: false, edit: None, before: None, permille, cancel, thread: Some(thread),
+            #[cfg(target_os = "macos")]
+            _scratch: scratch,
+            #[cfg(target_os = "macos")]
+            original: first,
+            #[cfg(target_os = "macos")]
+            suffix: "_edit",
+            #[cfg(target_os = "macos")]
+            ext: "mp4",
         });
     }
 

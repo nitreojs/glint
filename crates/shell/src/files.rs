@@ -19,7 +19,22 @@ fn open(target: &OsStr) -> Result<(), String> {
     if result > 32 { Ok(()) } else { Err(format!("couldn't open {} ({result})", target.to_string_lossy())) }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn open(target: &OsStr) -> Result<(), String> {
+    run_open([target])
+}
+
+#[cfg(target_os = "macos")]
+fn run_open(args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Result<(), String> {
+    let output = std::process::Command::new("/usr/bin/open").args(args).output().map_err(|error| error.to_string())?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn open(_: &OsStr) -> Result<(), String> {
     Err(UNSUPPORTED.into())
 }
@@ -30,7 +45,7 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn reveal(_: &Path) -> Result<(), String> {
     Err(UNSUPPORTED.into())
 }
@@ -40,10 +55,20 @@ pub fn trash(path: &Path) -> Result<(), String> {
     crate::explorer::recycle(windows::Win32::Foundation::HWND::default(), path)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn trash(_: &Path) -> Result<(), String> {
     Err(UNSUPPORTED.into())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 const UNSUPPORTED: &str = "file operations are not supported on this platform";
+
+#[cfg(target_os = "macos")]
+pub fn reveal(path: &Path) -> Result<(), String> {
+    run_open([OsStr::new("-R"), path.as_os_str()])
+}
+
+#[cfg(target_os = "macos")]
+pub fn trash(path: &Path) -> Result<(), String> {
+    crate::macos::media::trash(path)
+}

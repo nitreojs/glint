@@ -20,7 +20,13 @@ impl SettingsApp {
             hint(ui, text, p.t3);
         });
         glint_ui::screenshot::format_rows(ui, look, &mut self.cfg);
-        let text = if self.cfg.screenshot_cursor { "kept, as a mark you can move" } else { "left out" };
+        let text = if !self.cfg.screenshot_cursor {
+            "left out"
+        } else if cfg!(windows) {
+            "kept, as a mark you can move"
+        } else {
+            "shown in captures"
+        };
         toggle_row(ui, look, "mouse cursor", &mut self.cfg.screenshot_cursor, text);
         row(ui, look, "after capture", 1.0, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
@@ -35,6 +41,8 @@ impl SettingsApp {
             #[cfg(windows)]
             let keys =
                 [("enter", "runs the above"), ("ctrl+c", "copy"), ("ctrl+s", "save"), ("ctrl+u", "upload"), ("esc", "cancel")];
+            #[cfg(target_os = "macos")]
+            let keys = [("enter", "runs the above"), ("cmd+c", "copy"), ("cmd+s", "save"), ("cmd+u", "upload"), ("esc", "cancel")];
             widgets::shortcuts(ui, look, &keys);
         });
     }

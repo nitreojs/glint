@@ -9,6 +9,8 @@ use glint_shell::time::date_time;
 
 use crate::platform::Clipboard;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod staged;
 
 pub(crate) trait ScreenshotImage {
     fn encode(&self, format: ShotFormat, quality: u32) -> Result<Vec<u8>, String>;
@@ -85,6 +87,7 @@ pub(crate) fn deliver<I: ScreenshotImage>(
     Ok(Delivered { copied: actions.copy, saved })
 }
 
+#[cfg_attr(target_os = "macos", expect(dead_code, reason = "macOS stages screenshots before publishing them"))]
 pub(crate) fn save_shot(
     bytes: &[u8],
     cfg: &Config,

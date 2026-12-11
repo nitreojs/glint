@@ -711,6 +711,8 @@ impl ClipApp {
             (Some(_), _) if go_resp.hovered() => "cancel".to_string(),
             (Some(t), _) if t.copy => "saving…".to_string(),
             (Some(_), _) => format!("saving {} %", (progress.unwrap_or(0.0) * 100.0).round()),
+            #[cfg(target_os = "macos")]
+            (None, Some(_)) if go_resp.hovered() => "cancel upload".to_string(),
             (None, Some(u)) => format!("uploading to {}…", u.host),
             _ if since < super::SAVED_FLASH => "saved ✓".to_string(),
             _ if gif => "save gif".to_string(),
@@ -749,6 +751,8 @@ impl ClipApp {
             match &self.task {
                 Some(t) => t.cancel.store(true, Ordering::Relaxed),
                 None if self.upload.is_none() => self.save(),
+                #[cfg(target_os = "macos")]
+                None => crate::upload::cancel(self.upload.as_ref().map(|upload| upload.path.as_path())),
                 #[cfg(windows)]
                 None => {}
             }

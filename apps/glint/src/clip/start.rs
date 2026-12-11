@@ -27,6 +27,8 @@ const CARD_GAP: f32 = 12.0;
 const ZONE_MAX_W: f32 = 720.0;
 #[cfg(windows)]
 pub(super) const ONLY_VIDEOS: &str = "opens mp4, mov, m4v and mkv";
+#[cfg(target_os = "macos")]
+pub(super) const ONLY_VIDEOS: &str = "opens mp4, mov and m4v";
 
 /// The start screen's newest recordings, read off the UI thread.
 #[derive(Default)]
@@ -189,6 +191,10 @@ impl ClipApp {
         Some(pos2(pt.x as f32 / scale, pt.y as f32 / scale))
     }
 
+    #[cfg(target_os = "macos")]
+    fn drag_cursor(&self, ctx: &egui::Context) -> Option<Pos2> {
+        self.hwnd.and_then(super::backend::mouse).or_else(|| ctx.input(|i| i.pointer.hover_pos()))
+    }
 
     /// Asks for a video and opens it.
     pub(super) fn browse(&mut self) {

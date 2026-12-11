@@ -549,6 +549,10 @@ impl ClipApp {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn track_context_menu(&mut self) {
+        self.track_context = false;
+    }
 
     pub(super) fn select_timeline(&mut self, selected: Option<Selected>) {
         if self.selected != selected {

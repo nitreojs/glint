@@ -51,7 +51,15 @@ fn pick_sxcu() -> Vec<PathBuf> {
     paths
 }
 
+#[cfg(target_os = "macos")]
+fn pick_sxcu() -> Vec<PathBuf> {
+    glint_shell::macos::pick_files("sxcu")
+}
 
+#[cfg(target_os = "macos")]
+fn describe_system() -> String {
+    "uses the proxy in macos network settings".into()
+}
 
 /// The picked host in one line: links are public, so that comes first.
 fn about(destination: &str) -> &'static str {

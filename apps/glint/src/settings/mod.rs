@@ -25,6 +25,10 @@ use crate::platform::paths::{output_dir, remember_previous_output_dir};
 #[cfg(windows)]
 mod hotkey_capture;
 mod sections;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use crate::macos::output_dir;
 use crate::launch::SETTINGS_TITLE;
 
 #[cfg(windows)]
@@ -148,6 +152,8 @@ impl Pages for SettingsApp {
             Section::Audio => {
                 #[cfg(windows)]
                 self.audio(ui, look);
+                #[cfg(target_os = "macos")]
+                macos::audio_rows(&mut self.cfg, ui, look);
             }
             Section::Screenshots => self.screenshots(ui, look),
             Section::Toolbar => self.toolbar_page(ui, look),
@@ -168,6 +174,8 @@ impl Pages for SettingsApp {
     fn can_save(&self) -> bool {
         #[cfg(windows)]
         let valid_hotkey = !self.keys.listening();
+        #[cfg(target_os = "macos")]
+        let valid_hotkey = macos::hotkey_problem(&self.cfg).is_none();
         valid_hotkey && !self.toolbar.listening() && pattern_problem(&self.cfg.file_name).is_none()
     }
 
@@ -239,7 +247,7 @@ impl Pages for SettingsApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use eframe::App;

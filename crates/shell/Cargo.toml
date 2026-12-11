@@ -16,3 +16,9 @@ windows-numerics.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tempfile = "3"
+
+[build-dependencies]
+cc = "1"

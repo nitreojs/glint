@@ -38,13 +38,18 @@ use glint_core::markup::selection::{snap_moved, snap_resized};
 use crate::shot::CursorImage;
 use native::{Cursor, Surface as Dib, ring};
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod checks;
 mod effects;
 #[cfg(windows)]
 mod fonts;
+#[cfg(target_os = "macos")]
+#[path = "fonts_macos.rs"]
+mod fonts;
 mod marks;
 mod native;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
 mod palette;
 mod paste;
 mod render;
@@ -660,10 +665,15 @@ impl Editor {
     }
 
     fn tip(&self, item: Item) -> Option<String> {
-        match (item, self.current()) {
+        let tooltip = match (item, self.current()) {
             (Item::Size(n), Some((_, s, _))) => Some(format!("{}  ·  {}", s.name, s.presets[n])),
             (Item::Tool(t), _) => Some(toolbar::tool_tip(t, self.keys.0[t as usize])),
             _ => item.tip().map(str::to_owned),
+        };
+        if cfg!(target_os = "macos") {
+            tooltip.map(|text| text.replace("Ctrl+", "Cmd+"))
+        } else {
+            tooltip
         }
     }
 
@@ -1524,7 +1534,7 @@ fn far(r: Rect, (x, y): (i32, i32), reach: f32) -> bool {
     dx.hypot(dy) > reach
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use glint_shell::gfx::Painter;

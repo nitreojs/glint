@@ -60,6 +60,8 @@ pub use crate::launch::CLIP_ARG;
 /// What the editor opens: dropped, picked, or given to `--clip`.
 #[cfg(windows)]
 pub const VIDEO_EXTS: [&str; 4] = ["mp4", "mov", "m4v", "mkv"];
+#[cfg(target_os = "macos")]
+pub const VIDEO_EXTS: [&str; 3] = ["mp4", "mov", "m4v"];
 const TITLE: &str = "glint clip";
 const WINDOW: [f32; 2] = [1100.0, 740.0];
 const MIN_WINDOW: [f32; 2] = [860.0, 560.0];
@@ -126,6 +128,11 @@ pub fn run(path: Option<PathBuf>) {
         .with_active(!background && !window::quiet())
         .with_drag_and_drop(true)
         .with_icon(egui::IconData { rgba: icon_rgba(64, accent), width: 64, height: 64 });
+    #[cfg(target_os = "macos")]
+    let viewport = match saved.rect {
+        Some([x, y, w, h]) => viewport.with_position([x as f32, y as f32]).with_inner_size([w as f32, h as f32]),
+        None => viewport,
+    };
     let options = eframe::NativeOptions {
         viewport,
         centered: saved.rect.is_none(),
@@ -236,6 +243,14 @@ enum Selected {
 struct Task {
     out: PathBuf,
     dest: Option<PathBuf>,
+    #[cfg(target_os = "macos")]
+    _scratch: tempfile::TempDir,
+    #[cfg(target_os = "macos")]
+    original: PathBuf,
+    #[cfg(target_os = "macos")]
+    suffix: &'static str,
+    #[cfg(target_os = "macos")]
+    ext: &'static str,
     then: Then,
     copy: bool,
     /// The exact edit being saved, only when original cleanup is enabled.
@@ -406,6 +421,27 @@ fn decode_size(info: &Info, px: egui::Vec2, fitted: bool) -> (u32, u32) {
         info.size
     } else {
         ((scaled.x.round() as u32).max(2) & !1, (scaled.y.round() as u32).max(2) & !1)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn stage_export(path: &Path) -> Result<tempfile::TempDir, String> {
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    tempfile::Builder::new().prefix(".glint-export-").tempdir_in(dir)
+        .map_err(|error| format!("couldn't stage {}: {error}", path.display()))
+}
+
+#[cfg(target_os = "macos")]
+fn publish_export(task: &Task) -> Result<PathBuf, String> {
+    let mut file = tempfile::TempPath::try_from_path(&task.out)
+        .map_err(|error| error.to_string())?;
+    loop {
+        let out = math::unique_sibling(&task.original, task.suffix, task.ext);
+        match file.persist_noclobber(&out) {
+            Ok(()) => return Ok(out),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => file = error.path,
+            Err(error) => return Err(format!("can't write {}: {}", out.display(), error.error)),
+        }
     }
 }
 
@@ -960,6 +996,13 @@ impl ClipApp {
             }
             None => self.default_out(gif),
         };
+        #[cfg(target_os = "macos")]
+        let scratch = match stage_export(dest.as_deref().unwrap_or(&self.default_out(gif))) {
+            Ok(scratch) => scratch,
+            Err(error) => return self.toast(Note::Failed(error)),
+        };
+        #[cfg(target_os = "macos")]
+        let out = scratch.path().join(if gif { "clip.gif" } else { "clip.mp4" });
         self.forget_trim();
         // several clips saved as one recording: the original stays, whatever the setting
         let edit = (self.after_trim != AfterTrim::KeepBoth && !whole && !self.multi()).then(|| self.edit.clone());
@@ -979,6 +1022,14 @@ impl ClipApp {
         self.toast = None;
         self.task = Some(Task {
             out, dest, then, copy: whole, edit, before, permille, cancel, thread: Some(thread),
+            #[cfg(target_os = "macos")]
+            _scratch: scratch,
+            #[cfg(target_os = "macos")]
+            original: self.path.clone(),
+            #[cfg(target_os = "macos")]
+            suffix: if gif { "" } else { "_trim" },
+            #[cfg(target_os = "macos")]
+            ext: if gif { "gif" } else { "mp4" },
         });
     }
 
@@ -990,6 +1041,8 @@ impl ClipApp {
         };
         let res = thread.join().unwrap_or_else(|_| Err("the export crashed".into()));
         let Some(task) = self.task.take() else { return };
+        #[cfg(target_os = "macos")]
+        let res = if task.cancel.load(Ordering::Relaxed) { Ok(false) } else { res };
         let res = match (res, &task.dest) {
             (Ok(true), Some(dest)) => match std::fs::rename(&task.out, dest) {
                 Ok(()) => Ok(dest.clone()),
@@ -1000,6 +1053,8 @@ impl ClipApp {
             },
             #[cfg(windows)]
             (Ok(true), None) => Ok(task.out.clone()),
+            #[cfg(target_os = "macos")]
+            (Ok(true), None) => publish_export(&task),
             (Ok(false), _) => {
                 let _ = std::fs::remove_file(&task.out);
                 self.toast(Note::Info("cancelled, nothing was saved".into()));
@@ -1058,7 +1113,12 @@ impl ClipApp {
         let started = Destination::from_config(&cfg).and_then(|dest| {
             let payload = Payload::file(&path)?;
             let (host, size) = (dest.name.clone(), payload.size);
-            let thread = std::thread::spawn(move || crate::upload::upload(&dest, payload).map(|u| u.url));
+            #[cfg(target_os = "macos")]
+            let uploaded = path.clone();
+            let thread = std::thread::spawn(move || crate::upload::upload(&dest, payload,
+                #[cfg(target_os = "macos")]
+                &uploaded,
+            ).map(|u| u.url));
             Ok(Upload { path, size, host, copy_link: cfg.upload_copy_link, thread: Some(thread) })
         });
         match started {
@@ -1084,6 +1144,8 @@ impl ClipApp {
                 let copied = up.copy_link && backend::copy_text(self.hwnd, &url).is_ok();
                 Note::Uploaded { url, copied }
             }
+            #[cfg(target_os = "macos")]
+            Err(e) if e == crate::upload::CANCELLED => Note::Info(e),
             Err(e) => {
                 log(&format!("clip: upload to {} failed: {e}", up.host));
                 Note::Failed(format!("couldn't upload to {}: {e}", up.host))
@@ -1106,6 +1168,10 @@ impl ClipApp {
         let Some(dest) = actions::save_dialog(self.owner(), &suggested, if gif { "gif" } else { "mp4" }) else {
             return;
         };
+        #[cfg(target_os = "macos")]
+        if dest == self.path || std::fs::canonicalize(&dest).is_ok_and(|d| std::fs::canonicalize(&self.path).is_ok_and(|p| d == p)) {
+            return self.toast(Note::Info("choose a different file to keep the original".into()));
+        }
         if dest != self.path {
             self.export(Some(dest), Then::Nothing);
         }
@@ -1515,8 +1581,8 @@ impl eframe::App for ClipApp {
 
 #[cfg(test)]
 mod playback_tests;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod preview_media_tests;
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests;

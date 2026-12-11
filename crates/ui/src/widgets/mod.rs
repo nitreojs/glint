@@ -16,7 +16,7 @@ pub use controls::{
 };
 #[cfg(feature = "test-rows")]
 pub use controls::ROWS;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) use controls::focus_ring;
 pub use motion::{Listed, anim, anim_ctx, ease, glide, mix, motion, reveal, reveal_with, snap};
 pub use tokens::{

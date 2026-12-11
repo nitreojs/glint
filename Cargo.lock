@@ -1199,6 +1199,7 @@ version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
 dependencies = [
+ "color_quant",
  "weezl",
 ]
 
@@ -1239,9 +1240,11 @@ dependencies = [
  "glint-media",
  "glint-shell",
  "glint-ui",
+ "libc",
  "raw-window-handle",
  "serde",
  "serde_json",
+ "tempfile",
  "toml",
  "windows",
 ]
@@ -1273,9 +1276,11 @@ dependencies = [
 name = "glint-shell"
 version = "0.5.8"
 dependencies = [
+ "cc",
  "glint-core",
  "glint-media",
  "libc",
+ "tempfile",
  "windows",
  "windows-core",
  "windows-numerics",
@@ -1290,6 +1295,7 @@ dependencies = [
  "glint-core",
  "glint-media",
  "glint-shell",
+ "image",
  "raw-window-handle",
  "serde",
  "serde_json",
@@ -1435,10 +1441,14 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif",
  "moxcms",
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

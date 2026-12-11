@@ -280,6 +280,10 @@ impl Inspector {
             let result = std::env::current_exe().and_then(|exe| Command::new(exe).arg("--settings").spawn());
             self.feedback = result.err().map(|error| (format!("couldn’t open settings: {error}"), true));
         } else {
+            #[cfg(target_os = "macos")]
+            {
+                self.feedback = Some(("Afterglow settings are available on Windows".into(), true));
+            }
             #[cfg(windows)]
             {
             use glint_shell::afterglow::{MAIN_CLASS, WM_OPEN_SETTINGS};
@@ -435,6 +439,11 @@ impl Inspector {
                             Ok(()) => ("copied event details".into(), false),
                             Err(error) => (format!("couldn’t copy details: {error}"), true),
                         }); }
+                        #[cfg(target_os = "macos")]
+                        {
+                            ui.ctx().copy_text(entry.raw.clone());
+                            self.feedback = Some(("copied event details".into(), false));
+                        }
                     }
                 });
                 if entry.level == Level::Error && self.context.is_none() {
@@ -490,6 +499,8 @@ impl eframe::App for Inspector {
         let look = Look { p, keyboard: self.keyboard };
         #[cfg(windows)]
         let radius = window::radius(&ctx);
+        #[cfg(target_os = "macos")]
+        let radius = 0;
         let full = ui.max_rect();
         ui.painter().rect_filled(full, radius, p.side);
         #[cfg(windows)]
@@ -504,6 +515,8 @@ impl eframe::App for Inspector {
             }
             bar.bottom()
         };
+        #[cfg(target_os = "macos")]
+        let top = full.top();
         let tools = Rect::from_min_max(pos2(full.left() + 14.0, top + 7.0), pos2(full.right() - 14.0, full.bottom()));
         let mut toolbar = ui.new_child(UiBuilder::new().max_rect(tools));
         self.toolbar(&mut toolbar, &look);

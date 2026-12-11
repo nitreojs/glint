@@ -1,6 +1,8 @@
 //! Pictures off the UI thread: WIC reads screenshots and gifs' first frames, scaled while it
 //! decodes, and the thumbnail cache's files. The calling thread needs COM.
 
+#[cfg(target_os = "macos")]
+use std::path::Path;
 
 use eframe::egui::{Color32, ColorImage};
 #[cfg(windows)]
@@ -40,3 +42,32 @@ impl Pixels {
 #[cfg(windows)]
 #[path = "wic.rs"]
 mod windows_decode;
+
+#[cfg(target_os = "macos")]
+pub(super) struct Decoder;
+
+#[cfg(target_os = "macos")]
+impl Decoder {
+    pub fn new() -> Result<Self, String> {
+        Ok(Self)
+    }
+
+    pub fn file(&self, path: &Path, fit: impl FnOnce(u32, u32) -> (u32, u32)) -> Result<(Pixels, (u32, u32)), String> {
+        image::open(path).map(|image| Self::scaled(image, fit)).map_err(|error| error.to_string())
+    }
+
+    pub fn memory(&self, bytes: &[u8]) -> Result<Pixels, String> {
+        image::load_from_memory(bytes).map(|image| Self::scaled(image, |w, h| (w, h)).0).map_err(|error| error.to_string())
+    }
+
+    fn scaled(image: image::DynamicImage, fit: impl FnOnce(u32, u32) -> (u32, u32)) -> (Pixels, (u32, u32)) {
+        let size = (image.width(), image.height());
+        let (w, h) = fit(size.0, size.1);
+        let image = if (w, h) == size { image } else { image.resize_exact(w, h, image::imageops::FilterType::Triangle) };
+        let mut bgra = image.into_rgba8().into_raw();
+        for p in bgra.chunks_exact_mut(4) {
+            p.swap(0, 2);
+        }
+        (Pixels { w, h, bgra }, size)
+    }
+}

@@ -21,6 +21,8 @@ use crate::launch::SETTINGS_TITLE;
 pub(crate) const APP: &str = "glint";
 const UPLOAD: u32 = 1;
 const PLAYER: u32 = 2;
+#[cfg(target_os = "macos")]
+const CANCEL_UPLOAD: u32 = 3;
 
 pub fn run(select: Option<PathBuf>) {
     let accent = Config::load().unwrap_or_default().accent_rgb();
@@ -63,15 +65,28 @@ impl Host for Glint {
         if item.kind == Kind::Recording {
             out.push(Extra { key: PLAYER, name: "open in player", top: true });
         }
+        #[cfg(target_os = "macos")]
+        if busy {
+            out.push(Extra { key: CANCEL_UPLOAD, name: "cancel upload", top: false });
+        }
         if self.uploadable && !busy {
             out.push(Extra { key: UPLOAD, name: "upload", top: false });
         }
         out
     }
 
+    #[cfg(target_os = "macos")]
+    fn can_pick_busy(&self, key: u32) -> bool {
+        key == CANCEL_UPLOAD
+    }
 
     fn pick(&mut self, key: u32, item: &Item, owner: Handle) -> Result<Option<Work>, String> {
         match key {
+            #[cfg(target_os = "macos")]
+            CANCEL_UPLOAD => {
+                crate::upload::cancel(Some(&item.path));
+                Ok(None)
+            }
             UPLOAD => upload(item, owner).map(Some).map_err(|e| format!("couldn't upload: {e}")),
             PLAYER => {
                 gallery::open_file(&item.path);
@@ -96,10 +111,16 @@ fn upload(item: &Item, owner: Handle) -> Result<Work, String> {
     let kind = if item.kind == Kind::Shot { HistoryKind::Shot } else { HistoryKind::Recording };
     #[cfg(windows)]
     let owner = owner.hwnd().0 as isize;
+    #[cfg(target_os = "macos")]
+    let _ = owner;
     Ok(std::thread::spawn(move || {
         let url = match crate::upload::upload(&dest, payload,
+            #[cfg(target_os = "macos")]
+            &path,
         ) {
             Ok(uploaded) => uploaded.url,
+            #[cfg(target_os = "macos")]
+            Err(error) if error == crate::upload::CANCELLED => return Ok(Note { text: error, link: None }),
             Err(error) => {
                 log(&format!("gallery: upload to {} failed: {error}", dest.name));
                 return Err(format!("couldn't upload to {}: {error}", dest.name));
@@ -109,6 +130,8 @@ fn upload(item: &Item, owner: Handle) -> Result<Work, String> {
         let copied = copy_link && {
             #[cfg(windows)]
             let result = glint_shell::clipboard::copy_text(Some(HWND(owner as _)), &url);
+            #[cfg(target_os = "macos")]
+            let result = glint_shell::macos::media::copy_link(&url);
             result.is_ok()
         };
         let text = if copied { "uploaded, link copied" } else { "uploaded" };
