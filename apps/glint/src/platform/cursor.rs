@@ -8,14 +8,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use glint_shell::gfx::Dib;
 
-/// A cursor's picture as premultiplied 0xAARRGGBB rows, and its hotspot.
-#[derive(Debug, Default)]
-pub(crate) struct CursorImage {
-    pub w: i32,
-    pub h: i32,
-    pub hot: (i32, i32),
-    pub px: Vec<u32>,
-}
+pub(crate) use crate::shot::CursorImage;
 
 /// The cursor on screen now and where its hotspot is (desktop coordinates), while it shows.
 pub(crate) fn current() -> Option<(CursorImage, (i32, i32))> {

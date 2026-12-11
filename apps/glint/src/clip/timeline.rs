@@ -26,12 +26,12 @@ const KEYS_H: f32 = 24.0;
 const HANDLE_W: f32 = 6.0;
 const HANDLE_HIT: f32 = 14.0;
 const PIECE_DIM: Color32 = Color32::from_black_alpha(64);
-const RENAME_W: f32 = 140.0;
+pub(super) const RENAME_W: f32 = 140.0;
 const MENU_W: f32 = 180.0;
 const ITEM_H: f32 = 30.0;
-const HEADER: &str = "sound · muted tracks won't be in the file";
-const UNGROUPED: &str = "sound · outlined tracks are ungrouped: S cuts them, drag their line for volume · G groups all";
-const MUTED: &str = "· muted, not exported";
+pub(super) const HEADER: &str = "sound · muted tracks won't be in the file";
+pub(super) const UNGROUPED: &str = "sound · outlined tracks are ungrouped: S cuts them, drag their line for volume · G groups all";
+pub(super) const MUTED: &str = "· muted, not exported";
 const ADD_TEXT: &str = "+ add empty track";
 const VOLUME_TIP: &str = "volume · drag, scroll or click · double-click for 100%";
 
@@ -159,7 +159,7 @@ impl View {
 
     // Ease the painted positions, not the time span. At high speeds, easing the
     // span keeps most of the visible movement bunched up at the end.
-    fn refit_between(self, to: View, t: f32) -> View {
+    pub(super) fn refit_between(self, to: View, t: f32) -> View {
         let from_scale = (1.0 - f64::from(t)) / self.span as f64;
         let to_scale = f64::from(t) / to.span as f64;
         let span = (from_scale + to_scale).recip();
@@ -534,6 +534,7 @@ impl ClipApp {
         }));
     }
 
+    #[cfg(windows)]
     pub(super) fn track_context_menu(&mut self) {
         let Some(hwnd) = self.hwnd else { return };
         if !std::mem::take(&mut self.track_context) || self.edit.lanes.is_empty() {
@@ -547,6 +548,7 @@ impl ClipApp {
             self.toggle_group();
         }
     }
+
 
     pub(super) fn select_timeline(&mut self, selected: Option<Selected>) {
         if self.selected != selected {

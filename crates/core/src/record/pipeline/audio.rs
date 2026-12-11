@@ -47,16 +47,15 @@ pub(super) fn run<A: AudioInput, I>(
         s.start(&mut issues);
     }
     let gains: Vec<f32> = sources.iter().map(|s| s.gain()).collect();
-    let watch = sources.iter().any(|s| s.watches());
     let origin = now();
     let mut sent = 0;
     let mut scanned = Instant::now();
     loop {
         let stopping = stop.load(Ordering::SeqCst);
         for s in &mut sources {
-            s.read(origin, &mut issues);
+            s.read(origin);
         }
-        if watch && !stopping && scanned.elapsed() >= RESCAN {
+        if !stopping && scanned.elapsed() >= RESCAN {
             scanned = Instant::now();
             A::rescan(&mut sources, origin);
         }

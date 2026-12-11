@@ -19,9 +19,9 @@ enum Item {
 }
 
 const ITEMS: [(Item, &str, &str); 5] = [
-    (Item::SaveAs, "save as…", "ctrl+shift+s"),
-    (Item::Copy, "copy file", "ctrl+c"),
-    (Item::Upload, "upload", "ctrl+u"),
+    (Item::SaveAs, "save as…", super::backend::SAVE_AS_KEY),
+    (Item::Copy, "copy file", super::backend::COPY_KEY),
+    (Item::Upload, "upload", super::backend::UPLOAD_KEY),
     (Item::Folder, "open folder", ""),
     (Item::Delete, "delete recording…", ""),
 ];
@@ -42,11 +42,11 @@ const KEYS: [(&[&str], &str, &str); 20] = [
     (&["0"], "/ double-click", "fit the video"),
     (&["1"], "", "video at 100 %"),
     (&["C"], "", "crop"),
-    (&["ctrl+z"], "", "undo (ctrl+y redoes)"),
+    (&[super::backend::UNDO_KEY], "", super::backend::UNDO_HINT),
     (&["enter"], "", "save"),
-    (&["ctrl+shift+s"], "", "save as…"),
-    (&["ctrl+c"], "", "copy the file"),
-    (&["ctrl+o"], "/ drop", "open a video"),
+    (&[super::backend::SAVE_AS_KEY], "", "save as…"),
+    (&[super::backend::COPY_KEY], "", "copy the file"),
+    (&[super::backend::OPEN_KEY], "/ drop", "open a video"),
     (&["?"], "", "this sheet"),
 ];
 
@@ -282,7 +282,7 @@ impl ClipApp {
             .inner_margin(egui::Margin::same(20))
             .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(80) });
         let modal = egui::Modal::new(Id::unique("clip-cleanup-dialog")).frame(frame);
-        let modal = glint_ui::window::backdrop(ctx, modal, Color32::from_black_alpha(90));
+        let modal = super::window::backdrop(ctx, modal, Color32::from_black_alpha(90));
         let (mut keep, mut recycle, mut cancel) = (false, false, false);
         let resp = modal.show(ctx, |ui| {
             ui.set_width(420.0);
@@ -324,7 +324,7 @@ impl ClipApp {
             .inner_margin(egui::Margin::same(20))
             .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(80) });
         let modal = egui::Modal::new(Id::unique("clip-delete-dialog")).frame(frame);
-        let modal = glint_ui::window::backdrop(ctx, modal, Color32::from_black_alpha(90));
+        let modal = super::window::backdrop(ctx, modal, Color32::from_black_alpha(90));
         let mut delete = false;
         let resp = modal.show(ctx, |ui| {
             ui.set_width(360.0);
@@ -372,7 +372,7 @@ fn show_keys_sheet(ctx: &egui::Context, look: &Look, body: Rect, opacity: f32) -
         let back = ui.interact(body, Id::unique("clip-sheet-back"), Sense::CLICK | Sense::DRAG);
 
         let p = look.p;
-        let radius = glint_ui::window::radius(ctx);
+        let radius = super::window::radius(ctx);
         let corners = egui::CornerRadius { nw: 0, ne: 0, sw: radius, se: radius };
         let dim = Color32::from_rgba_premultiplied(10, 10, 10, 204);
         ui.multiply_opacity(opacity);

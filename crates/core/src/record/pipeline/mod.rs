@@ -199,9 +199,8 @@ pub trait AudioInput: Send + Sized {
     fn open(config: &AudioSource) -> Result<Self, String>;
     fn name(&self) -> &str;
     fn gain(&self) -> f32;
-    fn watches(&self) -> bool;
     fn start(&mut self, issues: &mut Vec<String>);
-    fn read(&mut self, origin: i64, issues: &mut Vec<String>);
+    fn read(&mut self, origin: i64);
     fn rescan(sources: &mut [Self], origin: i64);
     fn take(&mut self, upto: i64) -> Vec<f32>;
     fn finish(&mut self, issues: &mut Vec<String>, notes: &mut Vec<String>);

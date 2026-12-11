@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, ColorImage};
 use glint_core::log::log;
+#[cfg(windows)]
 use glint_media::clip::media::{self, Com};
 
 /// GIF delays this short are played at 100 ms, as browsers do.
@@ -77,6 +78,7 @@ fn send(job: Job) {
 }
 
 fn serve(jobs: &Receiver<Job>) {
+    #[cfg(windows)]
     let _com = Com::init();
     for Job { path, gif, size, out } in jobs {
         // closed again before its turn came
@@ -121,6 +123,7 @@ impl Out {
     }
 }
 
+#[cfg(windows)]
 fn play_video(path: &Path, size: (u32, u32), out: &Out) -> Result<(), String> {
     let reader = media::rgb_reader_on(path, super::thumbs::gpu(), size)?;
     let (w, h) = (size.0 as usize, size.1 as usize);
@@ -161,6 +164,7 @@ fn play_video(path: &Path, size: (u32, u32), out: &Out) -> Result<(), String> {
         out.show(image, (at / 10_000) as u64);
     }
 }
+
 
 fn gif_decoder(path: &Path, decode: bool) -> Result<gif::Decoder<BufReader<File>>, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;

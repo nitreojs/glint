@@ -21,34 +21,37 @@ use eframe::egui::{
 use glint_core::clip::clicks::Clicks;
 use glint_core::clip::compose::{self, ComposeJob};
 use glint_core::clip::edit::{Edit, MAX_VOLUME, TimedRange, Undo};
-use glint_core::clip::export::{self, Format, Source};
+use glint_core::clip::export::{self, Source};
+use glint_core::clip::export::Format;
 use glint_core::clip::index::Index;
 use glint_core::clip::info::{Info, Track};
 use glint_core::clip::keys::Keys;
 use glint_core::clip::math::{self, SECOND};
 use glint_core::clip::project::{Clip, ClipId, Project};
-use glint_media::clip::media::Com;
-use glint_media::clip::trim::Progress;
-use glint_ui::widgets::{Look, anim, ease, mix, mono, sans, semibold};
+use glint_ui::widgets::{Look, anim, ease, medium, mix, mono, sans, semibold};
 
 use super::clicklane::{Axis, Clock};
-use super::timeline::{volume_at, volume_line, volume_y};
+use super::timeline::{HEADER, MUTED, RENAME_W, UNGROUPED, View, volume_at, volume_line, volume_y};
 use super::wave::{WAVES, Waveform, Waves};
 use super::scan::Stills;
-use super::{ClipApp, Note, Opened, Play, Task, Then, is_video, probe};
+use super::{Progress, Task, backend};
+use super::{ClipApp, Note, Opened, Play, Then, is_video, probe};
 
 /// The time ruler over the tracks.
-const HEAD_H: f32 = 22.0;
-const TRACK_H: f32 = 34.0;
+const HEAD_H: f32 = 18.0;
+/// A sound row as the editor's own timeline has it; a video track twice that, the clicks and keys
+/// rows fixed. A taller timeline grows the tracks and rows, a shorter one shrinks them to the least.
+const SOUND_H: f32 = 26.0;
+const SOUND_MIN: f32 = 18.0;
+const OVERLAY_H: f32 = 22.0;
+/// The line over the sound rows: what muting does, and "mute all".
+const SOUND_HEAD_H: f32 = 18.0;
 const SCROLL_H: f32 = 10.0;
-/// The row under the tracks with the links that add one.
-const ADD_H: f32 = 22.0;
+/// The row under the tracks with the buttons that add one.
+const ADD_H: f32 = 28.0;
 /// The zone under the video tracks for dropping a clip on a new one, drawn over the sound rows
 /// while a clip is dragged (it takes no room of its own, so nothing moves as a drag starts).
 const DROP_H: f32 = 36.0;
-/// The tallest a video track and a sound row grow to fill the timeline.
-const TRACK_MAX: f32 = 72.0;
-const SOUND_MAX: f32 = 52.0;
 /// How close to a clip's edge the pointer trims it instead of moving it.
 const EDGE_PX: f32 = 7.0;
 /// The open clip's trim handles, as wide as the editor's own timeline draws them.
@@ -56,19 +59,13 @@ const HANDLE_W: f32 = 6.0;
 const HANDLE_HIT: f32 = 14.0;
 /// The shortest the view zooms in to.
 const MIN_SPAN: i64 = SECOND / 4;
-const GAP: f32 = 4.0;
-/// The track names' column: as wide as the longest needs, within these.
-const LABEL_MIN: f32 = 100.0;
-const LABEL_MAX: f32 = 220.0;
-/// The clicks and keys rows: marks on a line need no more.
-const OVERLAY_H: f32 = 22.0;
+const GAP: f32 = 6.0;
 const SNAP_PX: f32 = 14.0;
-/// A sound row under the video tracks.
-const SOUND_H: f32 = 26.0;
-/// Between the video tracks and the sound rows.
-const SOUND_GAP: f32 = 8.0;
 pub(super) const ADD_VIDEO: &str = "+ add video";
 pub(super) const ADD_EMPTY: &str = "+ add empty track";
+pub(super) const FIT: &str = "zoom to fit";
+/// Over what's trimmed off, as dark as the editor's own timeline shades it.
+pub(super) const TRIMMED_SHADE: Color32 = Color32::from_black_alpha(158);
 
 /// A video the project uses.
 struct Media {
@@ -154,16 +151,21 @@ pub(super) struct ProjectState {
     drag: Option<Dragging>,
     edging: Option<Edging>,
     was_running: bool,
-    /// The stretch of the project the strip shows (start, length); none shows all of it.
+    /// The stretch of the project the strip was zoomed to (start, length); none fits the clips.
     view: Option<(i64, i64)>,
+    /// The stretch drawn last, and the fit easing from one to the next (from, to, when).
+    drawn: Option<View>,
+    easing: Option<(View, View, f64)>,
     /// The strip was clicked last: delete takes its clip, not a piece of the editor's.
     focus: bool,
     /// Grabbed the scrollbar this far into its thumb.
     scrolling: Option<f32>,
+    /// A drag on a clip, its sound or the empty tracks moving the playhead.
+    scrubbing: bool,
     /// The project as the edge being dragged leaves it, drawn until it's let go.
     shown: Option<Project>,
-    /// How much of the height the timeline takes, as in an editor; dragged on its top edge.
-    share: f32,
+    /// How much of the height the timeline was dragged to take; none is its usual height.
+    share: Option<f32>,
     /// Each source's sound being read for its waveforms, in the background; started once.
     waves: Vec<Option<Waves>>,
     asked: Vec<bool>,
@@ -287,24 +289,26 @@ impl ProjectState {
 }
 
 impl ClipApp {
-    /// The share of the height the strip takes with several videos.
+    /// The share of the height the timeline was dragged to; none keeps it at its usual height.
     pub(super) fn timeline_share(&self) -> Option<f32> {
-        self.project.as_ref().map(|s| s.share)
+        self.project.as_ref().and_then(|s| s.share)
     }
 
     /// The line between the preview and the timeline: drag it to give either more room.
     pub(super) fn divider(&mut self, ui: &mut Ui, look: &Look, strip: Rect, room: f32) {
         let r = Rect::from_x_y_ranges(strip.x_range(), (strip.top() - 7.0)..=(strip.top() - 1.0));
         let resp = ui
-            .interact(r, Id::unique("clip-strip-divider"), Sense::drag())
+            .interact(r, Id::unique("clip-strip-divider"), Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::ResizeVertical)
-            .on_hover_text("drag to give the timeline or the preview more room");
+            .on_hover_text("drag to give the timeline or the preview more room · double-click resets");
         let h = anim(ui, resp.id.with("hov"), resp.hovered() || resp.dragged(), 0.12);
         ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0 + h, mix(look.p.line, look.p.acc, h)));
-        if resp.dragged()
-            && let Some(state) = &mut self.project
-        {
-            state.share = (state.share - resp.drag_delta().y / room.max(1.0)).clamp(0.2, 0.75);
+        let Some(state) = &mut self.project else { return };
+        if resp.dragged() {
+            state.share = Some(((strip.height() - resp.drag_delta().y) / room.max(1.0)).clamp(0.0, 1.0));
+        }
+        if resp.double_clicked() {
+            state.share = None;
         }
     }
 
@@ -345,18 +349,22 @@ impl ClipApp {
         self.project.as_ref().is_some_and(|s| s.project.is_multi())
     }
 
-    /// The strip's height for the tracks there are, none for a single video.
+    /// The timeline's height with its tracks and rows at their usual sizes.
     pub(super) fn strip_height(&self) -> f32 {
-        match &self.project {
-            Some(s) => {
-                let rows = s.project.tracks.len();
-                // then a row per sound track name
-                let (sounds, overlays) = (self.sound_names().len(), self.overlay_rows().count());
-                let sound = if sounds + overlays > 0 { SOUND_GAP + sounds as f32 * (SOUND_H + GAP) + overlays as f32 * (OVERLAY_H + GAP) } else { 0.0 };
-                HEAD_H + rows as f32 * (TRACK_H + GAP) + sound + GAP + ADD_H + SCROLL_H
-            }
-            _ => 0.0,
-        }
+        self.strip_height_at(SOUND_H)
+    }
+
+    /// The least the timeline shrinks to: every track and row at its smallest.
+    pub(super) fn strip_min_height(&self) -> f32 {
+        self.strip_height_at(SOUND_MIN)
+    }
+
+    fn strip_height_at(&self, unit: f32) -> f32 {
+        let Some(s) = &self.project else { return 0.0 };
+        let (sounds, overlays) = (self.sound_names().len() as f32, self.overlay_rows().count() as f32);
+        let sound = if sounds > 0.0 { SOUND_HEAD_H + GAP + sounds * (unit + GAP) } else { 0.0 };
+
+        HEAD_H + GAP + s.project.tracks.len() as f32 * (2.0 * unit + GAP) + overlays * (OVERLAY_H + GAP) + sound + ADD_H + SCROLL_H
     }
 
     /// The project's sound rows: each sound track name once, with the editor's edit for its clip.
@@ -396,7 +404,6 @@ impl ClipApp {
             return self.toast(Note::Info("one thing at a time: add it once this is done".into()));
         }
         self.adding = Some(Adding(std::thread::spawn(move || {
-            let _com = Com::init();
             probe(path)
         })));
     }
@@ -526,7 +533,14 @@ impl ClipApp {
         let state = self.project.as_ref()?;
         let (_, clip) = state.clip()?;
         let c = Clip { edit: self.edit.clone(), ..clip.clone() };
-        Some(c.project_at(self.pos))
+        let timed = c.edit.timed();
+        let t = match (timed.first(), timed.last()) {
+            (Some(first), _) if self.pos < first.range.start => c.at - first.speed.output_delta(first.range.start - self.pos),
+            (_, Some(last)) if self.pos > last.range.end => c.end() + last.speed.output_delta(self.pos - last.range.end),
+            _ => c.project_at(self.pos),
+        };
+
+        Some(t)
     }
 
     /// While playing, moves on to whatever the project shows next: a clip on a higher track
@@ -761,6 +775,7 @@ impl ClipApp {
         let srcs: Vec<PathBuf> = state.sources.iter().map(|m| m.path.clone()).collect();
         let infos: Vec<Info> = state.sources.iter().map(|m| m.info.clone()).collect();
         let first = srcs[0].clone();
+        #[cfg(windows)]
         let out = match &dest {
             Some(d) => math::unique_sibling(d, ".part", "mp4"),
             None => math::unique_sibling(&first, "_edit", "mp4"),
@@ -771,33 +786,13 @@ impl ClipApp {
         let (dst, effort) = (out.clone(), self.effort);
         let (pm, c) = (permille.clone(), cancel.clone());
         let thread = std::thread::spawn(move || {
-            let _com = Com::init();
             let p = Progress { permille: &pm, cancel: &c };
-            glint_media::clip::compose::export(&srcs, &infos, &job, &dst, effort, &p)
+            backend::export_project(&srcs, &infos, &job, &dst, effort, &p)
         });
         self.toast = None;
-        self.task = Some(Task { out, dest, then, copy: false, edit: None, before: None, permille, cancel, thread: Some(thread) });
-    }
-
-    /// The tallest the strip is worth: its tracks at their fullest; more would only be empty.
-    pub(super) fn strip_max_height(&self) -> f32 {
-        let Some(s) = &self.project else { return 0.0 };
-        let (sounds, overlays) = (self.sound_names().len(), self.overlay_rows().count());
-        let sound = if sounds + overlays > 0 { SOUND_GAP + sounds as f32 * (SOUND_MAX + GAP) + overlays as f32 * (OVERLAY_H + GAP) } else { 0.0 };
-        HEAD_H + s.project.tracks.len() as f32 * (TRACK_MAX + GAP) + sound + 2.0 * GAP + ADD_H + SCROLL_H
-    }
-
-    /// The track names' column: wide enough for each row's header, the longest sound name with its
-    /// volume included.
-    fn label_width(&self, ui: &Ui, overlays: Overlays) -> f32 {
-        let width = |text: &str| ui.painter().layout_no_wrap(text.to_string(), sans(12.0), Color32::WHITE).size().x;
-        let pill = width("200%") + 6.0;
-        let tracks = self.project.as_ref().map_or(1, |s| s.project.tracks.len());
-        let video = 22.0 + width(&format!("video {tracks}")) + 22.0;
-        let sound = self.sound_names().iter().map(|n| 20.0 + width(n) + 8.0 + pill + 8.0).fold(0.0, f32::max);
-        let overlay = if overlays.count() > 0 { 22.0 + width("999 clicks") } else { 0.0 };
-
-        (video.max(sound).max(overlay) + 8.0).clamp(LABEL_MIN, LABEL_MAX)
+        self.task = Some(Task {
+            out, dest, then, copy: false, edit: None, before: None, permille, cancel, thread: Some(thread),
+        });
     }
 
     /// Which of the clicks and keys rows the strip has: one when any clip has them.
@@ -1033,9 +1028,12 @@ impl ClipApp {
     /// Puts the playhead at project time `t`: the clip shown there opens in the editor at its frame.
     fn seek_project(&mut self, ctx: &egui::Context, t: i64) {
         let Some(state) = &self.project else { return };
-        let Some(f) = state.project.shown_at(t.max(0)) else { return };
-        let Some(c) = state.project.clip(f.id) else { return };
-        let (key, at) = (c.key, f.t);
+        let shown = state.project.shown_at(t.max(0)).and_then(|f| Some((state.project.clip(f.id)?.key, f.t)));
+        let trimmed = || {
+            let ghost = ghosts(&state.project, state.current, &state.sources).into_iter().find(|(shown, ..)| shown.start <= t && t < shown.end);
+            ghost.map(|(_, span, piece)| (state.current, source_in(span, piece, t)))
+        };
+        let Some((key, at)) = shown.or_else(trimmed) else { return };
         if key == state.current && (at - self.pos).abs() < self.frame_len() / 2 {
             return;
         }
@@ -1060,7 +1058,6 @@ impl ClipApp {
             None => Vec::new(),
         };
         let sound_count = self.sound_names().len();
-        let label_w = self.label_width(ui, overlays);
         let now_t = self.project_time().unwrap_or(0);
         let min_len = self.frame_len();
         let playing = matches!(self.play, Play::Running { .. }) || self.engine.is_some();
@@ -1071,20 +1068,16 @@ impl ClipApp {
         state.poll_waves(&ctx, editor_source);
         state.poll_stills(&ctx);
         let dur = state.project.duration().max(SECOND);
-        let full = dur;
-        let ruler = Rect::from_min_max(pos2(rect.left() + label_w, rect.top()), pos2(rect.right(), rect.top() + HEAD_H));
-        let area = Rect::from_min_max(pos2(ruler.left(), ruler.bottom()), pos2(rect.right(), rect.bottom() - SCROLL_H - ADD_H));
+        let ruler = Rect::from_min_max(pos2(rect.left() + HANDLE_HIT / 2.0, rect.top()), pos2(rect.right() - HANDLE_HIT / 2.0, rect.top() + HEAD_H));
+        let area = Rect::from_min_max(pos2(ruler.left(), ruler.bottom()), pos2(ruler.right(), rect.bottom() - SCROLL_H - ADD_H));
         let adds = Rect::from_min_max(pos2(rect.left(), area.bottom()), pos2(rect.right(), area.bottom() + ADD_H));
         let bar = Rect::from_min_max(pos2(area.left(), adds.bottom() + 2.0), pos2(area.right(), rect.bottom()));
-        // the tracks fill the timeline, as in an editor: video rows half again as tall as sound
-        // rows, both within sizes that stay readable and don't balloon
         let (track_h, sound_h) = {
-            let video_rows = state.project.tracks.len() as f32;
-            let sounds = sound_count as f32;
-            let fixed = overlays.count() as f32 * (OVERLAY_H + GAP);
-            let gaps = GAP + video_rows * GAP + if sound_count + overlays.count() > 0 { SOUND_GAP + sounds * GAP } else { 0.0 } + GAP;
-            let unit = ((area.height() - gaps - fixed) / (1.5 * video_rows + sounds)).max(0.0);
-            ((1.5 * unit).clamp(TRACK_H, TRACK_MAX), unit.clamp(SOUND_H, SOUND_MAX))
+            let (video_rows, sounds) = (state.project.tracks.len() as f32, sound_count as f32);
+            let sound_head = if sound_count > 0 { SOUND_HEAD_H + GAP } else { 0.0 };
+            let fixed = GAP + overlays.count() as f32 * (OVERLAY_H + GAP) + sound_head + (video_rows + sounds) * GAP;
+            let unit = ((area.height() - fixed) / (2.0 * video_rows + sounds).max(1.0)).max(SOUND_MIN);
+            (2.0 * unit, unit)
         };
         let tracks_n = state.project.tracks.len();
 
@@ -1094,12 +1087,37 @@ impl ClipApp {
             state.focus = rect.contains(at);
         }
 
+        let ghosted = ghosts(&state.project, state.current, &state.sources);
+        let lo = state.project.clips().map(|(_, c)| c.at).min().unwrap_or(0);
+        let ghost_lo = ghosted.iter().map(|g| g.0.start).min().unwrap_or(lo).min(lo);
+        let extent = ghosted.iter().map(|g| g.0.end).max().unwrap_or(dur).max(dur);
+        let pad = (dur - lo) / 12;
+        let fitted = {
+            let (a, b) = ((lo - pad).max(ghost_lo), (dur + pad).min(extent));
+            View { start: a, span: (b - a).max(MIN_SPAN) }
+        };
+        let now = ctx.input(|i| i.time);
+        if state.view.is_none()
+            && let Some(drawn) = state.drawn
+            && drawn != fitted
+            && state.easing.is_none_or(|e| e.1 != fitted)
+            && glint_ui::widgets::motion::motion()
+        {
+            state.easing = Some((drawn, fitted, now));
+        }
+        let (mut start, mut span) = match (state.view, state.easing) {
+            (Some(view), _) => view,
+            (None, Some((from, to, at))) if now - at < 0.18 => {
+                ctx.request_repaint();
+                let v = from.refit_between(to, ease(((now - at) / 0.18) as f32));
+                (v.start, v.span)
+            }
+            (None, _) => (fitted.start, fitted.span),
+        };
+        let mut touched = false;
         // the wheel: zoom around the pointer (ctrl too, like the editor's timeline), shift or a
-        // sideways swipe scrolls
-        // out past the project too, to see it against the minutes around it
-        let widest = (full * 10).max(10 * 60 * SECOND);
-        let (mut start, mut span) = state.view.unwrap_or((0, full));
-        span = span.clamp(MIN_SPAN.min(full), widest);
+        // sideways swipe scrolls; out past the project too, to see it against the minutes around it
+        let widest = (extent * 10).max(10 * 60 * SECOND);
         let hover = ctx.input(|i| i.pointer.hover_pos()).filter(|at| rect.contains(*at));
         if let Some(at) = hover {
             let (zoom, scroll, shift) = ctx.input(|i| (i.zoom_delta(), i.smooth_scroll_delta(), i.modifiers.shift));
@@ -1111,13 +1129,15 @@ impl ClipApp {
             } else {
                 1.0
             };
+            let pan = if shift { scroll.y + scroll.x } else { scroll.x };
             if factor != 1.0 {
                 let anchor = start + (frac * span as f64) as i64;
-                span = ((span as f64 * factor) as i64).clamp(MIN_SPAN.min(full), widest);
+                span = ((span as f64 * factor) as i64).clamp(MIN_SPAN.min(extent), widest);
                 start = anchor - (frac * span as f64) as i64;
-            } else {
-                let pan = if shift { scroll.y + scroll.x } else { scroll.x };
+                touched = true;
+            } else if pan != 0.0 {
                 start -= (pan as f64 / area.width() as f64 * span as f64) as i64;
+                touched = true;
             }
             ctx.input_mut(|i| {
                 i.smooth_scroll_delta = egui::Vec2::ZERO;
@@ -1126,14 +1146,19 @@ impl ClipApp {
         // playing past the view scrolls it along
         if playing && (now_t > start + span || now_t < start) {
             start = now_t - span / 10;
+            touched = true;
         }
-        start = start.clamp(0, (full - span).max(0));
-        state.view = (span != full).then_some((start, span));
+        start = start.clamp(0, (extent - span).max(0));
+        if state.view.is_some() || touched {
+            state.view = Some((start, span));
+            state.easing = None;
+        }
+        state.drawn = Some(View { start, span });
 
         let x_of = move |t: i64| area.left() + ((t - start) as f64 / span as f64) as f32 * area.width();
         let t_of = move |x: f32| start + (((x - area.left()) / area.width()) as f64 * span as f64).round() as i64;
         let per_px = span as f64 / area.width().max(1.0) as f64;
-        let ctrl = ctx.input(|i| i.modifiers.ctrl);
+        let (ctrl, shift) = ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
         let pointer = ctx.input(|i| i.pointer.interact_pos());
         state.shown = match (state.edging, pointer) {
             (Some(ed), Some(pt)) => state.project.find(ed.key).map(|id| {
@@ -1154,28 +1179,13 @@ impl ClipApp {
         // the tracks, then the slim row under them to drop a clip on for a new one
         let row = |i: usize| {
             let h = if i >= tracks_n { DROP_H } else { track_h };
-            Rect::from_min_size(pos2(rect.left(), area.top() + GAP + i as f32 * (track_h + GAP)), vec2(rect.width(), h))
+            Rect::from_min_size(pos2(area.left(), area.top() + GAP + i as f32 * (track_h + GAP)), vec2(area.width(), h))
         };
         let painter = ui.painter().with_clip_rect(rect.expand(2.0));
-        let lanes = painter.with_clip_rect(Rect::from_min_max(pos2(area.left(), rect.top()), rect.max).expand(1.0));
-        // back to all of the project, once zoomed
-        let mut fit = false;
-        if state.view.is_some() {
-            let g = painter.layout_no_wrap("fit".into(), sans(12.0), p.t2);
-            let r = Rect::from_min_size(pos2(rect.left(), ruler.center().y - 9.0), vec2(g.size().x + 2.0, 18.0));
-            let resp = ui
-                .interact(r, Id::unique("clip-strip-fit"), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text("show all of the project");
-            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "fit"));
-            let h = anim(ui, resp.id.with("hov"), resp.hovered(), 0.12);
-            painter.galley(r.left_top() + vec2(0.0, (18.0 - g.size().y) / 2.0), g, mix(p.t3, p.t1, h));
-            fit = resp.clicked();
-        }
-
+        let lanes = painter.with_clip_rect(Rect::from_x_y_ranges(area.x_range(), rect.y_range()).expand(1.0));
         // the ruler: ticks a sensible step apart, labelled
         let steps = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000];
-        let step = steps.iter().map(|ms| ms * SECOND / 1000).find(|&st| st as f64 / per_px >= 80.0).unwrap_or(600 * SECOND);
+        let step = steps.iter().map(|ms| ms * SECOND / 1000).find(|&st| st as f64 / per_px >= 120.0).unwrap_or(600 * SECOND);
         let minor = step / 5;
         let mut t = start - start.rem_euclid(minor);
         while t <= start + span {
@@ -1231,6 +1241,7 @@ impl ClipApp {
         }
 
         let tracks = state.project.tracks.len();
+        let trimmed_off = ghosts(state.shown.as_ref().unwrap_or(&state.project), state.current, &state.sources);
         let clips: Vec<(ClipId, Clip)> = state.shown.as_ref().unwrap_or(&state.project).clips().map(|(id, c)| (id, c.clone())).collect();
         let current = state.current;
         let names: Vec<String> = state.sources.iter().map(|m| m.name.clone()).collect();
@@ -1243,52 +1254,15 @@ impl ClipApp {
             if i >= tracks { Target::New { top: false } } else { Target::Track(i) }
         };
 
-        // track headers: hide, and move up
-        let mut hide = None;
-        let mut raise = None;
         for i in 0..tracks {
-            let r = row(i);
-            let hidden = state.project.tracks[i].hidden;
-            let label = Rect::from_min_size(r.min, vec2(label_w - 8.0, track_h));
-            painter.rect_filled(Rect::from_min_max(pos2(area.left(), r.top()), r.max), CornerRadius::same(4), p.field);
-            if tracks == 1 {
-                painter.text(pos2(label.left() + 22.0, r.center().y), Align2::LEFT_CENTER, "video", sans(12.0), p.t2);
-                continue;
-            }
-            let text = format!("video {}", i + 1);
-            let eye = Rect::from_min_size(pos2(label.left(), label.top()), vec2(18.0, track_h));
-            let eye_resp = ui
-                .interact(eye, Id::unique(("clip-track-eye", i)), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(if hidden { "show this track" } else { "hide this track" });
-            eye_resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, !hidden, format!("show {text}")));
-            if eye_resp.clicked() {
-                hide = Some((i, !hidden));
-            }
-            let h = anim(ui, eye_resp.id.with("hov"), eye_resp.hovered(), 0.12);
-            let c = if hidden { mix(p.t4, p.t2, h) } else { mix(p.t2, p.t1, h) };
-            painter.circle_stroke(eye.center(), 4.5, Stroke::new(1.2, c));
-            if !hidden {
-                painter.circle_filled(eye.center(), 2.0, c);
-            }
-            let name = painter.text(pos2(eye.right() + 4.0, r.center().y), Align2::LEFT_CENTER, &text, sans(12.0), if hidden { p.t3 } else { p.t2 });
-            if i > 0 {
-                let up = Rect::from_min_size(pos2(name.right() + 6.0, r.top()), vec2(16.0, track_h));
-                let up_resp = ui
-                    .interact(up, Id::unique(("clip-track-up", i)), Sense::click())
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("move this track up");
-                up_resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("move {text} up")));
-                if up_resp.clicked() {
-                    raise = Some(i);
-                }
-                let h = anim(ui, up_resp.id.with("hov"), up_resp.hovered(), 0.12);
-                painter.text(up.center(), Align2::CENTER_CENTER, "▲", sans(9.0), mix(p.t3, p.t1, h));
-            }
+            painter.rect_filled(row(i), CornerRadius::same(4), p.field);
         }
 
         // under the clips, so they take the clicks on them
-        let bg = ui.interact(area, Id::unique("clip-strip-bg"), Sense::click());
+        let bg = ui.interact(area, Id::unique("clip-strip-bg"), Sense::click_and_drag());
+        if bg.drag_started() {
+            state.scrubbing = true;
+        }
 
         // clips
         let mut pick: Option<(u32, Option<i64>)> = None;
@@ -1314,10 +1288,9 @@ impl ClipApp {
                 continue;
             }
             let on = c.key == current;
-            let resp = ui
-                .interact(block, Id::unique(("clip-block", c.key)), Sense::click_and_drag())
-                .on_hover_cursor(CursorIcon::Grab)
-                .on_hover_text("drag to move · drag an edge to trim, shift for speed · right-click removes");
+            let resp = ui.interact(block, Id::unique(("clip-block", c.key)), Sense::click_and_drag());
+            let resp = if shift { resp.on_hover_cursor(CursorIcon::Grab) } else { resp };
+            let resp = resp.on_hover_text("shift-drag to move it · right-click removes it");
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, names[c.source].clone()));
             // the edges, over the block so they win near them
             let wide = block.width() > EDGE_PX * 3.0;
@@ -1339,7 +1312,11 @@ impl ClipApp {
             if resp.drag_started()
                 && let Some(pt) = pointer
             {
-                dragging = Some(Dragging { key: c.key, grab: t_of(pt.x) - c.at, moved: false, along: false });
+                if shift {
+                    dragging = Some(Dragging { key: c.key, grab: t_of(pt.x) - c.at, moved: false, along: false });
+                } else {
+                    state.scrubbing = true;
+                }
             }
             if resp.clicked() {
                 let t = pointer.map_or(c.at, |pt| t_of(pt.x));
@@ -1444,6 +1421,79 @@ impl ClipApp {
             }
         }
 
+        if let Some((id, c)) = clips.iter().find(|(_, c)| c.key == current) {
+            let r = row(id.track);
+            let stills = state.stills.get(c.source).filter(|s| !s.frames.is_empty());
+            for (shown, span, piece) in &trimmed_off {
+                let ghost = Rect::from_x_y_ranges(x_of(shown.start)..=x_of(shown.end), r.y_range()).intersect(area);
+                if !ghost.is_positive() {
+                    continue;
+                }
+                lanes.rect_filled(ghost, CornerRadius::same(4), p.ctl);
+                if let Some(st) = stills {
+                    let inner = ghost.shrink(1.0);
+                    let size = st.frames[0].1.size_vec2();
+                    let tw = (inner.height() * size.x / size.y.max(1.0)).max(8.0);
+                    let frames = lanes.with_clip_rect(inner);
+                    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                    let base = x_of(c.at) + 1.0;
+                    let mut x = base + ((inner.left() - base) / tw).floor() * tw;
+                    while x < inner.right() {
+                        if let Some(tex) = st.nearest(source_in(*span, *piece, t_of(x))) {
+                            frames.image(tex.id(), Rect::from_min_size(pos2(x, inner.top()), vec2(tw, inner.height())), uv, Color32::WHITE);
+                        }
+                        x += tw;
+                    }
+                }
+                lanes.rect_filled(ghost, CornerRadius::same(4), TRIMMED_SHADE);
+            }
+        }
+
+        let mut hide = None;
+        let mut raise = None;
+        for i in (0..tracks).filter(|_| tracks > 1) {
+            let r = row(i);
+            let hidden = state.project.tracks[i].hidden;
+            let text = format!("video {}", i + 1);
+            let g = painter.layout_no_wrap(text.clone(), medium(12.0), p.t1);
+            let h = 20.0;
+            let eye = Rect::from_min_size(pos2(area.left() + 8.0, r.top() + 4.0), vec2(h + 4.0 + g.size().x + 8.0, h));
+            let up = Rect::from_min_size(eye.right_top(), vec2(if i > 0 { h } else { 0.0 }, h));
+            let eye_resp = ui
+                .interact(eye, Id::unique(("clip-track-eye", i)), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(if hidden { "show this track" } else { "hide this track" });
+            eye_resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, !hidden, format!("show {text}")));
+            if eye_resp.clicked() {
+                hide = Some((i, !hidden));
+            }
+            lanes.rect_filled(eye.union(up), 5, p.ctl.gamma_multiply(0.9));
+            let hv = anim(ui, eye_resp.id.with("hov"), eye_resp.hovered(), 0.12);
+            let icon = Rect::from_min_size(eye.min, vec2(h, h));
+            lanes.rect_filled(icon, 5, p.line2.gamma_multiply(hv));
+            let ink = if hidden { p.t3 } else { p.t1 };
+            lanes.circle_stroke(icon.center(), 4.5, Stroke::new(1.2, ink));
+            if hidden {
+                lanes.line_segment([icon.center() + vec2(-6.0, 6.0), icon.center() + vec2(6.0, -6.0)], Stroke::new(1.2, ink));
+            } else {
+                lanes.circle_filled(icon.center(), 2.0, ink);
+            }
+            lanes.galley(pos2(icon.right() + 4.0, eye.center().y - g.size().y / 2.0), g, ink);
+            if i > 0 {
+                let up_resp = ui
+                    .interact(up, Id::unique(("clip-track-up", i)), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text("move this track up");
+                up_resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("move {text} up")));
+                if up_resp.clicked() {
+                    raise = Some(i);
+                }
+                let hu = anim(ui, up_resp.id.with("hov"), up_resp.hovered(), 0.12);
+                lanes.rect_filled(up, 5, p.line2.gamma_multiply(hu));
+                lanes.text(up.center(), Align2::CENTER_CENTER, "▲", sans(9.0), mix(p.t3, p.t1, hu));
+            }
+        }
+
         // crossfades: a cross over each overlap on a track, the outgoing clip's fade and the
         // incoming one's
         for (a, ca) in &clips {
@@ -1458,102 +1508,20 @@ impl ClipApp {
         // each clip's track on it where the clip plays, its waveform and volume line as in the
         // editor below (a muted track dimmed)
         // under the video tracks and the row for dropping a clip on a new one
-        let sound_top = area.top() + GAP + tracks as f32 * (track_h + GAP) + SOUND_GAP;
-        let overlay_row = |i: usize| Rect::from_min_size(pos2(rect.left(), sound_top + i as f32 * (OVERLAY_H + GAP)), vec2(rect.width(), OVERLAY_H));
-        let sounds_top = sound_top + overlays.count() as f32 * (OVERLAY_H + GAP);
+        let overlay_top = area.top() + GAP + tracks as f32 * (track_h + GAP);
+        let overlay_row = |i: usize| Rect::from_min_size(pos2(area.left(), overlay_top + i as f32 * (OVERLAY_H + GAP)), vec2(area.width(), OVERLAY_H));
+        let sound_head = Rect::from_min_size(pos2(area.left(), overlay_top + overlays.count() as f32 * (OVERLAY_H + GAP)), vec2(area.width(), SOUND_HEAD_H));
         let sound_row = |j: usize| {
-            Rect::from_min_size(pos2(rect.left(), sounds_top + j as f32 * (sound_h + GAP)), vec2(rect.width(), sound_h))
+            Rect::from_min_size(pos2(area.left(), sound_head.bottom() + GAP + j as f32 * (sound_h + GAP)), vec2(area.width(), sound_h))
         };
         let overlay_at = (overlays.clicks.then(|| overlay_row(0)), overlays.keys.then(|| overlay_row(usize::from(overlays.clicks))));
         let rows = sound_rows(clips.iter().map(|(_, c)| (&c.edit, state.sources[c.source].info.tracks.as_slice())));
-        if !rows.is_empty() || overlays.count() > 0 {
-            lanes.hline(area.x_range(), sound_top - SOUND_GAP / 2.0 - GAP / 2.0, Stroke::new(1.0, p.line2));
+        if !rows.is_empty() {
+            let (header, color) = if grouped { (HEADER, p.t3) } else { (UNGROUPED, p.acct) };
+            painter.text(sound_head.left_center(), Align2::LEFT_CENTER, header, sans(12.0), color);
         }
-        // each row's header: mute, name, volume (all of that track, in every clip, as the save
-        // mixes it); right-click for rename, remember and delete
-        let mut row_act: Option<(String, RowAct)> = None;
-        for (j, name) in rows.iter().enumerate() {
-            let r = sound_row(j);
-            let lanes_named: Vec<&glint_core::clip::edit::Lane> = clips
-                .iter()
-                .flat_map(|(_, c)| {
-                    let tr = &state.sources[c.source].info.tracks;
-                    c.edit.lanes.iter().filter(move |l| l.name(tr) == name)
-                })
-                .collect();
-            let muted = lanes_named.iter().all(|l| l.muted);
-            let volume = lanes_named.first().map_or(glint_core::clip::edit::FULL_VOLUME, |l| l.volume);
-            let head = Rect::from_min_max(r.min, pos2(area.left() - 4.0, r.bottom()));
-            let menu = ui.interact(head, Id::unique(("clip-sound-head", j)), Sense::click());
-            if menu.secondary_clicked()
-                && let Some(at) = pointer
-            {
-                state.row_menu = Some((name.clone(), at));
-            }
-            // mute
-            let speaker = Rect::from_min_size(pos2(r.left(), r.top()), vec2(18.0, r.height()));
-            let sp = ui
-                .interact(speaker, Id::unique(("clip-sound-mute", j)), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(if muted { "unmute" } else { "mute: leaves it out of the file" });
-            sp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, !muted, format!("{name} sound")));
-            if sp.clicked() {
-                row_act = Some((name.clone(), RowAct::Mute(!muted)));
-            }
-            let h = anim(ui, sp.id.with("hov"), sp.hovered(), 0.12);
-            super::preview::speaker(&painter, speaker.center(), mix(p.t3, p.t1, h), !muted);
-            // volume, his pill's gestures: drag sideways, double-click for 100 %
-            let pill_text = format!("{volume}%");
-            let pg = painter.layout_no_wrap(pill_text.clone(), sans(11.0), p.t2);
-            let pill = Rect::from_min_size(pos2(head.right() - pg.size().x - 8.0, r.center().y - 8.0), vec2(pg.size().x + 6.0, 16.0));
-            let pill_id = Id::unique(("clip-sound-volume", j));
-            let held_pill = ctx.read_response(pill_id).is_some_and(|r| r.dragged());
-            let wanted = volume != glint_core::clip::edit::FULL_VOLUME || held_pill || pointer.is_some_and(|at| head.contains(at));
-            let pill_shown = ease(anim(ui, pill_id.with("shown"), wanted, 0.15));
-            let pr = ui
-                .interact(pill, pill_id, Sense::click_and_drag())
-                .on_hover_cursor(CursorIcon::ResizeHorizontal)
-                .on_hover_text("drag sideways · double-click for 100%");
-            pr.widget_info(|| WidgetInfo::slider(true, f64::from(volume), format!("{name} volume")));
-            if pr.double_clicked() {
-                row_act = Some((name.clone(), RowAct::ResetVolume));
-            } else if pr.dragged() {
-                let dx = pr.drag_delta().x;
-                if dx != 0.0 {
-                    let v = (f32::from(volume) + dx * 0.5).round().clamp(0.0, f32::from(glint_core::clip::edit::MAX_VOLUME)) as u16;
-                    row_act = Some((name.clone(), RowAct::Volume(v)));
-                }
-            } else if pr.drag_stopped() {
-                row_act = Some((name.clone(), RowAct::VolumeDone));
-            }
-            let hp = anim(ui, pr.id.with("hov"), pr.hovered() || pr.dragged(), 0.12);
-            if pill_shown > 0.0 {
-                painter.rect_filled(pill, CornerRadius::same(8), mix(p.field, p.ctlh, hp).gamma_multiply(pill_shown));
-                let text = if volume == glint_core::clip::edit::FULL_VOLUME { p.t3 } else { p.t1 };
-                painter.galley(pill.left_top() + vec2(3.0, (16.0 - pg.size().y) / 2.0), pg, text.gamma_multiply(pill_shown));
-            }
-            // the name, or its rename field
-            let name_r = Rect::from_min_max(pos2(speaker.right() + 2.0, r.top()), pos2(pill.left() - 4.0, r.bottom()));
-            if let Some((old, text)) = state.renaming_row.as_mut().filter(|(old, _)| old == name) {
-                let edit = egui::TextEdit::singleline(text).font(sans(12.0)).desired_width(name_r.width()).margin(egui::Margin::symmetric(2, 1));
-                let resp = ui.put(name_r.shrink2(vec2(0.0, 4.0)), edit);
-                resp.request_focus();
-                let (enter, esc) = ctx.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-                if enter || resp.lost_focus() && !esc {
-                    row_act = Some((old.clone(), RowAct::Rename(text.trim().to_string())));
-                }
-                if esc || row_act.is_some() {
-                    state.renaming_row = None;
-                }
-            } else {
-                let job = egui::text::LayoutJob {
-                    wrap: egui::text::TextWrapping::truncate_at_width(name_r.width().max(8.0)),
-                    ..egui::text::LayoutJob::single_section(name.clone(), egui::TextFormat::simple(sans(12.0), if muted { p.t3 } else { p.t2 }))
-                };
-                let g = painter.layout_job(job);
-                painter.galley(pos2(name_r.left(), r.center().y - g.size().y / 2.0), g, p.t2);
-            }
-            painter.rect_filled(Rect::from_min_max(pos2(area.left(), r.top()), r.max), CornerRadius::same(4), p.field);
+        for j in 0..rows.len() {
+            painter.rect_filled(sound_row(j), CornerRadius::same(4), p.field);
         }
         let held = state.line.clone();
         let mut line_grab: Option<LineHold> = None;
@@ -1573,15 +1541,33 @@ impl ClipApp {
                 }
                 if on {
                     handles.push(block);
+                    if let Some(track) = lane.source {
+                        let peaks = if editor_source == Some(c.source) { editor_peaks.get(track) } else { state.peaks.get(c.source).and_then(|p| p.get(track)) };
+                        for (shown, span, piece) in &trimmed_off {
+                            let ghost = Rect::from_x_y_ranges(x_of(shown.start)..=x_of(shown.end), r.y_range()).intersect(area);
+                            if !ghost.is_positive() {
+                                continue;
+                            }
+                            lanes.rect_filled(ghost, CornerRadius::same(4), p.ctl);
+                            if let Some(peaks) = peaks.filter(|p| !p.is_empty()) {
+                                let wave = Waveform::new(&ctx, look, Id::unique(("clip-sound-ghost", c.key, k)), WAVES[track % WAVES.len()], lane.volume, lane.muted);
+                                wave.paint(&lanes.with_clip_rect(ghost.shrink(1.0)), ghost, peaks, |x| source_in(*span, *piece, t_of(x)), &lane.gains);
+                            }
+                            lanes.rect_filled(ghost, CornerRadius::same(4), TRIMMED_SHADE);
+                        }
+                    }
                 }
-                let resp = ui
-                    .interact(block, Id::unique(("clip-sound-block", c.key, k)), Sense::click_and_drag())
-                    .on_hover_cursor(CursorIcon::Grab)
-                    .on_hover_text("drag to move · click, then S to cut · right-click to silence");
+                let resp = ui.interact(block, Id::unique(("clip-sound-block", c.key, k)), Sense::click_and_drag());
+                let resp = if shift { resp.on_hover_cursor(CursorIcon::Grab) } else { resp };
+                let resp = resp.on_hover_text("click, then S to cut · right-click to silence · shift-drag to move");
                 if resp.drag_started()
                     && let Some(pt) = pointer
                 {
-                    dragging = Some(Dragging { key: c.key, grab: t_of(pt.x) - c.at, moved: false, along: true });
+                    if shift {
+                        dragging = Some(Dragging { key: c.key, grab: t_of(pt.x) - c.at, moved: false, along: true });
+                    } else {
+                        state.scrubbing = true;
+                    }
                 }
                 resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{} · {}", names[c.source], rows[j])));
                 let src_at = pointer.and_then(|pt| c.source_at(t_of(pt.x))).or_else(|| c.source_at(c.at));
@@ -1618,8 +1604,9 @@ impl ClipApp {
                 let wave = Waveform::new(&ctx, look, Id::unique(("clip-sound-wave", c.key, k)), WAVES[track % WAVES.len()], lane.volume, lane.muted);
                 let quiet = held.as_ref().filter(|d| d.key == c.key && d.lane == k).map(|d| d.range);
                 // flat at 100 % the line only hints; it says how much once it moves
-                let line_fade = fade * if lane.gains.is_empty() { 0.45 } else { 1.0 };
-                let line_shown = !lane.gains.is_empty() || quiet.is_some() || resp.contains_pointer() || (on && self.apart.contains(&track));
+                let wanted = !lane.gains.is_empty() || quiet.is_some() || resp.contains_pointer() || (on && self.apart.contains(&track));
+                let line_shown = ease(anim(ui, resp.id.with("line"), wanted, 0.15));
+                let line_fade = line_shown * fade * if lane.gains.is_empty() { 0.45 } else { 1.0 };
                 for &(span, piece) in &played {
                     let pr = Rect::from_x_y_ranges(x_of(span.start)..=x_of(span.end), r.y_range());
                     if !pr.intersects(area) {
@@ -1628,7 +1615,7 @@ impl ClipApp {
                     if let Some(peaks) = peaks {
                         wave.paint(&inner, pr, peaks, |x| source_in(span, piece, t_of(x)), &lane.gains);
                     }
-                    if line_shown {
+                    if line_shown > 0.0 {
                         volume_line(&inner, look, pr, &lane.gains, &|s| x_of(project_in(span, piece, s)), line_fade, quiet);
                     }
                 }
@@ -1679,6 +1666,125 @@ impl ClipApp {
         }
         if line_grab.is_some() {
             state.line = line_grab;
+        }
+        let mut row_act: Option<(String, RowAct)> = None;
+        let pill_w = painter.layout_no_wrap("200%".into(), mono(11.0), p.t2).size().x + 14.0;
+        for (j, name) in rows.iter().enumerate() {
+            let r = sound_row(j);
+            let lanes_named: Vec<&glint_core::clip::edit::Lane> = clips
+                .iter()
+                .flat_map(|(_, c)| {
+                    let tr = &state.sources[c.source].info.tracks;
+                    c.edit.lanes.iter().filter(move |l| l.name(tr) == name)
+                })
+                .collect();
+            let muted = lanes_named.iter().all(|l| l.muted);
+            let volume = lanes_named.first().map_or(glint_core::clip::edit::FULL_VOLUME, |l| l.volume);
+            let source = lanes_named.iter().find_map(|l| l.source);
+            let renaming = state.renaming_row.as_ref().is_some_and(|(old, _)| old == name);
+            let fade = 1.0 - 0.62 * ease(anim(ui, Id::unique(("clip-sound-fade", j)), muted, 0.3));
+            let h = (r.height() - 6.0).min(26.0);
+            let g = painter.layout_no_wrap(name.clone(), medium(12.0), p.t1.gamma_multiply(fade.max(0.55)));
+            let name_w = if renaming { RENAME_W } else { g.size().x };
+            let extra = if muted { painter.layout_no_wrap(MUTED.into(), sans(12.0), p.t3).size().x + 6.0 } else { 0.0 };
+            let chip = Rect::from_min_size(pos2(area.left() + 8.0, r.center().y - h / 2.0), vec2(h + 6.0 + name_w + extra + 8.0, h));
+            let dots = Rect::from_min_size(pos2(chip.right() + 4.0, chip.top()), vec2(h, h));
+            let full = Rect::from_min_size(pos2(dots.right() + 4.0, chip.top()), vec2(pill_w, h));
+            let pill_id = Id::unique(("clip-sound-volume", j));
+            let held_pill = ctx.read_response(pill_id).is_some_and(|r| r.dragged());
+            let over = pointer.is_some_and(|at| chip.union(full).contains(at)) && !pointer.is_some_and(|at| dots.contains(at));
+            let wanted = volume != glint_core::clip::edit::FULL_VOLUME || held_pill || over;
+            let shown = ease(anim(ui, pill_id.with("shown"), wanted, 0.18));
+            let vol = Rect::from_min_size(full.min, vec2(pill_w * shown, h));
+
+            let sense = if renaming { Sense::hover() } else { Sense::click() };
+            let resp = ui
+                .interact(chip, Id::unique(("clip-sound-mute", j)), sense)
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(if muted { "muted: not in the file · click to unmute" } else { "click to mute: muted sound isn't saved · right-click for more" });
+            resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, !muted, format!("{name} sound")));
+            if resp.clicked() {
+                row_act = Some((name.clone(), RowAct::Mute(!muted)));
+            }
+            let more = ui
+                .interact(dots, Id::unique(("clip-sound-more", j)), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("track options");
+            more.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{name}: more")));
+            if resp.secondary_clicked() || more.clicked() {
+                let open = state.row_menu.as_ref().is_some_and(|(n, _)| n == name);
+                state.row_menu = (!open || resp.secondary_clicked()).then(|| (name.clone(), pointer.unwrap_or(dots.left_bottom())));
+            }
+            let pill = (shown > 0.5 && !renaming).then(|| {
+                let pr = ui
+                    .interact(vol, pill_id, Sense::click_and_drag())
+                    .on_hover_cursor(CursorIcon::ResizeHorizontal)
+                    .on_hover_text("drag sideways · double-click for 100%");
+                pr.widget_info(|| WidgetInfo::slider(true, f64::from(volume), format!("{name} volume")));
+                if pr.double_clicked() {
+                    row_act = Some((name.clone(), RowAct::ResetVolume));
+                } else if pr.dragged() {
+                    let dx = pr.drag_delta().x;
+                    if dx != 0.0 {
+                        let v = (f32::from(volume) + dx * 0.5).round().clamp(0.0, f32::from(MAX_VOLUME)) as u16;
+                        row_act = Some((name.clone(), RowAct::Volume(v)));
+                    }
+                } else if pr.drag_stopped() {
+                    row_act = Some((name.clone(), RowAct::VolumeDone));
+                }
+
+                pr
+            });
+
+            let clip = painter.with_clip_rect(r.intersect(painter.clip_rect()));
+            clip.rect_filled(chip, 5, p.ctl.gamma_multiply(0.85 * fade.max(0.6)));
+            let button = Rect::from_min_size(chip.min, vec2(h, h));
+            let hb = anim(ui, resp.id.with("hov"), resp.hovered(), 0.12);
+            clip.rect_filled(button, 5, p.line2.gamma_multiply(hb));
+            super::preview::speaker(&clip, button.center() - vec2(1.0, 0.0), p.t1.gamma_multiply(fade.max(0.7)), !muted);
+            let at = pos2(button.right() + 6.0, chip.center().y);
+            if let Some((old, text)) = state.renaming_row.as_mut().filter(|(old, _)| old == name) {
+                let field = Rect::from_min_size(pos2(at.x - 2.0, chip.top() + 1.0), vec2(RENAME_W + 4.0, h - 2.0));
+                let edit = egui::TextEdit::singleline(text).font(sans(12.0)).desired_width(field.width()).margin(egui::Margin::symmetric(2, 1));
+                let field_resp = ui.put(field, edit);
+                field_resp.request_focus();
+                let (enter, esc) = ctx.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+                if enter || field_resp.lost_focus() && !esc {
+                    row_act = Some((old.clone(), RowAct::Rename(text.trim().to_string())));
+                }
+                if esc || row_act.as_ref().is_some_and(|(_, act)| matches!(act, RowAct::Rename(_))) {
+                    state.renaming_row = None;
+                }
+            } else {
+                clip.galley(at - vec2(0.0, g.size().y / 2.0), g, p.t1);
+            }
+            if muted {
+                clip.text(pos2(at.x + name_w + 6.0, at.y), Align2::LEFT_CENTER, MUTED, sans(12.0), p.t3);
+            }
+            if shown > 0.01 {
+                let lit = pill.as_ref().map_or(0.0, |r| anim(ui, r.id.with("hov"), r.hovered() || r.dragged(), 0.12));
+                let pc = painter.with_clip_rect(vol.intersect(painter.clip_rect()));
+                let a = shown * fade.max(0.55);
+                pc.rect_filled(vol, 5, p.ctl.gamma_multiply(0.85 * fade.max(0.6)));
+                pc.rect_filled(vol, 5, p.line2.gamma_multiply(lit));
+                let gauge = full.height() >= 20.0;
+                let y = full.center().y - if gauge { 2.0 } else { 0.0 };
+                let ink = if volume == glint_core::clip::edit::FULL_VOLUME { mix(p.t3, p.t2, lit) } else { mix(p.t2, p.t1, lit) };
+                pc.text(pos2(full.center().x, y), Align2::CENTER_CENTER, format!("{volume}%"), mono(11.0), ink.gamma_multiply(a));
+                if gauge {
+                    let level = ctx.animate_value_with_time(pill_id.with("level"), f32::from(volume) / f32::from(MAX_VOLUME), 0.15);
+                    let line = Rect::from_min_max(pos2(full.left() + 7.0, full.bottom() - 6.0), pos2(full.right() - 7.0, full.bottom() - 4.0));
+                    let fill = source.map_or(p.t2, |s| WAVES[s % WAVES.len()]);
+                    pc.rect_filled(line, 1, p.line2.gamma_multiply(a));
+                    pc.rect_filled(Rect::from_min_max(line.min, pos2(line.left() + line.width() * level, line.bottom())), 1, fill.gamma_multiply(a));
+                }
+            }
+            let open = state.row_menu.as_ref().is_some_and(|(n, _)| n == name);
+            let hd = anim(ui, more.id.with("hov"), more.hovered() || open, 0.12);
+            clip.rect_filled(dots, 5, p.line2.gamma_multiply(hd));
+            for dx in [-4.0, 0.0, 4.0] {
+                clip.circle_filled(dots.center() + vec2(dx, 0.0), 1.3, mix(p.t3, p.t1, hd));
+            }
         }
         // a sound row's menu
         let mut grouping: Option<Option<String>> = None;
@@ -1835,10 +1941,10 @@ impl ClipApp {
         }
 
         // the scrollbar, when zoomed in
-        if span < full {
+        if span < extent {
             let w = bar.width();
             let thumb = Rect::from_x_y_ranges(
-                (bar.left() + (start as f64 / full as f64) as f32 * w)..=(bar.left() + ((start + span) as f64 / full as f64) as f32 * w),
+                (bar.left() + (start as f64 / extent as f64) as f32 * w)..=(bar.left() + ((start + span) as f64 / extent as f64) as f32 * w),
                 (bar.top() + 2.0)..=(bar.bottom() - 2.0),
             );
             let resp = ui.interact(bar, Id::unique("clip-strip-scroll"), Sense::click_and_drag());
@@ -1849,8 +1955,8 @@ impl ClipApp {
                     state.scrolling = Some(if thumb.contains(at) { at.x - thumb.left() } else { thumb.width() / 2.0 });
                 }
                 if let (true, Some(grab)) = (resp.dragged() || resp.clicked(), state.scrolling.or(Some(thumb.width() / 2.0))) {
-                    let left = ((at.x - grab - bar.left()) / w) as f64 * full as f64;
-                    let s = (left as i64).clamp(0, full - span);
+                    let left = ((at.x - grab - bar.left()) / w) as f64 * extent as f64;
+                    let s = (left as i64).clamp(0, extent - span);
                     state.view = Some((s, span));
                 }
             }
@@ -1874,15 +1980,16 @@ impl ClipApp {
         // clicking a track's empty stretch jumps there
         if bg.clicked()
             && let Some(pt) = pointer
-            && let Some(f) = state.project.shown_at(t_of(pt.x))
-            && let Some(c) = state.project.clip(f.id)
         {
-            pick = Some((c.key, Some(f.t)));
+            scrub_to = Some(t_of(pt.x));
+        }
+        if state.scrubbing {
+            match pointer.filter(|_| ctx.input(|i| i.pointer.primary_down())) {
+                Some(pt) => scrub_to = Some(t_of(pt.x.clamp(area.left(), area.right()))),
+                None => state.scrubbing = false,
+            }
         }
 
-        if fit {
-            state.view = None;
-        }
         // a double-clicked clip fills the view, a little room either side
         if let Some((at, len)) = fit_clip {
             let pad = len / 20;
@@ -1969,9 +2076,10 @@ impl ClipApp {
             }
         }
         let open = clips.iter().find(|(_, c)| c.key == current).map(|(_, c)| (x_of(c.at), x_of(c.end())));
-        let under = Under { rect, area, adds, start, span, playhead: x_of(now_t), clicks: overlay_at.0, keys: overlay_at.1, handles, open };
+        let sound_head = (!rows.is_empty()).then_some(sound_head);
+        let under = Under { rect, area, adds, start, span, playhead: x_of(now_t), clicks: overlay_at.0, keys: overlay_at.1, sound_head, handles, open };
         self.strip_overlays(ui, look, &under);
-        self.strip_adds(ui, look, under.adds);
+        self.strip_buttons(ui, look, &under);
         self.drag_sound_line(&ctx, look);
     }
 
@@ -2005,7 +2113,7 @@ impl ClipApp {
         }
         let painter = ui.painter().with_clip_rect(under.rect.expand(2.0));
         let lanes = painter.with_clip_rect(Rect::from_min_max(pos2(under.area.left(), under.rect.top()), under.rect.max).expand(1.0));
-        let snapping = !ctx.input(|i| i.modifiers.ctrl);
+        let (snapping, shift) = ctx.input(|i| (!i.modifiers.ctrl, i.modifiers.shift));
         let mut open: Option<(u32, i64)> = None;
         let mut handles = under.handles.clone();
         for (kind, row) in [(Overlay::Clicks, under.clicks), (Overlay::Keys, under.keys)] {
@@ -2019,46 +2127,7 @@ impl ClipApp {
                 Overlay::Clicks => ("clicks", super::clicklane::count(total)),
                 Overlay::Keys => ("keys", super::keylane::count(total)),
             };
-            let head = Rect::from_min_max(row.min, pos2(under.area.left() - 4.0, row.bottom()));
-            let toggle = ui
-                .interact(head, Id::unique(("clip-strip-overlay", what)), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(format!("{} · right-click for style", if shown { format!("hide {what} in the export") } else { format!("show {what} in the export") }));
-            toggle.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, shown, format!("show {what}")));
-            egui::Popup::context_menu(&toggle)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| {
-                    ui.set_width(216.0);
-                    match kind {
-                        Overlay::Clicks => self.clicks_style(ui, look),
-                        Overlay::Keys => self.keys_style(ui, look),
-                    }
-                });
-            let h = anim(ui, toggle.id.with("hov"), toggle.hovered(), 0.12);
-            let color = if shown { mix(p.t2, p.t1, h) } else { mix(p.t4, p.t2, h) };
-            let icon = pos2(row.left() + 9.0, row.center().y);
-            match kind {
-                Overlay::Clicks => {
-                    painter.circle_stroke(icon, 4.5, Stroke::new(1.2, color));
-                    if shown {
-                        painter.circle_filled(icon, 1.8, color);
-                    }
-                }
-                Overlay::Keys => {
-                    painter.rect_stroke(Rect::from_center_size(icon, vec2(9.0, 9.0)), 2, Stroke::new(1.2, color), StrokeKind::Inside);
-                    if shown {
-                        painter.rect_filled(Rect::from_center_size(icon, vec2(3.0, 3.0)), 1, color);
-                    }
-                }
-            }
-            if !shown {
-                painter.line_segment([icon + vec2(-6.0, 6.0), icon + vec2(6.0, -6.0)], Stroke::new(1.2, color));
-            }
-            painter.text(pos2(icon.x + 13.0, row.center().y), Align2::LEFT_CENTER, label, sans(12.0), if shown { p.t2 } else { p.t3 });
-            painter.rect_filled(Rect::from_min_max(pos2(under.area.left(), row.top()), row.max), CornerRadius::same(4), p.field);
-            if toggle.clicked() {
-                self.show_overlay(kind, !shown);
-            }
+            lanes.rect_filled(row, CornerRadius::same(4), p.field);
 
             for (clip, source_dur, fps) in &clips {
                 let has = match kind {
@@ -2086,23 +2155,26 @@ impl ClipApp {
                         Overlay::Keys => self.keys_input(ui, look, block, &axis, true),
                     }
                 } else {
-                    let resp = ui
-                        .interact(block, Id::unique(("clip-strip-overlay-block", what, clip.key)), Sense::click_and_drag())
-                        .on_hover_cursor(CursorIcon::Grab)
-                        .on_hover_text(format!("drag to move · click to edit its {what}"));
+                    let resp = ui.interact(block, Id::unique(("clip-strip-overlay-block", what, clip.key)), Sense::click_and_drag());
+                    let resp = if shift { resp.on_hover_cursor(CursorIcon::Grab) } else { resp };
+                    let resp = resp.on_hover_text(format!("click to edit its {what} · shift-drag to move"));
                     if resp.clicked() {
                         let t = resp.interact_pointer_pos().map_or(clip.edit.range.start, |at| axis.t(at.x));
                         open = Some((clip.key, t));
                     }
-                    let takes_clip = resp.drag_started().then(|| ctx.input(|i| i.pointer.press_origin()).map(|o| o.x)).flatten();
+                    let press = resp.drag_started().then(|| ctx.input(|i| i.pointer.press_origin())).flatten();
+                    if let (Some(o), Some(state)) = (press, &mut self.project) {
+                        if shift {
+                            let at = under.start + (((o.x - under.area.left()) / under.area.width()) as f64 * under.span as f64) as i64;
+                            state.drag = Some(Dragging { key: clip.key, grab: at - clip.at, moved: false, along: true });
+                        } else {
+                            state.scrubbing = true;
+                        }
+                    }
                     let id = Id::unique(("clip-strip-overlay-fade", what, clip.key));
-                    Some(super::clicklane::Lane { rect: block, chip: None, marks: Vec::new(), id, takes_clip })
+                    Some(super::clicklane::Lane { rect: block, chip: None, marks: Vec::new(), id })
                 };
                 let Some(lane) = lane else { continue };
-                if let (Some(x), Some(state)) = (lane.takes_clip, &mut self.project) {
-                    let at = under.start + (((x - under.area.left()) / under.area.width()) as f64 * under.span as f64) as i64;
-                    state.drag = Some(Dragging { key: clip.key, grab: at - clip.at, moved: false, along: true });
-                }
                 match kind {
                     Overlay::Clicks => {
                         let list = if live { self.edit.clicks.clone() } else { clip.edit.clicks.clone() };
@@ -2126,6 +2198,59 @@ impl ClipApp {
             if (under.area.left() - 1.0..=under.area.right() + 1.0).contains(&under.playhead) {
                 lanes.vline(under.playhead, row.y_range(), Stroke::new(2.0, p.t1));
             }
+
+            let fade = if shown { 1.0 } else { 0.6 };
+            let g = painter.layout_no_wrap(label, medium(12.0), p.t1.gamma_multiply(fade));
+            let extra = if shown { 0.0 } else { painter.layout_no_wrap(super::clicklane::HIDDEN.into(), sans(12.0), p.t3).size().x + 6.0 };
+            let h = (row.height() - 4.0).min(20.0);
+            let chip = Rect::from_min_size(pos2(under.area.left() + 8.0, row.center().y - h / 2.0), vec2(h + 4.0 + g.size().x + extra + 8.0, h));
+            let toggle = ui
+                .interact(chip, Id::unique(("clip-strip-overlay", what)), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(format!("{} · right-click for style", super::clicklane::shown_tip(what, shown)));
+            toggle.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, shown, format!("show {what}")));
+            egui::Popup::context_menu(&toggle)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_width(216.0);
+                    match kind {
+                        Overlay::Clicks => self.clicks_style(ui, look),
+                        Overlay::Keys => self.keys_style(ui, look),
+                    }
+                });
+            let clip = painter.with_clip_rect(row.intersect(painter.clip_rect()));
+            clip.rect_filled(chip, 5, p.ctl.gamma_multiply(0.9));
+            let hv = anim(ui, toggle.id.with("hov"), toggle.hovered(), 0.12);
+            let icon = Rect::from_min_size(chip.min, vec2(h, h));
+            clip.rect_filled(icon, 5, p.line2.gamma_multiply(hv));
+            let c = icon.center();
+            let ink = p.t1.gamma_multiply(fade);
+            match kind {
+                Overlay::Clicks => {
+                    clip.circle_stroke(c, 5.0, Stroke::new(1.5, ink));
+                    if shown {
+                        clip.circle_filled(c, 2.0, ink);
+                    }
+                }
+                Overlay::Keys => {
+                    clip.rect_stroke(Rect::from_center_size(c, vec2(11.0, 11.0)), 2, Stroke::new(1.5, ink), StrokeKind::Inside);
+                    if shown {
+                        clip.rect_filled(Rect::from_center_size(c, vec2(3.0, 3.0)), 1, ink);
+                    }
+                }
+            }
+            if !shown {
+                clip.line_segment([c + vec2(-6.0, 6.0), c + vec2(6.0, -6.0)], Stroke::new(1.5, ink));
+            }
+            let at = pos2(icon.right() + 4.0, chip.center().y - g.size().y / 2.0);
+            let w = g.size().x;
+            clip.galley(at, g, p.t1);
+            if !shown {
+                clip.text(pos2(at.x + w + 6.0, chip.center().y), Align2::LEFT_CENTER, super::clicklane::HIDDEN, sans(12.0), p.t3);
+            }
+            if toggle.clicked() {
+                self.show_overlay(kind, !shown);
+            }
         }
         self.strip_handles(ui, look, under, &handles);
         if let Some((key, at)) = open {
@@ -2144,15 +2269,24 @@ impl ClipApp {
         let p = look.p;
         let painter = ui.painter().with_clip_rect(under.area.expand2(vec2(HANDLE_W, 0.0)).union(under.rect));
         let shift = ui.input(|i| i.modifiers.shift);
+        let mut sorted = rows.to_vec();
+        sorted.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        let mut bands: Vec<Rect> = Vec::new();
+        for r in sorted {
+            match bands.last_mut() {
+                Some(band) if r.top() - band.bottom() <= GAP + 1.0 => *band = band.union(r),
+                _ => bands.push(r),
+            }
+        }
         for (k, x) in [left, right].into_iter().enumerate() {
             if x < under.area.left() - 1.0 || x > under.area.right() + 1.0 {
                 continue;
             }
             let start = k == 0;
             let mut lit = state.edging.is_some_and(|e| e.key == state.current && e.start == start);
-            for (i, row) in rows.iter().enumerate() {
+            for (i, band) in bands.iter().enumerate() {
                 let grip = ui
-                    .interact(Rect::from_center_size(pos2(x, row.center().y), vec2(HANDLE_HIT, row.height())), Id::unique(("clip-strip-handle", k, i)), Sense::drag())
+                    .interact(Rect::from_center_size(pos2(x, band.center().y), vec2(HANDLE_HIT, band.height() + 4.0)), Id::unique(("clip-strip-handle", k, i)), Sense::drag())
                     .on_hover_cursor(CursorIcon::ResizeHorizontal)
                     .on_hover_text("drag to trim · shift-drag to change its speed");
                 lit |= grip.hovered() || grip.dragged();
@@ -2161,41 +2295,39 @@ impl ClipApp {
                 }
             }
             let h = ease(anim(ui, Id::unique(("clip-strip-handle-hov", k)), lit, 0.2));
-            for row in rows {
-                let bar = Rect::from_center_size(pos2(x, row.center().y), vec2(HANDLE_W + 2.0 * h, row.height()));
+            for band in &bands {
+                let bar = Rect::from_center_size(pos2(x, band.center().y), vec2(HANDLE_W + 2.0 * h, band.height()));
                 painter.rect_filled(bar.expand(2.0 + 2.0 * h), 3.0 + 2.0 * h, p.acc.gamma_multiply(0.15 + 0.07 * h));
                 painter.rect_filled(bar, 3, mix(p.acc, p.acch, h));
             }
         }
     }
 
-    /// The links under the tracks: a silent track in every clip, and another video.
-    fn strip_adds(&mut self, ui: &mut Ui, look: &Look, row: Rect) {
-        let p = look.p;
+    /// The buttons under the tracks (a silent track in every clip, another video, and back to
+    /// the clips filling the view), and "mute all" over the sound rows.
+    fn strip_buttons(&mut self, ui: &mut Ui, look: &Look, under: &Under) {
+        let row = under.adds;
         let mut x = row.left();
-        let links = [
+        let buttons = [
             (ADD_EMPTY, "a silent track in every clip, for editors and sites that expect a set number of tracks"),
             (ADD_VIDEO, "another video on a track of its own · or drop one onto the timeline"),
         ];
-        for (i, (text, tip)) in links.into_iter().enumerate() {
-            let g = ui.painter().layout_no_wrap(text.into(), sans(12.0), p.t2);
-            let r = Rect::from_min_size(pos2(x, row.center().y - 9.0), vec2(g.size().x + 2.0, 18.0));
-            let resp = ui
-                .interact(r, Id::unique(("clip-strip-add", i)), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(tip);
-            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
-            let h = anim(ui, resp.id.with("hov"), resp.hovered(), 0.12);
-            ui.painter().galley(pos2(r.left(), row.center().y - g.size().y / 2.0), g, mix(p.t3, p.t1, h));
-            if resp.clicked() {
+        for (i, (text, tip)) in buttons.into_iter().enumerate() {
+            let r = Rect::from_min_size(pos2(x, row.center().y - 11.0), vec2(pill_width(ui, text), 22.0));
+            if pill(ui, look, r, Id::unique(("clip-strip-add", i)), text, tip).clicked() {
                 if i == 0 { self.add_empty_track() } else { self.browse_add() }
             }
-            x = r.right() + 18.0;
+            x = r.right() + 8.0;
         }
-        let names = self.sound_names();
-        if names.is_empty() {
-            return;
+        let w = pill_width(ui, FIT);
+        let r = Rect::from_min_size(pos2(row.right() - w, row.center().y - 11.0), vec2(w, 22.0));
+        if pill(ui, look, r, Id::unique("clip-strip-fit"), FIT, "the clips fill the timeline again").clicked()
+            && let Some(state) = &mut self.project
+        {
+            state.view = None;
         }
+
+        let Some(head) = under.sound_head else { return };
         let all_muted = self.project.as_ref().is_some_and(|s| {
             s.project.clips().all(|(_, c)| {
                 let edit = if c.key == s.current { &self.edit } else { &c.edit };
@@ -2203,13 +2335,9 @@ impl ClipApp {
             })
         });
         let text = if all_muted { "unmute all" } else { "mute all" };
-        let g = ui.painter().layout_no_wrap(text.into(), sans(12.0), p.t2);
-        let r = Rect::from_min_size(pos2(row.right() - g.size().x - 2.0, row.center().y - 9.0), vec2(g.size().x + 2.0, 18.0));
-        let resp = ui.interact(r, Id::unique("clip-strip-mute-all"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, text));
-        let h = anim(ui, resp.id.with("hov"), resp.hovered(), 0.12);
-        ui.painter().galley(pos2(r.left(), row.center().y - g.size().y / 2.0), g, mix(p.t3, p.t1, h));
-        if resp.clicked() {
+        let w = pill_width(ui, text);
+        let r = Rect::from_min_size(pos2(head.right() - w, head.center().y - 10.0), vec2(w, 20.0));
+        if pill(ui, look, r, Id::unique("clip-strip-mute-all"), text, "").clicked() {
             self.mute_all(!all_muted);
         }
     }
@@ -2335,6 +2463,8 @@ struct Under {
     playhead: f32,
     clicks: Option<Rect>,
     keys: Option<Rect>,
+    /// The line over the sound rows, when there are any.
+    sound_head: Option<Rect>,
     /// The rows the open clip has a block on, and where its edges are.
     handles: Vec<Rect>,
     open: Option<(f32, f32)>,
@@ -2365,6 +2495,28 @@ enum RowItem {
     Group,
     GroupAll,
     Delete,
+}
+
+/// How wide a button saying `text` is.
+fn pill_width(ui: &Ui, text: &str) -> f32 {
+    ui.painter().layout_no_wrap(text.to_string(), sans(12.0), Color32::WHITE).size().x + 20.0
+}
+
+/// A rounded button in `rect`, as the editor's other buttons look: lit while pointed at, darker
+/// while held.
+fn pill(ui: &Ui, look: &Look, rect: Rect, id: Id, text: &str, tip: &str) -> egui::Response {
+    let p = look.p;
+    let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip) };
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    let h = ease(anim(ui, id.with("hov"), resp.hovered(), 0.12));
+    let d = anim(ui, id.with("prs"), resp.is_pointer_button_down_on(), 0.08);
+    let fill = mix(mix(p.ctl, p.ctlh, h), p.ctlp, d);
+    let round = CornerRadius::same((rect.height() / 2.0) as u8);
+    ui.painter().rect(rect, round, fill, Stroke::new(1.0, mix(p.line, p.line2, h)), StrokeKind::Inside);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, sans(12.0), mix(p.t2, p.t1, h));
+
+    resp
 }
 
 /// Calls `f` with every clip's edit and the index of each of its sound lanes named `name`, last
@@ -2401,8 +2553,11 @@ fn new_state(edit: Edit, first: Media) -> Box<ProjectState> {
         view: None,
         focus: false,
         scrolling: None,
+        scrubbing: false,
+        drawn: None,
+        easing: None,
         shown: None,
-        share: 0.45,
+        share: None,
         stills: Vec::new(),
         waves: Vec::new(),
         asked: Vec::new(),
@@ -2439,6 +2594,31 @@ fn played(clip: &Clip) -> Vec<(math::Range, TimedRange)> {
             at = span.end;
             (span, piece)
         })
+        .collect()
+}
+
+/// What clip `key` has trimmed off before its first kept piece and after its last, where it would
+/// play at those pieces' speeds: the stretch of the project's clock it's shown on (kept off the
+/// clips beside it and the project's start), the stretch it would play over, and the piece.
+fn ghosts(project: &Project, key: u32, sources: &[Media]) -> Vec<(math::Range, math::Range, TimedRange)> {
+    let Some(id) = project.find(key) else { return Vec::new() };
+    let Some(c) = project.clip(id) else { return Vec::new() };
+    let Some(source_dur) = sources.get(c.source).map(|m| m.info.duration) else { return Vec::new() };
+    let timed = c.edit.timed();
+    let (Some(first), Some(last)) = (timed.first(), timed.last()) else { return Vec::new() };
+    let (before, after) = project.room(id);
+    let head = TimedRange { range: math::Range { start: 0, end: first.range.start }, speed: first.speed };
+    let tail = TimedRange { range: math::Range { start: last.range.end, end: source_dur }, speed: last.speed };
+    let spans = [
+        (math::Range { start: c.at - head.len(), end: c.at }, head),
+        (math::Range { start: c.end(), end: c.end() + tail.len() }, tail),
+    ];
+
+    spans
+        .into_iter()
+        .filter(|(_, piece)| piece.range.start < piece.range.end)
+        .map(|(span, piece)| (math::Range { start: span.start.max(before).max(0), end: span.end.min(after.unwrap_or(i64::MAX)) }, span, piece))
+        .filter(|(shown, ..)| shown.start < shown.end)
         .collect()
 }
 

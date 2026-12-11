@@ -1,7 +1,10 @@
 use eframe::egui::{Id, Ui};
-use glint_core::config::{AfterTrim, ClickMode, CodecName, Config, IndicatorInside, Keystrokes};
+use glint_core::config::{AfterTrim, CodecName, Config, IndicatorInside, Keystrokes};
+#[cfg(windows)]
+use glint_core::config::ClickMode;
 use glint_core::record::keys::Position;
-use glint_ui::widgets::{self, Look, hint, nested_row, row, toggle_row};
+use glint_ui::widgets::{self, Look, hint, row, toggle_row};
+use glint_ui::widgets::nested_row;
 
 use crate::settings::SettingsApp;
 
@@ -33,7 +36,10 @@ impl Preset {
     }
 
     fn of(cfg: &Config) -> Option<Preset> {
-        Preset::ALL.into_iter().map(|(p, _)| p).find(|p| p.values() == (cfg.quality, cfg.effort))
+        Preset::ALL.into_iter().map(|(p, _)| p).find(|p| {
+            let (quality, effort) = p.values();
+            quality == cfg.quality && (!cfg!(windows) || effort == cfg.effort)
+        })
     }
 
     fn hint(self) -> &'static str {
@@ -62,6 +68,7 @@ fn quality_word(q: u32) -> &'static str {
     }
 }
 
+#[cfg(windows)]
 fn effort_word(e: u32) -> &'static str {
     match e {
         0..=24 => "fastest",
@@ -105,44 +112,59 @@ impl SettingsApp {
             };
             hint(ui, text, t3);
         });
-        let preset = Preset::of(&self.cfg);
-        let custom = format!("quality {}, effort {}", self.cfg.quality, self.cfg.effort);
-        let text = match preset {
-            Some(p) => p.hint(),
-            None => custom.as_str(),
-        };
-        let (quality, effort) = (&mut self.cfg.quality, &mut self.cfg.effort);
-        let picked = widgets::preset_row(ui, look, "quality", preset, &Preset::ALL, text, |ui| {
-            let word = quality_word(*quality);
-            widgets::tuned_slider(ui, look, "quality", quality, 12..=36, word, "12 ← sharper", "smaller → 36");
-            let word = effort_word(*effort);
-            widgets::tuned_slider(ui, look, "encoder effort", effort, 0..=100, word, "0 ← faster", "smaller files → 100");
-        });
-        if let Some(p) = picked {
-            (self.cfg.quality, self.cfg.effort) = p.values();
-        }
-
-        widgets::subheading(ui, look, "while recording");
-        let counts = with_current(&COUNTDOWN_PRESETS, self.cfg.countdown);
-        let labels: Vec<String> = counts.iter().map(|&s| if s == 0 { "off".into() } else { format!("{s} s") }).collect();
-        let choices: Vec<(u32, &str)> = counts.iter().copied().zip(labels.iter().map(String::as_str)).collect();
-        row(ui, look, "countdown", 7.0, |ui| {
-            widgets::segmented(ui, look, &mut self.cfg.countdown, &choices, Some(200.0));
-            widgets::reveal(ui, Id::unique("countdown-cancel"), self.cfg.countdown > 0, |ui| {
-                hint(ui, "esc or the record hotkey cancels it", t3);
-            });
-        });
-        row(ui, look, "frame overlay", 7.0, |ui| {
-            let choices = [(IndicatorInside::Hide, "hide"), (IndicatorInside::Show, "show")];
-            widgets::segmented(ui, look, &mut self.cfg.indicator_inside, &choices, Some(168.0));
-            let text = match self.cfg.indicator_inside {
-                IndicatorInside::Hide => "nothing is drawn around the recorded area",
-                IndicatorInside::Show => {
-                    "kept out of the video, but nvidia instant replay and some capture apps pause while it's visible"
-                }
+        {
+            let preset = Preset::of(&self.cfg);
+            let custom = if cfg!(windows) {
+                format!("quality {}, effort {}", self.cfg.quality, self.cfg.effort)
+            } else {
+                format!("quality {}", self.cfg.quality)
             };
-            hint(ui, text, t3);
-        });
+            let text = match preset {
+                Some(p) => p.hint(),
+                None => custom.as_str(),
+            };
+            let quality = &mut self.cfg.quality;
+            #[cfg(windows)]
+            let effort = &mut self.cfg.effort;
+            let picked = widgets::preset_row(ui, look, "quality", preset, &Preset::ALL, text, |ui| {
+                let word = quality_word(*quality);
+                widgets::tuned_slider(ui, look, "quality", quality, 12..=36, word, "12 ← sharper", "smaller → 36");
+                #[cfg(windows)]
+                {
+                    let word = effort_word(*effort);
+                    widgets::tuned_slider(ui, look, "encoder effort", effort, 0..=100, word, "0 ← faster", "smaller files → 100");
+                }
+            });
+            if let Some(p) = picked {
+                let (quality, effort) = p.values();
+                self.cfg.quality = quality;
+                if cfg!(windows) {
+                    self.cfg.effort = effort;
+                }
+            }
+
+            widgets::subheading(ui, look, "while recording");
+            let counts = with_current(&COUNTDOWN_PRESETS, self.cfg.countdown);
+            let labels: Vec<String> = counts.iter().map(|&s| if s == 0 { "off".into() } else { format!("{s} s") }).collect();
+            let choices: Vec<(u32, &str)> = counts.iter().copied().zip(labels.iter().map(String::as_str)).collect();
+            row(ui, look, "countdown", 7.0, |ui| {
+                widgets::segmented(ui, look, &mut self.cfg.countdown, &choices, Some(200.0));
+                widgets::reveal(ui, Id::unique("countdown-cancel"), self.cfg.countdown > 0, |ui| {
+                    hint(ui, "esc or the record hotkey cancels it", t3);
+                });
+            });
+            row(ui, look, "frame overlay", 7.0, |ui| {
+                let choices = [(IndicatorInside::Hide, "hide"), (IndicatorInside::Show, "show")];
+                widgets::segmented(ui, look, &mut self.cfg.indicator_inside, &choices, Some(168.0));
+                let text = match self.cfg.indicator_inside {
+                    IndicatorInside::Hide => "nothing is drawn around the recorded area",
+                    IndicatorInside::Show => {
+                        "kept out of the video, but nvidia instant replay and some capture apps pause while it's visible"
+                    }
+                };
+                hint(ui, text, t3);
+            });
+        }
         let text = if self.cfg.draw_cursor { "shown in captures" } else { "hidden" };
         toggle_row(ui, look, "mouse cursor", &mut self.cfg.draw_cursor, text);
         toggle_row(ui, look, "when it stops", &mut self.cfg.open_trimmer, "open the trimmer");
@@ -160,6 +182,7 @@ impl SettingsApp {
             };
             hint(ui, text, t3);
         });
+
     }
 
     /// Click highlights and keystrokes: what's drawn over the video rather than how it's encoded.
@@ -185,7 +208,9 @@ impl SettingsApp {
             });
         });
         let clicks = self.cfg.click_highlights;
+        #[cfg(windows)]
         widgets::reveal(ui, Id::unique("overlays-in-video"), clicks || keys, |ui| self.in_the_video(ui, look, clicks, keys));
+        #[cfg(windows)]
         widgets::reveal(ui, Id::unique("overlays-off"), !clicks && !keys, |ui| {
             widgets::note_row(ui, look, "more options appear when click highlights or keystrokes are on");
         });
@@ -193,6 +218,7 @@ impl SettingsApp {
 
     /// One editable / burn in choice for both overlays; it sets clicks' and keystrokes' modes
     /// together. `clicks` and `keys` say which overlays are on.
+    #[cfg(windows)]
     fn in_the_video(&mut self, ui: &mut Ui, look: &Look, clicks: bool, keys: bool) {
         let t3 = look.p.t3;
         row(ui, look, "in the video", 7.0, |ui| {

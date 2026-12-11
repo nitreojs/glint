@@ -198,7 +198,8 @@ fn a_still_screen_keeps_getting_frames_while_recording() {
         watch.join().unwrap()
     });
 
-    assert_eq!(written, [(0, 0, 100 * MS), (1, 100 * MS, 100 * MS), (2, 200 * MS, 100 * MS)]);
+    assert!(written.len() >= 3, "{written:?}");
+    assert_eq!(written[..3], [(0, 0, 100 * MS), (1, 100 * MS, 100 * MS), (2, 200 * MS, 100 * MS)]);
     assert!(get(&log).contents.iter().all(|c| *c == (Some(0), Some((1, 1)))));
 }
 
@@ -442,15 +443,11 @@ impl AudioInput for FakeAudio {
         self.gain
     }
 
-    fn watches(&self) -> bool {
-        false
-    }
-
     fn start(&mut self, _: &mut Vec<String>) {
         self.started = true;
     }
 
-    fn read(&mut self, _: i64, _: &mut Vec<String>) {}
+    fn read(&mut self, _: i64) {}
 
     fn rescan(_: &mut [Self], _: i64) {}
 

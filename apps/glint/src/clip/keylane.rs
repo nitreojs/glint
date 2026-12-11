@@ -7,7 +7,7 @@ use glint_core::clip::math;
 use glint_core::record::keys::{self, Pill, Position, state_at};
 use glint_ui::widgets::{Look, anim, ease, medium, mix, sans, semibold};
 
-use super::clicklane::{Axis, Lane, STRIP_TIP, color32, shown_tip};
+use super::clicklane::{Axis, Lane, color32, shown_tip};
 use super::ClipApp;
 
 const MARK_W: f32 = 12.0;
@@ -69,7 +69,6 @@ impl ClipApp {
         let keys = self.edit.keys.clone()?;
         let p = look.p;
         let bg = ui.interact(lane, Id::unique("clip-keys-lane"), Sense::click_and_drag());
-        let bg = if on_strip { bg.on_hover_cursor(CursorIcon::Grab).on_hover_text(STRIP_TIP) } else { bg };
         bg.widget_info(|| WidgetInfo::labeled(Role::Group, true, "keys"));
         let marks: Vec<(usize, Response)> = (keys.list.iter().enumerate())
             .filter(|(_, k)| axis.shows(axis.x(k.at), k.at))
@@ -139,17 +138,12 @@ impl ClipApp {
             }
             self.key_focus = true;
         }
-        let mut takes_clip = None;
         if bg.drag_started()
             && let Some(o) = ui.input(|i| i.pointer.press_origin())
         {
-            if on_strip && !add {
-                takes_clip = Some(o.x);
-            } else {
-                let keep = if add { self.key_sel.clone() } else { Vec::new() };
-                self.key_drag = Some(KeyDrag::Box { from: axis.t(o.x), keep });
-                self.key_focus = true;
-            }
+            let keep = if add { self.key_sel.clone() } else { Vec::new() };
+            self.key_drag = Some(KeyDrag::Box { from: axis.t(o.x), keep });
+            self.key_focus = true;
         }
 
         let (down, at) = ui.input(|i| (i.pointer.any_down(), i.pointer.interact_pos()));
@@ -187,7 +181,7 @@ impl ClipApp {
             }
             self.key_drag = None;
         }
-        Some(Lane { rect: lane, chip, marks, id: Id::unique("clip-keys-fade"), takes_clip })
+        Some(Lane { rect: lane, chip, marks, id: Id::unique("clip-keys-fade") })
     }
 
     /// Paints `keys` in `lane`; the editor's clip's when the lane has its marks, which can be picked.

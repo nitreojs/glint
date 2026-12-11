@@ -1,3 +1,4 @@
+pub mod edit_history;
 pub mod clip;
 pub mod config;
 pub mod diagnostics;
@@ -7,6 +8,7 @@ pub mod geom;
 pub mod history;
 pub mod icon;
 pub mod log;
+pub mod markup;
 pub mod naming;
 pub mod paths;
 pub mod record;

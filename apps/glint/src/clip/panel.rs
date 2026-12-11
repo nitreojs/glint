@@ -439,8 +439,8 @@ impl ClipApp {
         ui.label(RichText::new("export").font(semibold(15.0)).color(p.t1));
         gap(ui);
 
-        let s = &mut self.saved.export;
         section(ui, look, Section::Output);
+        let s = &mut self.saved.export;
         let formats = [(Format::Video, "video"), (Format::Gif, "gif")];
         widgets::segmented(ui, look, &mut s.format, &formats, Some(width));
         gap(ui);
@@ -757,6 +757,7 @@ impl ClipApp {
             match &self.task {
                 Some(t) => t.cancel.store(true, Ordering::Relaxed),
                 None if self.upload.is_none() => self.save(),
+                #[cfg(windows)]
                 None => {}
             }
         }

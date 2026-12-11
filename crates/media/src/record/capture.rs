@@ -13,7 +13,7 @@ use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::core::Interface;
 
 use super::rotate::{Rotation, Rotator, surface_rect, texel_map};
-use super::win::{INFINITE, RING, adapter, create_device, hns, qpc, texture_desc};
+use super::win::{GpuPriority, INFINITE, RING, adapter, create_device, hns, qpc, texture_desc};
 use super::{Ctx, Params};
 use crate::rect::WinRect;
 
@@ -77,6 +77,7 @@ pub(super) struct Capture {
     free: Vec<usize>,
     meta: Vec<u32>,
     stats: CaptureStats,
+    _priority: GpuPriority,
 }
 
 // d3d11/dxgi objects are free-threaded; after the move only the capture thread touches them.
@@ -94,6 +95,7 @@ impl Capture {
                 return Err(format!("invalid capture region {r:?}"));
             }
             let adapter = adapter(first.adapter_idx)?;
+            let priority = GpuPriority::raise(&adapter);
             let (device, ctx) = create_device(&adapter, D3D11_CREATE_DEVICE_FLAG(0))?;
             let mut feeds = Vec::with_capacity(p.sources.len());
             let mut rates = Vec::with_capacity(p.sources.len());
@@ -168,6 +170,7 @@ impl Capture {
                 free: (0..RING).rev().collect(),
                 meta: Vec::new(),
                 stats: CaptureStats { dropped: 0, coalesced: 0 },
+                _priority: priority,
             })
         }
     }

@@ -16,8 +16,7 @@ const MARK_W: f32 = 12.0;
 const MENU_W: f32 = 180.0;
 const ITEM_H: f32 = 30.0;
 const HANDLE: f32 = 20.0;
-const HIDDEN: &str = "· hidden, not exported";
-pub(super) const STRIP_TIP: &str = "drag to move · shift-drag to pick several";
+pub(super) const HIDDEN: &str = "· hidden, not exported";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ClickDrag {
@@ -106,8 +105,6 @@ pub(super) struct Lane {
     pub(super) chip: Option<(Rect, Response)>,
     pub(super) marks: Vec<(usize, Response)>,
     pub(super) id: Id,
-    /// On the strip, a plain drag on the lane takes its clip, from this x.
-    pub(super) takes_clip: Option<f32>,
 }
 
 pub(super) fn color32(c: [f32; 4]) -> Color32 {
@@ -187,7 +184,6 @@ impl ClipApp {
         let clicks = self.edit.clicks.clone()?;
         let p = look.p;
         let bg = ui.interact(lane, Id::unique("clip-clicks-lane"), Sense::click_and_drag());
-        let bg = if on_strip { bg.on_hover_cursor(CursorIcon::Grab).on_hover_text(STRIP_TIP) } else { bg };
         bg.widget_info(|| WidgetInfo::labeled(Role::Group, true, "clicks"));
         let marks: Vec<(usize, Response)> = (clicks.list.iter().enumerate())
             .filter(|(_, c)| axis.shows(axis.x(c.down), c.down))
@@ -259,17 +255,12 @@ impl ClipApp {
             }
             self.click_focus = true;
         }
-        let mut takes_clip = None;
         if bg.drag_started()
             && let Some(o) = ui.input(|i| i.pointer.press_origin())
         {
-            if on_strip && !add {
-                takes_clip = Some(o.x);
-            } else {
-                let keep = if add { self.click_sel.clone() } else { Vec::new() };
-                self.click_drag = Some(ClickDrag::Box { from: axis.t(o.x), keep });
-                self.click_focus = true;
-            }
+            let keep = if add { self.click_sel.clone() } else { Vec::new() };
+            self.click_drag = Some(ClickDrag::Box { from: axis.t(o.x), keep });
+            self.click_focus = true;
         }
 
         let (down, at) = ui.input(|i| (i.pointer.any_down(), i.pointer.interact_pos()));
@@ -307,7 +298,7 @@ impl ClipApp {
             }
             self.click_drag = None;
         }
-        Some(Lane { rect: lane, chip, marks, id: Id::unique("clip-clicks-fade"), takes_clip })
+        Some(Lane { rect: lane, chip, marks, id: Id::unique("clip-clicks-fade") })
     }
 
     /// Paints `clicks` in `lane`; the editor's clip's when the lane has its marks, which can be picked.

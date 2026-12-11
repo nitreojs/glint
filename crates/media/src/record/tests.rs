@@ -28,7 +28,9 @@ use super::Params;
 use super::encoder::{Composer, sink_writer, video_config};
 use super::gpu::Gpu;
 use super::packets::{AacEncoder, MfVideoEncoder, Mp4Sink};
-use super::win::{INFINITE, RING, adapter, create_device, hns, qpc, texture_desc};
+use super::win::{
+    GpuPriority, INFINITE, RING, SCHEDULING_HIGH, adapter, create_device, hns, qpc, scheduling_class, texture_desc,
+};
 use crate::clip::media::{probe, still};
 use crate::rect::WinRect;
 
@@ -173,6 +175,21 @@ impl PacketSink for Bytes {
     fn finalize(&mut self) -> Result<(), String> {
         Ok(())
     }
+}
+
+#[test]
+fn recording_raises_gpu_priority_until_the_last_one_ends() {
+    let adapter = unsafe { adapter(0) }.unwrap();
+    let before = scheduling_class().unwrap();
+
+    let first = GpuPriority::raise(&adapter);
+    let second = GpuPriority::raise(&adapter);
+    drop(first);
+    let held = scheduling_class().unwrap();
+    drop(second);
+
+    assert_eq!(held, SCHEDULING_HIGH);
+    assert_eq!(scheduling_class().unwrap(), before);
 }
 
 #[test]
