@@ -94,7 +94,11 @@ fn pill_padded(ui: &mut Ui, look: &Look, text: &str, on: bool, padding: f32) -> 
     let fill = mix(p.field, p.acc.gamma_multiply(0.16), t);
     let ring = mix(mix(p.line2, p.line3, h), p.acc, t);
     ui.painter().rect(rect, 13, fill, Stroke::new(1.0, ring), StrokeKind::Inside);
-    ui.painter().galley(rect.center() - g.size() / 2.0, g, mix(p.t2, p.t1, t.max(h)));
+    let mut center = g.size() / 2.0;
+    if text.bytes().all(|b| b.is_ascii_lowercase() || b == b' ') {
+        center.y += 1.0;
+    }
+    ui.painter().galley(rect.center() - center, g, mix(p.t2, p.t1, t.max(h)));
     resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, text));
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }

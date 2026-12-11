@@ -277,6 +277,23 @@ fn the_export_panel_shows_only_the_rows_that_apply() {
 }
 
 #[test]
+fn size_pills_raise_lowercase_labels_one_pixel_and_keep_unit_labels_centered() {
+    let mut h = Harness::new(1);
+    h.click(h.at("size limit"));
+    let center = |label| {
+        let at = h.at(label);
+        h.rects.iter()
+            .find(|(r, _)| r.contains(at) && (r.height() - 26.0).abs() < 0.5)
+            .expect("size pill").0.center().y
+    };
+    for label in ["original", "compress", "size limit"] {
+        assert_eq!(h.rect_of(label).top(), h.rect_of("original").top());
+        assert!((h.at(label).y - (center(label) - 1.0)).abs() <= 0.5);
+    }
+    assert!((h.at("≤ 25 MB").y - center("≤ 25 MB")).abs() <= 0.5);
+}
+
+#[test]
 fn switching_from_quality_to_a_size_budget_restores_the_numeric_estimate() {
     let mut h = Harness::new(2);
     h.click(h.at("compress"));
