@@ -23,6 +23,7 @@ use glint_core::clip::compose::{self, ComposeJob};
 use glint_core::clip::edit::{Edit, MAX_VOLUME, TimedRange, Undo};
 use glint_core::clip::export::{self, Source};
 use glint_core::clip::export::Format;
+use glint_core::clip::glide::Glide;
 use glint_core::clip::index::Index;
 use glint_core::clip::info::{Info, Track};
 use glint_core::clip::keys::Keys;
@@ -172,6 +173,9 @@ pub(super) struct ProjectState {
     scrolling: Option<f32>,
     /// A drag on a clip, its sound or the empty tracks moving the playhead.
     scrubbing: bool,
+    playhead: Glide,
+    head_playing: bool,
+    play_pan: Option<Glide>,
     /// The project as the edge being dragged leaves it, drawn until it's let go.
     shown: Option<Project>,
     /// How much of the height the timeline was dragged to take; none is its usual height.
@@ -1201,9 +1205,31 @@ impl ClipApp {
             });
         }
         let last_start = extent - span.min(extent) / 10;
+        let active = playing || self.play == Play::Starting;
+        let outside = now_t > start + span || now_t < start;
+        let follow = (now_t - span / 10).clamp(0, last_start);
+        let jump_px = state.playhead.target().abs_diff(now_t) as f32 * area.width() / span as f32;
+        if active && !state.head_playing && jump_px >= 1.0 && glint_ui::widgets::motion() {
+            state.playhead.glide(now, now_t, true, ease);
+            if outside {
+                let mut pan = Glide::new(start);
+                pan.glide(now, follow, true, ease);
+                state.play_pan = Some(pan);
+            }
+        }
+        if !active || touched || pressed_at.is_some_and(|p| rect.contains(p)) {
+            state.play_pan = None;
+        }
         // playing past the view scrolls it along
-        if playing && (now_t > start + span || now_t < start) {
-            start = now_t - span / 10;
+        if let Some(pan) = &mut state.play_pan {
+            pan.follow(now, follow);
+            start = pan.at(now, ease);
+            if !pan.moving(now) {
+                state.play_pan = None;
+            }
+            touched = true;
+        } else if playing && outside {
+            start = follow;
             touched = true;
         }
         start = start.clamp(0, last_start);
@@ -2038,7 +2064,18 @@ impl ClipApp {
         }
 
         // the playhead, on the project's clock, with a handle on the ruler
-        let x = x_of(now_t);
+        if state.scrubbing || scrub.dragged() {
+            state.playhead.set(now_t);
+        } else if active {
+            state.playhead.follow(now, now_t);
+        } else if state.playhead.target() != now_t || state.head_playing {
+            state.playhead.set(now_t);
+        }
+        state.head_playing = active;
+        if state.playhead.moving(now) {
+            ctx.request_repaint();
+        }
+        let x = x_of(state.playhead.at(now, ease));
         if x >= area.left() - 1.0 && x <= area.right() + 1.0 {
             let top = ruler.bottom() - 8.0;
             lanes.vline(x, top..=area.bottom(), Stroke::new(2.0, p.t1));
@@ -2150,8 +2187,17 @@ impl ClipApp {
         }
         let open = clips.iter().find(|(_, c)| c.key == current).map(|(_, c)| (x_of(c.at), x_of(c.end())));
         let sound_head = (!rows.is_empty()).then_some(sound_head);
-        let under = Under { rect, area, adds, start, span, playhead: x_of(now_t), clicks: overlay_at.0, keys: overlay_at.1, sound_head, handles, open };
+        let under = Under { rect, area, adds, start, span, playhead: x, clicks: overlay_at.0, keys: overlay_at.1, sound_head, handles, open };
         self.strip_overlays(ui, look, &under);
+        if self.play == Play::Paused && self.engine.is_none() && ctx.input(|i| i.pointer.primary_clicked()) && glint_ui::widgets::motion()
+            && let Some(t) = self.project_time()
+            && t != now_t
+            && let Some(state) = &mut self.project
+        {
+            state.playhead.glide(now, t, true, ease);
+            state.head_playing = false;
+            ctx.request_repaint();
+        }
         self.strip_buttons(ui, look, &under);
         self.drag_sound_line(&ctx, look);
     }
@@ -2627,6 +2673,9 @@ fn new_state(edit: Edit, first: Media) -> Box<ProjectState> {
         focus: false,
         scrolling: None,
         scrubbing: false,
+        playhead: Glide::new(0),
+        head_playing: false,
+        play_pan: None,
         drawn: None,
         easing: None,
         shown: None,

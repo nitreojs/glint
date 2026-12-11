@@ -21,6 +21,18 @@ impl Glide {
         *self = Glide::new(t);
     }
 
+    pub fn target(&self) -> i64 {
+        self.to
+    }
+
+    pub fn follow(&mut self, now: f64, clock: i64) {
+        if self.moving(now) {
+            self.to = clock;
+        } else {
+            self.set(clock);
+        }
+    }
+
     pub fn glide(&mut self, now: f64, t: i64, motion: bool, ease: impl Fn(f32) -> f32) {
         if t == self.to && self.played.is_none() {
             return;

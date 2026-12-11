@@ -1709,6 +1709,150 @@ fn the_wheel_zooms_the_strip_around_the_pointer_and_shift_scrolls_it() {
     assert_eq!(h.strip_view(), None);
 }
 
+impl Harness {
+    fn strip_head(&self) -> f32 {
+        let ruler = self.widget("clip-strip-ruler");
+        self.lines.iter()
+            .find(|[a, b]| a.x == b.x && (a.y - (ruler.bottom() - 8.0)).abs() < 1.0 && b.y > ruler.bottom() + 10.0)
+            .expect("playhead from ruler across clip")[0].x
+    }
+}
+
+#[test]
+fn playback_from_either_trimmed_end_glides_into_the_running_clock() {
+    for leading in [true, false] {
+        let mut h = Harness::new(1);
+        h.app.strip_single = true;
+        h.settle();
+        let key = h.app.project.as_ref().unwrap().current_for_tests();
+        let block = h.widget(("clip-block", key));
+        let edge = if leading { block.left() + 2.0 } else { block.right() - 2.0 };
+        let fraction = if leading { 0.25 } else { 0.75 };
+        h.drag(pos2(edge, block.center().y), pos2(block.left() + block.width() * fraction, block.center().y));
+        let kept = h.widget(("clip-block", key));
+        let x = if leading { kept.left() - 30.0 } else { kept.right() + 30.0 };
+        h.click(pos2(x, kept.center().y));
+        assert!((h.strip_head() - x).abs() < 1.0);
+        let start = h.app.edit.range.start;
+        h.key(Key::Space, true);
+        h.key(Key::Space, false);
+        assert!(h.app.play == Play::Starting && h.app.pos == start);
+        h.app.play = Play::Running { at: Instant::now(), from: 0 };
+        h.app.pos += SECOND / 60;
+        h.frame(Vec::new());
+        if widgets::motion() {
+            assert!(if leading { x < h.strip_head() && h.strip_head() < kept.left() } else { kept.left() < h.strip_head() && h.strip_head() < x });
+        } else {
+            assert!((h.strip_head() - kept.left()).abs() < 1.0);
+        }
+        h.time += glint_core::clip::glide::GLIDE_SECS;
+        h.app.pos = start + SECOND / 8;
+        h.frame(Vec::new());
+        let expected = kept.left() + kept.width() * (SECOND / 8) as f32 / h.project_clip(0).len() as f32;
+        assert!((h.strip_head() - expected).abs() < 0.5);
+    }
+}
+
+#[test]
+fn a_subframe_jump_to_the_trimmed_start_glides_when_zoomed_in() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    let key = h.app.project.as_ref().unwrap().current_for_tests();
+    let block = h.widget(("clip-block", key));
+    h.drag(pos2(block.left() + 2.0, block.center().y), block.center());
+    let kept = h.widget(("clip-block", key));
+    h.wheel(kept.left_center(), 50.0);
+    let (left, span) = h.strip_view().unwrap();
+    let ruler = h.widget("clip-strip-ruler");
+    let x = |t| ruler.left() + (t - left) as f32 * ruler.width() / span as f32;
+    let start = h.project_clip(0).at;
+    let before = start - SECOND / 100;
+    assert!(start - before < h.app.frame_len() && x(start) - x(before) > 10.0);
+    h.click(pos2(x(before), ruler.center().y));
+    h.key(Key::Space, true);
+    h.key(Key::Space, false);
+    assert_eq!(h.app.pos, h.app.edit.range.start);
+    h.frame(Vec::new());
+    if widgets::motion() {
+        assert!(x(before) < h.strip_head() && h.strip_head() < x(start));
+    }
+    h.settle();
+    assert!((h.strip_head() - x(start)).abs() < 1.0);
+}
+
+#[test]
+fn playback_out_of_a_zoomed_trimmed_end_pans_with_the_playhead() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    let key = h.app.project.as_ref().unwrap().current_for_tests();
+    let block = h.widget(("clip-block", key));
+    h.drag(pos2(block.left() + 2.0, block.center().y), block.center());
+    h.wheel(pos2(block.left() + 4.0, block.center().y), 24.0);
+    let (left, span) = h.strip_view().unwrap();
+    let kept = h.project_clip(0).at;
+    assert!(left + span < kept);
+    h.click(block.center());
+    h.key(Key::Space, true);
+    h.key(Key::Space, false);
+    h.app.play = Play::Running { at: Instant::now(), from: 0 };
+    let ruler = h.widget("clip-strip-ruler");
+    for frame in 1..=9 {
+        h.app.pos += 16 * SECOND / 1000;
+        h.frame(Vec::new());
+        assert!(ruler.x_range().contains(h.strip_head()));
+        if frame == 1 && widgets::motion() {
+            let (during, width) = h.strip_view().unwrap();
+            assert!(left < during && during < kept - span / 10);
+            assert_eq!(width, span);
+        }
+    }
+    assert!((h.strip_head() - (ruler.left() + ruler.width() / 10.0)).abs() < 0.1 * ruler.width());
+}
+
+#[test]
+fn a_strip_click_seeks_at_once_but_only_the_drawn_playhead_glides() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    let ruler = h.widget("clip-strip-ruler");
+    let key = h.app.project.as_ref().unwrap().current_for_tests();
+    let block = h.widget(("clip-block", key));
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let at = |fraction| pos2(block.left() + fraction * block.width(), block.center().y);
+    let from = at(0.25);
+    let to = at(0.75);
+    h.click(from);
+    assert!((h.strip_head() - from.x).abs() < 1.0);
+    h.frame(vec![Event::PointerMoved(to), button(to, true)]);
+    h.frame(vec![button(to, false)]);
+    assert!((h.app.pos - 42 * SECOND * 3 / 4).abs() < SECOND / 10);
+    h.frame(Vec::new());
+    if widgets::motion() {
+        assert!(from.x < h.strip_head() && h.strip_head() < to.x);
+    } else {
+        assert!((h.strip_head() - to.x).abs() < 1.0);
+    }
+    h.time += glint_core::clip::glide::GLIDE_SECS;
+    h.frame(Vec::new());
+    assert!((h.strip_head() - to.x).abs() < 1.0);
+
+    let back = pos2(from.x, ruler.center().y);
+    h.frame(vec![Event::PointerMoved(back), button(back, true)]);
+    h.frame(vec![button(back, false)]);
+    h.frame(Vec::new());
+    if widgets::motion() {
+        assert!(from.x < h.strip_head() && h.strip_head() < to.x);
+    }
+    let drag = at(0.9);
+    h.frame(vec![Event::PointerMoved(from), button(from, true)]);
+    h.frame(vec![Event::PointerMoved(drag)]);
+    h.frame(Vec::new());
+    assert!((h.strip_head() - drag.x).abs() < 1.0, "scrubbing interrupts the glide");
+    h.frame(vec![button(drag, false)]);
+}
+
 #[test]
 fn the_ruler_moves_the_playhead_across_clips() {
     let mut h = Harness::new(1);
