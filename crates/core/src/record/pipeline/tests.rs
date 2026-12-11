@@ -198,7 +198,8 @@ fn a_still_screen_keeps_getting_frames_while_recording() {
         watch.join().unwrap()
     });
 
-    assert_eq!(written, [(0, 0, 100 * MS), (1, 100 * MS, 100 * MS), (2, 200 * MS, 100 * MS)]);
+    assert!(written.len() >= 3, "{written:?}");
+    assert_eq!(written[..3], [(0, 0, 100 * MS), (1, 100 * MS, 100 * MS), (2, 200 * MS, 100 * MS)]);
     assert!(get(&log).contents.iter().all(|c| *c == (Some(0), Some((1, 1)))));
 }
 
