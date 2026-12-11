@@ -56,7 +56,7 @@ use keylane::KeyDrag;
 use timeline::{Drag, Nudge, View};
 use wave::Waves;
 
-pub const CLIP_ARG: &str = "--clip";
+pub use crate::launch::CLIP_ARG;
 /// What the editor opens: dropped, picked, or given to `--clip`.
 #[cfg(windows)]
 pub const VIDEO_EXTS: [&str; 4] = ["mp4", "mov", "m4v", "mkv"];

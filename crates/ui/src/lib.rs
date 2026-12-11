@@ -6,6 +6,7 @@ pub mod capture;
 pub mod diagnostics;
 #[cfg(windows)]
 pub mod gallery;
+pub mod launch;
 pub mod naming;
 pub mod screenshot;
 pub mod settings;

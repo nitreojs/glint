@@ -8,13 +8,13 @@ pub mod gallery;
 mod indicator;
 #[cfg(windows)]
 mod picker;
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod menu;
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod output;
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod session;
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub mod platform;
 #[cfg(windows)]
 pub mod settings;
@@ -23,7 +23,7 @@ mod shot;
 #[cfg(windows)]
 mod upload;
 
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod launch;
 
 #[cfg(windows)]

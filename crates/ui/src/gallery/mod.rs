@@ -58,7 +58,7 @@ use textures::{Texture, Textures};
 use thumbs::{Done, Job, Pool};
 use view::Flip;
 
-pub const GALLERY_ARG: &str = "--gallery";
+pub use crate::launch::GALLERY_ARG;
 pub const BACKGROUND_EDITOR: &str = "GLINT_BACKGROUND_EDITOR";
 /// What starts an app's settings window.
 const SETTINGS_ARG: &str = "--settings";

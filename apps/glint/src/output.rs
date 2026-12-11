@@ -1,10 +1,8 @@
-#[cfg(windows)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use glint_core::config::{Config, ShotFormat};
 use glint_core::history::{self, Entry, Kind};
-#[cfg(windows)]
 use glint_core::log::log;
 use glint_core::naming::{self, Naming, Source, Subject};
 use glint_shell::time::date_time;
@@ -87,7 +85,6 @@ pub(crate) fn deliver<I: ScreenshotImage>(
     Ok(Delivered { copied: actions.copy, saved })
 }
 
-#[cfg(windows)]
 pub(crate) fn save_shot(
     bytes: &[u8],
     cfg: &Config,
@@ -111,7 +108,6 @@ fn file_name(cfg: &Config, kind: Kind, subject: Subject, ext: &str) -> String {
 
 /// A new file in the output folder named by the settings' pattern, never overwriting; the
 /// folders the pattern makes are created.
-#[cfg(windows)]
 pub(crate) fn unique_path(folder: impl FnOnce() -> PathBuf, cfg: &Config, kind: Kind, subject: Subject<'_>, ext: &str) -> PathBuf {
     let (date, time) = date_time();
     let named = naming::GLINT.expand(&cfg.file_name, &Naming { date: &date, time: &time, kind, subject });
@@ -125,7 +121,6 @@ pub(crate) fn unique_path(folder: impl FnOnce() -> PathBuf, cfg: &Config, kind: 
 }
 
 /// `path`, or `name_2.ext`, `name_3.ext`… next to it if it's taken.
-#[cfg(windows)]
 pub(crate) fn unused(path: PathBuf) -> PathBuf {
     if !path.exists() {
         return path;

@@ -1,8 +1,11 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use glint_ui::launch::{DIAGNOSTICS_ARG, GALLERY_ARG};
+
 pub const SETTINGS_ARG: &str = "--settings";
 pub const SETTINGS_TITLE: &str = "glint settings";
+pub const CLIP_ARG: &str = "--clip";
 
 pub enum Launch {
     Tray,
@@ -25,13 +28,13 @@ impl Launch {
         if args.iter().any(|arg| arg == SETTINGS_ARG) {
             return Self::Settings;
         }
-        if args.iter().any(|arg| arg == glint_ui::diagnostics::ARG) {
+        if args.iter().any(|arg| arg == DIAGNOSTICS_ARG) {
             return Self::Diagnostics;
         }
-        if let Some(path) = following(crate::clip::CLIP_ARG) {
+        if let Some(path) = following(CLIP_ARG) {
             return Self::Clip(path);
         }
-        if let Some(path) = following(glint_ui::gallery::GALLERY_ARG) {
+        if let Some(path) = following(GALLERY_ARG) {
             return Self::Gallery(path);
         }
         Self::Tray

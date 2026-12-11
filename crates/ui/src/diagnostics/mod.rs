@@ -30,7 +30,7 @@ use crate::theme;
 #[cfg(windows)]
 use crate::window;
 
-pub const ARG: &str = "--diagnostics";
+pub use crate::launch::DIAGNOSTICS_ARG as ARG;
 const ROW: f32 = 34.0;
 const SPLIT_WIDTH: f32 = 760.0;
 const RUNS: &[(&str, &str)] = &[("current run", ""), ("previous run", "")];
