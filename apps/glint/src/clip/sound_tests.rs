@@ -391,6 +391,126 @@ fn move_sound_to(h: &mut Harness, index: usize, row: &str) {
 }
 
 #[test]
+fn selecting_a_dashed_stretch_deletes_only_its_empty_track_across_clips() {
+    let mut h = Harness::new(1);
+    h.add_video("second.mp4", 10, 1);
+    h.click(h.at(tracks::ADD_EMPTY));
+    h.click(h.at(tracks::ADD_EMPTY));
+    let before = h.app.project.as_ref().unwrap().project_for_tests().clone();
+
+    assert_eq!(h.app.sound_names(), ["desktop", "empty", "empty 2"]);
+    assert_eq!(h.named_lanes("empty 2").len(), 2);
+
+    let first = h.project_clip(0).key;
+    h.click(h.widget(("clip-sound-block", first, 0_usize)).center());
+    h.click(h.widget(("clip-sound-block", first, 2_usize)).center());
+    h.key(Key::S, true);
+    h.key(Key::S, false);
+    h.key(Key::Delete, true);
+    h.key(Key::Delete, false);
+    h.settle();
+    let after = h.app.project.as_ref().unwrap().project_for_tests().clone();
+
+    assert_eq!(h.app.sound_names(), ["desktop", "empty"]);
+    assert_eq!(h.named_lanes("empty").len(), 2);
+    assert_eq!(after.clips().count(), 2);
+    for (id, clip) in after.clips() {
+        let mut expected = before.clip(id).unwrap().clone();
+        expected.edit.delete_lane(2);
+        assert_eq!(clip, &expected);
+    }
+
+    h.key(Key::Delete, true);
+    h.key(Key::Delete, false);
+    h.undo();
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &before);
+    h.redo();
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &after);
+
+    h.click(h.widget(("clip-sound-block", h.project_clip(1).key, 1_usize)).center());
+    h.key(Key::Backspace, true);
+    h.key(Key::Backspace, false);
+    h.settle();
+    assert_eq!(h.app.sound_names(), ["desktop"]);
+    assert!(h.app.multi());
+}
+
+#[test]
+fn leaving_an_empty_selection_never_redirects_delete_to_the_video() {
+    let mut h = Harness::new(1);
+    h.add_video("second.mp4", 10, 1);
+    h.click(h.at(tracks::ADD_EMPTY));
+    let first = h.project_clip(0).key;
+    let empty = |h: &Harness| h.widget(("clip-sound-block", first, 1_usize)).center();
+
+    h.click(empty(&h));
+    h.key(Key::Escape, true);
+    h.key(Key::Escape, false);
+    h.key(Key::Delete, true);
+    h.key(Key::Delete, false);
+    assert_eq!(h.named_lanes("empty").len(), 2);
+
+    h.click(empty(&h));
+    h.drag(h.at("empty"), h.at("desktop"));
+    h.key(Key::Delete, true);
+    h.key(Key::Delete, false);
+    assert_eq!(h.app.sound_names(), ["empty", "desktop"]);
+    assert!(h.app.multi());
+
+    h.click(h.widget(("clip-sound-block", first, 0_usize)).center());
+    h.undo();
+    h.undo();
+    h.key(Key::Delete, true);
+    h.key(Key::Delete, false);
+    assert_eq!(h.app.sound_names(), ["desktop"]);
+    assert!(h.app.multi());
+
+    h.click(h.widget(("clip-block", first)).center());
+    h.key(Key::Delete, true);
+    h.key(Key::Delete, false);
+    assert!(!h.app.multi());
+}
+
+#[test]
+fn an_empty_stretch_sharing_a_name_with_audio_deletes_only_the_silence() {
+    let mut h = Harness::new(0);
+    h.app.strip_single = true;
+    h.settle();
+    h.click(h.at(tracks::ADD_EMPTY));
+    h.add_video("second.mp4", 10, 1);
+    h.right_click(h.at("empty"));
+    h.click(h.at("rename"));
+    h.chord(Key::A, Modifiers::COMMAND, true);
+    h.frame(vec![Event::Text("desktop".into())]);
+    h.key(Key::Enter, true);
+    h.settle();
+    let second = h.project_clip(1);
+
+    h.click(h.widget(("clip-sound-block", h.project_clip(0).key, 0_usize)).center());
+    h.key(Key::Delete, true);
+    h.key(Key::Delete, false);
+    h.settle();
+
+    assert!(h.project_clip(0).edit.lanes.is_empty());
+    assert_eq!(h.project_clip(1), second);
+    assert_eq!(h.app.sound_names(), ["desktop"]);
+}
+
+#[test]
+fn a_numbered_empty_track_takes_the_dropped_sounds_name() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    added(&mut h, "bell", 0);
+    h.click(h.at(tracks::ADD_EMPTY));
+    h.click(h.at(tracks::ADD_EMPTY));
+    move_sound_to(&mut h, 0, "empty 2");
+
+    assert_eq!(h.app.sound_names(), ["desktop", "empty", "bell"]);
+    assert_eq!(h.lanes(), ["desktop", "empty"]);
+}
+
+#[test]
 fn moving_a_merged_sound_to_an_empty_row_replaces_every_placeholder_in_one_step() {
     let mut h = Harness::new(1);
     h.add_video("second.mp4", 10, 1);

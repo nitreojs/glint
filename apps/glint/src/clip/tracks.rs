@@ -24,7 +24,7 @@ use eframe::egui::{
 };
 use glint_core::clip::clicks::Clicks;
 use glint_core::clip::compose::{self, ComposeJob};
-use glint_core::clip::edit::{Edit, MAX_VOLUME, TimedRange, Undo};
+use glint_core::clip::edit::{EMPTY_TRACK, Edit, MAX_VOLUME, TimedRange, Undo};
 use glint_core::clip::export::{self, Source};
 use glint_core::clip::export::Format;
 use glint_core::clip::glide::Glide;
@@ -35,7 +35,7 @@ use glint_core::clip::math::{self, SECOND};
 use glint_core::clip::project::{Clip, ClipId, Project, SoundFades, crossfade_gain};
 use glint_ui::widgets::{Look, anim, ease, medium, mix, mono, sans, semibold};
 
-use self::sound::SoundDrag;
+use self::sound::{SoundDrag, SoundSelection};
 use super::clicklane::{Axis, Clock};
 use super::projectplay::{self, Engine};
 use super::timeline::{HEADER, MUTED, RENAME_W, SETTLE, UNGROUPED, View, WHEEL_PX, step_volume, volume_at, volume_line, volume_y};
@@ -172,7 +172,7 @@ pub(super) struct ProjectState {
     depth: (usize, usize),
     drag: Option<Dragging>,
     sound_drag: Option<SoundDrag>,
-    sound_selection: Option<u32>,
+    sound_selection: Option<SoundSelection>,
     edging: Option<Edging>,
     was_running: bool,
     /// The stretch of the project the strip was zoomed to (start, length); none fits the clips.
@@ -842,6 +842,11 @@ impl ClipApp {
     /// Ctrl+Z / Ctrl+Y on the project's own moves; false leaves the key to the clip's edit history.
     pub(super) fn project_history(&mut self, ctx: &egui::Context, undo: bool) -> bool {
         let Some(state) = &mut self.project else { return false };
+        if matches!(state.sound_selection, Some(SoundSelection::Empty(_))) {
+            state.sound_selection = None;
+            state.focus = false;
+        }
+
         let tag = if undo { state.done.last() } else { state.undone.last() }.copied();
         match tag {
             Some(Tag::Project) => {
@@ -1122,21 +1127,34 @@ impl ClipApp {
                     true
                 });
             }
-            RowAct::Delete => {
+            RowAct::Delete | RowAct::DeleteEmpty => {
                 self.select_timeline(None);
                 self.change_project(|pr| {
-                    pr.sound_order.retain(|row| row != &name);
-                    each_named(pr, &tracks, &name, |e, k, _| e.delete_lane(k))
+                    let mut keep_row = false;
+                    let changed = each_named(pr, &tracks, &name, |e, k, _| {
+                        if act == RowAct::DeleteEmpty && e.lanes[k].source.is_some() {
+                            keep_row = true;
+                            return false;
+                        }
+
+                        e.delete_lane(k)
+                    });
+
+                    if !keep_row {
+                        pr.sound_order.retain(|row| row != &name);
+                    }
+
+                    changed
                 });
             }
             RowAct::AddEmpty => {
+                let name = free_sound_name(EMPTY_TRACK, &self.sound_names());
                 self.change_project(|pr| {
-                    let ids: Vec<ClipId> = pr.clips().map(|(id, _)| id).collect();
-                    for id in ids {
-                        if let Some(c) = pr.clip_mut(id) {
-                            c.edit.add_empty();
-                        }
+                    for clip in pr.tracks.iter_mut().flat_map(|track| &mut track.clips) {
+                        let lane = clip.edit.add_empty();
+                        clip.edit.rename(lane, &name, &tracks[clip.source]);
                     }
+
                     true
                 });
             }
@@ -1398,7 +1416,7 @@ impl ClipApp {
         // focus: the strip has it from a press inside until a press anywhere else
         let pressed_at = ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.press_origin()).flatten());
         if let Some(at) = pressed_at {
-            state.focus = rect.contains(at);
+            state.focus = rect.contains(at) && state.row_menu.is_none();
             if !ruler.contains(at) {
                 state.sound_selection = None;
             }
@@ -1890,6 +1908,10 @@ impl ClipApp {
 
             (0..sound_count).find(|&j| sound_row(j).expand(GAP / 2.0).y_range().contains(pt.y))
         });
+        if pressed_at.is_some() && target.is_some() {
+            state.focus = false;
+        }
+
         let along = sound_drag.and_then(|drag| drag.along(target));
         let preview = sound_drag.filter(|_| along.is_none()).and_then(|drag| {
             let pt = pointer?;
@@ -1960,6 +1982,8 @@ impl ClipApp {
                 let resp = ui.interact(block, Id::unique(("clip-sound-block", c.key, k)), Sense::click_and_drag());
                 let resp = if over_header {
                     resp
+                } else if lane.source.is_none() {
+                    resp.on_hover_text("click to select · delete to remove the empty track")
                 } else if imported {
                     let resp = if shift { resp.on_hover_cursor(CursorIcon::Grab) } else { resp };
                     resp.on_hover_text("click to select · shift-drag to move · drag edges to trim · drag top corners to fade · right-click to silence")
@@ -1971,7 +1995,7 @@ impl ClipApp {
                     && let Some(pt) = pointer
                 {
                     if imported {
-                        sound_pick = Some(c.key);
+                        sound_pick = Some(SoundSelection::Imported(c.key));
                     }
                     if shift && imported {
                         let origin = ctx.input(|i| i.pointer.press_origin()).unwrap_or(pt);
@@ -1991,11 +2015,13 @@ impl ClipApp {
                 resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{} · {}", names[c.source], rows[j])));
                 let src_at = pointer.and_then(|pt| c.source_at(t_of(pt.x))).or_else(|| c.source_at(c.at));
                 if imported && resp.clicked() {
-                    sound_pick = Some(c.key);
+                    sound_pick = Some(SoundSelection::Imported(c.key));
                     scrub_to = pointer.map(|pt| t_of(pt.x));
                 } else if resp.clicked() {
                     pick = Some((c.key, src_at));
-                    if let (Some(track), Some(at)) = (lane.source, src_at) {
+                    if lane.source.is_none() {
+                        sound_pick = Some(SoundSelection::Empty(rows[j].clone()));
+                    } else if let (Some(track), Some(at)) = (lane.source, src_at) {
                         pick_sound = Some((track, at));
                     }
                 }
@@ -2012,6 +2038,9 @@ impl ClipApp {
                     // an empty track: a silent stretch, a dashed line through it
                     lanes.rect(block, CornerRadius::same(4), p.ctl.gamma_multiply(0.5), Stroke::new(1.0, p.line2), StrokeKind::Inside);
                     lanes.extend(Shape::dashed_line(&[pos2(block.left() + 4.0, r.center().y), pos2(block.right() - 4.0, r.center().y)], Stroke::new(1.0, p.t3), 4.0, 4.0));
+                    if matches!(&state.sound_selection, Some(SoundSelection::Empty(name)) if name == &rows[j]) {
+                        lanes.rect_stroke(block, 4, Stroke::new(1.5, p.acc), StrokeKind::Inside);
+                    }
                     continue;
                 };
                 let fade = if lane.muted { 0.38 } else { 1.0 };
@@ -2106,7 +2135,8 @@ impl ClipApp {
                     }
                 }
                 if imported {
-                    sound::edges(ui, look, &lanes, block, c.key, state.sound_selection == Some(c.key), &mut sound_drag);
+                    let selected = state.sound_selection == Some(SoundSelection::Imported(c.key));
+                    sound::edges(ui, look, &lanes, block, c.key, selected, &mut sound_drag);
                 }
             }
         }
@@ -2115,7 +2145,7 @@ impl ClipApp {
         if let Some(drag) = sound_drag {
             let cursor = match drag {
                 SoundDrag::Trim { key, .. } => {
-                    sound_pick = Some(key);
+                    sound_pick = Some(SoundSelection::Imported(key));
                     CursorIcon::ResizeHorizontal
                 }
                 SoundDrag::Move { .. } | SoundDrag::Linked { .. } => CursorIcon::Grabbing,
@@ -2275,10 +2305,11 @@ impl ClipApp {
         for (row, preview) in fade_rows {
             let header = (rows[row.row].as_str(), sound_row(row.row));
             let (picked, change) = row.handles(ui, look, &lanes, header, x_of, preview);
-            sound_pick = sound_pick.or(picked);
+            sound_pick = sound_pick.or(picked.map(SoundSelection::Imported));
             fade_change = fade_change.or(change);
         }
 
+        let picked_sound = sound_pick.is_some();
         if let Some(key) = sound_pick {
             state.sound_selection = Some(key);
         }
@@ -2520,7 +2551,7 @@ impl ClipApp {
             let span = (len + 2 * pad).max(MIN_SPAN);
             state.view = Some(((at - pad).clamp(0, (extent - span).max(0)), span));
         }
-        if sound_pick.is_some() || moving_sound {
+        if picked_sound || moving_sound {
             self.select_timeline(None);
             self.click_sel.clear();
             self.key_sel.clear();
@@ -3050,6 +3081,7 @@ enum RowAct {
     /// Next to the row of this name: above it when it's above, below when below.
     Move(String),
     Delete,
+    DeleteEmpty,
     Remember,
     AddEmpty,
 }

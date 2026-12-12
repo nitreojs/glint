@@ -5,8 +5,21 @@ use glint_ui::widgets::Look;
 
 use super::markers::Marker;
 use super::{
-    ClipApp, Dragging, EDGE_PX, Id, Media, Note, ProjectState, Sense, set_sound_order, snapped,
+    ClipApp, Dragging, EDGE_PX, Id, Media, Note, ProjectState, RowAct, Sense, set_sound_order, snapped,
 };
+
+#[derive(PartialEq)]
+pub(super) enum SoundSelection {
+    Imported(u32),
+    Empty(String),
+}
+
+fn default_empty_name(name: &str) -> bool {
+    name == EMPTY_TRACK
+        || name.split_once(' ').is_some_and(|(base, suffix)| {
+            base == EMPTY_TRACK && suffix.parse::<usize>().is_ok_and(|n| n >= 2)
+        })
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum SoundDrag {
@@ -78,7 +91,7 @@ impl RowMove {
             });
 
         let name = match target {
-            Some(name) if name != EMPTY_TRACK || imported => name.to_string(),
+            Some(name) if imported || !default_empty_name(name) => name.to_string(),
             _ if !shared => old.to_string(),
             _ => super::free_sound_name(audio.default_name(source), rows),
         };
@@ -285,8 +298,8 @@ impl ClipApp {
 
     pub(super) fn sound_keys(&mut self, ctx: &egui::Context) -> bool {
         let Some(state) = &self.project else { return false };
-        let Some(key) = state.sound_selection else { return false };
-        if state.project.sound(key).is_none() {
+        let Some(selection) = &state.sound_selection else { return false };
+        if let SoundSelection::Imported(key) = selection && state.project.sound(*key).is_none() {
             self.deselect_sound();
             return false;
         }
@@ -299,6 +312,18 @@ impl ClipApp {
         if !(split || duplicate || delete) {
             return false;
         }
+
+        let key = match selection {
+            SoundSelection::Imported(key) => *key,
+            SoundSelection::Empty(name) => {
+                if delete {
+                    self.row_action(name.clone(), RowAct::DeleteEmpty);
+                    self.deselect_sound();
+                }
+
+                return true;
+            }
+        };
 
         let time = self.project_time().unwrap_or(0);
         let min_len = self.frame_len();
@@ -321,7 +346,7 @@ impl ClipApp {
         if changed {
             self.pause();
             if let Some(state) = &mut self.project {
-                state.sound_selection = selected;
+                state.sound_selection = selected.map(SoundSelection::Imported);
                 state.focus = !delete;
             }
         } else if split {
