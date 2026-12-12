@@ -280,6 +280,12 @@ pub fn run(setup: Setup, host: impl Host + 'static, select: Option<PathBuf>) {
         .with_icon(egui::IconData { rgba: icon_rgba(64, setup.accent), width: 64, height: 64 });
     #[cfg(windows)]
     let viewport = viewport.with_decorations(false).with_transparent(window::transparent()).with_active(!window::quiet());
+    #[cfg(target_os = "macos")]
+    let viewport = if let Some([x, y, w, h]) = saved.rect {
+        viewport.with_position(pos2(x as f32, y as f32)).with_inner_size([w as f32, h as f32])
+    } else {
+        viewport
+    };
     let options = eframe::NativeOptions {
         viewport,
         centered: saved.rect.is_none(),
@@ -304,9 +310,16 @@ pub fn run(setup: Setup, host: impl Host + 'static, select: Option<PathBuf>) {
             if let (Some(h), Some(r)) = (hwnd, saved.rect) {
                 window::place(h, r);
             }
+            #[cfg(target_os = "macos")]
+            let ns_view = match cc.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::AppKit(h)) => Some(h.ns_view),
+                _ => None,
+            };
             let mut app = Gallery::new(cc, setup, Box::new(host), library, saved, saved_at, started)?;
             #[cfg(windows)]
             { app.hwnd = hwnd; }
+            #[cfg(target_os = "macos")]
+            { app.ns_view = ns_view; }
             app.select = select.as_deref().map(path_id);
             Ok(Box::new(app))
         }),
@@ -441,6 +454,8 @@ struct Gallery {
     host: Box<dyn Host>,
     #[cfg(windows)]
     hwnd: Option<HWND>,
+    #[cfg(target_os = "macos")]
+    ns_view: Option<std::ptr::NonNull<std::ffi::c_void>>,
     light: Option<bool>,
     keyboard: bool,
     saved: Saved,
@@ -534,6 +549,8 @@ impl Gallery {
             host,
             #[cfg(windows)]
             hwnd: None,
+            #[cfg(target_os = "macos")]
+            ns_view: None,
             light: None,
             keyboard: false,
             saved,
@@ -802,10 +819,20 @@ impl Gallery {
         }));
     }
 
+    #[cfg(target_os = "macos")]
+    fn copy(&mut self, id: u64, file: bool) {
+        let Some(item) = self.item(id) else { return };
+        match glint_shell::macos::media::copy_file(&item.path, item.kind == Kind::Shot && !file) {
+            Ok(()) => self.say("copied, paste it anywhere", None, false),
+            Err(error) => self.say(&format!("couldn't copy: {error}"), None, true),
+        }
+    }
 
     fn copy_link(&mut self, url: &str) {
         #[cfg(windows)]
         let result = clipboard::copy_text(self.hwnd, url);
+        #[cfg(target_os = "macos")]
+        let result = glint_shell::macos::media::copy_link(url);
         match result {
             Ok(()) => self.say("link copied", None, false),
             Err(e) => self.say(&format!("couldn't copy the link: {e}"), None, true),
@@ -839,6 +866,8 @@ impl Gallery {
             let moved = (now - press.at) * ctx.pixels_per_point();
             #[cfg(windows)]
             let started = drag::started(moved.x, moved.y, drag::threshold());
+            #[cfg(target_os = "macos")]
+            let started = moved.length_sq() >= 25.0 && self.ns_view.is_some();
             if started {
                 press.dragged = true;
                 self.drag = Some(*press);
@@ -864,6 +893,11 @@ impl Gallery {
             let image = self.drag_image(&item, press, ctx.pixels_per_point());
             drag::files(self.hwnd, std::slice::from_ref(&item.path), image.as_ref())
         };
+        #[cfg(target_os = "macos")]
+        let result = self.ns_view.map(|view| {
+            let size = press.on.size();
+            unsafe { glint_shell::macos::drag_file(view, &item.path, (size.x, size.y)) }
+        }).unwrap_or_else(|| Err("no native window for dragging".into()));
         if let Err(e) = result {
             log(&format!("gallery: can't drag {} out: {e}", item.path.display()));
             self.say(&format!("couldn't drag it out: {e}"), None, true);
@@ -1239,6 +1273,10 @@ impl eframe::App for Gallery {
         if let Some(r) = self.hwnd.and_then(window::placement) {
             self.saved.rect = Some(r);
         }
+        #[cfg(target_os = "macos")]
+        if let Some(rect) = ctx.input(|i| i.viewport().inner_rect) {
+            self.saved.rect = Some([rect.left() as i32, rect.top() as i32, rect.width() as i32, rect.height() as i32]);
+        }
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         if focused && !self.focused {
             self.library.refresh();
@@ -1268,6 +1306,8 @@ impl eframe::App for Gallery {
             }
             bar.bottom()
         };
+        #[cfg(target_os = "macos")]
+        let top = full.top();
         let tools = Rect::from_min_size(pos2(full.left(), top), vec2(full.width(), TOOL_H));
         self.toolbar(ui, &look, tools);
         let panel = Rect::from_min_max(pos2(full.left(), tools.bottom()), full.max);
@@ -1294,6 +1334,8 @@ pub(super) fn panel_corners(ctx: &egui::Context) -> egui::CornerRadius {
 fn window_radius(_ctx: &egui::Context) -> u8 {
     #[cfg(windows)]
     return window::radius(_ctx);
+    #[cfg(target_os = "macos")]
+    return 0;
 }
 
 #[cfg(test)]

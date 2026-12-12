@@ -11,8 +11,13 @@ pub(super) use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F as Paint
 #[cfg(windows)]
 pub(super) use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat as UiFont;
 
+#[cfg(target_os = "macos")]
+pub(super) use glint_shell::macos::graphics::{Canvas, Image, PaintColor, Painter, Surface, UiFont, ease_out, rgba};
+
 #[cfg(windows)]
 pub(super) const UI_FONT: &str = "Segoe UI";
+#[cfg(target_os = "macos")]
+pub(super) const UI_FONT: &str = "Helvetica Neue";
 
 #[derive(Clone, Copy)]
 #[repr(u32)]
@@ -55,6 +60,11 @@ pub(super) fn double_click_time() -> Duration {
     Duration::from_millis(unsafe { GetDoubleClickTime() }.into())
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn double_click_time() -> Duration {
+    glint_shell::macos::graphics::double_click_time()
+}
+
 pub(super) fn ring(outer: Rect, inner: Rect) -> [Rect; 4] {
     let rect = |x, y, right, bottom| Rect { x, y, w: right - x, h: bottom - y };
     [
@@ -80,6 +90,9 @@ pub(super) fn copy_text(text: &str) -> Result<(), String> {
     glint_shell::clipboard::copy_text(None, text)
 }
 
+#[cfg(all(target_os = "macos", not(test)))]
+pub(super) use glint_shell::macos::graphics::{copy_text, read_picture, read_text};
+
 #[cfg(windows)]
 pub(super) fn copy_area(out: &mut Surface, src: &Surface, at: (i32, i32), from: Rect) {
     use windows::Win32::Graphics::Gdi::{BitBlt, GdiFlush, SRCCOPY};
@@ -99,3 +112,6 @@ pub(super) fn draw_area(
     unsafe { let _ = GdiFlush(); }
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+pub(super) use glint_shell::macos::graphics::{copy_area, draw_area};

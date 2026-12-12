@@ -11,9 +11,9 @@ pub fn parse_hotkey(s: &str) -> Result<(u32, u32), String> {
         let p = part.to_ascii_lowercase();
         let m = match p.as_str() {
             "ctrl" | "control" => MOD_CONTROL,
-            "alt" => MOD_ALT,
+            "alt" | "option" => MOD_ALT,
             "shift" => MOD_SHIFT,
-            "win" | "windows" | "super" => MOD_WIN,
+            "win" | "windows" | "super" | "cmd" | "command" => MOD_WIN,
             _ => 0,
         };
         if m != 0 {

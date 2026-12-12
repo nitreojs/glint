@@ -12,7 +12,14 @@ pub fn app_dir_for(app: &str) -> PathBuf {
     dir
 }
 
-/// `%APPDATA%`, where each app keeps its folder.
+/// `%APPDATA%` on Windows or `~/Library/Application Support` on macOS, where each app keeps its folder.
 pub fn appdata() -> PathBuf {
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+    if let Some(dir) = std::env::var_os("APPDATA") {
+        return PathBuf::from(dir);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::home_dir() {
+        return home.join("Library/Application Support");
+    }
+    std::env::temp_dir()
 }

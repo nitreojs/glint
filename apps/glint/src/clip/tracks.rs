@@ -9,6 +9,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::thread::JoinHandle;
@@ -199,6 +201,13 @@ pub(super) struct ProjectState {
     stills: Vec<SourceStills>,
 }
 
+#[cfg(target_os = "macos")]
+impl ProjectState {
+    pub(super) fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.sources.iter().map(|media| media.path.as_path())
+    }
+}
+
 /// A video being read to add to the project.
 pub(super) struct Adding(pub(super) JoinHandle<Opened>);
 
@@ -255,38 +264,38 @@ impl ProjectState {
         usize::from(first.is_some())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn project_for_tests(&self) -> &Project {
         &self.project
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn project_mut_for_tests(&mut self) -> &mut Project {
         &mut self.project
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn current_for_tests(&self) -> u32 {
         self.current
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn tracks_for_tests(&self, source: usize) -> Vec<Track> {
         self.sources[source].info.tracks.clone()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn view_for_tests(&self) -> Option<(i64, i64)> {
         self.view
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     /// Each source: whether its frames were asked for, and how many have come.
     pub(super) fn stills_for_tests(&self) -> Vec<(bool, usize)> {
         self.stills.iter().map(|s| (s.job.is_some(), s.frames.len())).collect()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn add_still_for_tests(&mut self, ctx: &egui::Context, source: usize, t: i64, image: ColorImage) {
         self.take_still(ctx, source, t, image);
     }
@@ -764,7 +773,10 @@ impl ClipApp {
             c.edit = self.edit.clone();
         }
         let sources: Vec<Source> = (0..state.sources.len()).map(|i| state.source(i)).collect();
-        compose::plan(&project, &self.saved.export, &sources)
+        #[cfg(windows)]
+        return compose::plan(&project, &self.saved.export, &sources);
+        #[cfg(target_os = "macos")]
+        compose::plan_with(&project, &self.saved.export, &sources, export::CompressionMode::Bitrate)
     }
 
     /// The estimate under the export options for several videos: in place of the single video's.
@@ -817,11 +829,22 @@ impl ClipApp {
             Some(d) => math::unique_sibling(d, ".part", "mp4"),
             None => math::unique_sibling(&first, "_edit", "mp4"),
         };
+        #[cfg(target_os = "macos")]
+        let suggested = first.with_file_name(format!("{}_edit.mp4", first.file_stem().unwrap_or_default().to_string_lossy()));
+        #[cfg(target_os = "macos")]
+        let scratch = match super::stage_export(dest.as_deref().unwrap_or(&suggested)) {
+            Ok(scratch) => scratch,
+            Err(error) => return self.toast(Note::Failed(error)),
+        };
+        #[cfg(target_os = "macos")]
+        let out = scratch.path().join("clip.mp4");
         self.pause();
         let permille = Arc::new(AtomicU32::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         let (dst, effort) = (out.clone(), self.effort);
         let (pm, c) = (permille.clone(), cancel.clone());
+        #[cfg(target_os = "macos")]
+        let sources = srcs.clone();
         let thread = std::thread::spawn(move || {
             let p = Progress { permille: &pm, cancel: &c };
             backend::export_project(&srcs, &infos, &job, &dst, effort, &p)
@@ -829,6 +852,12 @@ impl ClipApp {
         self.toast = None;
         self.task = Some(Task {
             out, dest, then, copy: false, edit: None, before: None, permille, cancel, thread: Some(thread),
+            #[cfg(target_os = "macos")]
+            _scratch: scratch,
+            #[cfg(target_os = "macos")]
+            sources,
+            #[cfg(target_os = "macos")]
+            suggested,
         });
     }
 

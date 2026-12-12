@@ -47,3 +47,6 @@ pub mod tray;
 pub mod update;
 #[cfg(windows)]
 pub mod window;
+
+#[cfg(target_os = "macos")]
+pub mod macos;

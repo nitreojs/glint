@@ -11,6 +11,10 @@ pub(super) use super::native::UI_FONT;
 mod windows;
 #[cfg(windows)]
 pub(super) use self::windows::Typesetter;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(super) use self::macos::Typesetter;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub(super) enum Align {

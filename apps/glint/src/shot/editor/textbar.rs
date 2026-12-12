@@ -193,7 +193,7 @@ impl Editor {
     }
 
     /// The font list shows rows whose families are still loading (or none yet).
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn fonts_pending(&self) -> bool {
         self.font_list().is_some_and(|l| l.loading || l.rows.iter().any(|r| fonts::ready(r.3).is_none()))
     }

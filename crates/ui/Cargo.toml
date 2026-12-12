@@ -6,16 +6,19 @@ repository.workspace = true
 
 [dependencies]
 eframe.workspace = true
-gif.workspace = true
 glint-core.workspace = true
 glint-shell.workspace = true
-raw-window-handle.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+gif.workspace = true
+raw-window-handle.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 glint-media.workspace = true
 windows.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { workspace = true, features = ["x11"] }

@@ -183,7 +183,7 @@ impl Waves {
         Self::launch(path, streams, duration, sections, true, ctx)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn start_sections(
         path: PathBuf,
         streams: Vec<u32>,
@@ -245,6 +245,8 @@ impl Waves {
                 }
                 complete
             };
+            #[cfg(target_os = "macos")]
+            let complete = run_native(&path, &streams, duration, sections, &emit, &stop, &ctx);
             if complete && !stop.load(Ordering::Relaxed)
                 && let (Some(cache), Some(saved)) = (cache, saved)
             {
@@ -466,6 +468,59 @@ fn run(
     }
 
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn run_native(
+    path: &Path,
+    streams: &[u32],
+    duration: i64,
+    sections: i64,
+    emit: &(impl Fn(Chunk) + Sync),
+    stop: &AtomicBool,
+    ctx: &egui::Context,
+) -> bool {
+    let buckets = duration / BUCKET;
+    let failed = AtomicBool::new(false);
+    thread::scope(|scope| {
+        for section in 0..sections {
+            let start = buckets * section / sections * BUCKET;
+            let end = if section + 1 == sections { duration } else { buckets * (section + 1) / sections * BUCKET };
+            let failed = &failed;
+            scope.spawn(move || {
+                let range = start..end;
+                let mut shown = Instant::now();
+                for (track, &stream) in streams.iter().enumerate() {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let mut peaks = Peaks::default();
+                    let read = glint_shell::macos::clip::read_pcm(path, stream, range.clone(), |ts, rate, channels, samples| {
+                        if stop.load(Ordering::Relaxed) {
+                            return false;
+                        }
+                        let done = peaks.push(ts, rate, channels, samples, &range);
+                        if let Some((at, peaks)) = peaks.take(false) {
+                            emit(Chunk { track, at, peaks });
+                        }
+                        if shown.elapsed() > Duration::from_millis(60) {
+                            ctx.request_repaint();
+                            shown = Instant::now();
+                        }
+                        !done
+                    });
+                    if let Some((at, peaks)) = peaks.take(true) {
+                        emit(Chunk { track, at, peaks });
+                    }
+                    if let Err(error) = read {
+                        failed.store(true, Ordering::Relaxed);
+                        log(&format!("clip: waveform of stream {stream}: {error}"));
+                    }
+                }
+            });
+        }
+    });
+    !failed.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]
