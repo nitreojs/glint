@@ -49,12 +49,16 @@ impl Gains {
         }
     }
 
-    fn update(&self, player: &NativeAudio, pieces: &[TimedRange], applied: &mut Option<u64>) {
+    fn update(
+        &self, pieces: &[TimedRange], applied: &mut Option<u64>,
+        mix: impl FnOnce(&[TimedRange], &[TrackMix]) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
         let (revision, tracks) = &*self.tracks.lock().unwrap();
         if *applied != Some(*revision) {
-            player.mix(pieces, tracks);
+            mix(pieces, tracks)?;
             *applied = Some(*revision);
         }
+        Ok(())
     }
 
     fn volume(&self) -> f32 {
@@ -106,15 +110,19 @@ impl Audio {
                         ready = result.is_ok();
                         prepared = pieces;
                         applied = None;
-                        if ready {
-                            gain.update(&player, &prepared, &mut applied);
-                        }
                         if let Err(error) = result {
                             log(&format!("clip: preparing audio: {error}"));
                         }
                         *shared.lock().unwrap() = (id, if ready { Clock::Waiting } else { Clock::Wall });
                     }
                     Ok(Command::Play(id)) if id == epoch && ready => {
+                        if let Err(error) = gain.update(&prepared, &mut applied, |pieces, tracks| player.mix(pieces, tracks)) {
+                            log(&format!("clip: {error}"));
+                            player.play(false);
+                            playing = false;
+                            *shared.lock().unwrap() = (epoch, Clock::Wall);
+                            continue;
+                        }
                         player.volume(gain.volume());
                         player.play(true);
                         playing = true;
@@ -128,7 +136,13 @@ impl Audio {
                     Err(RecvTimeoutError::Timeout) => {}
                 }
                 if playing {
-                    gain.update(&player, &prepared, &mut applied);
+                    if let Err(error) = gain.update(&prepared, &mut applied, |pieces, tracks| player.mix(pieces, tracks)) {
+                        log(&format!("clip: {error}"));
+                        player.play(false);
+                        playing = false;
+                        *shared.lock().unwrap() = (epoch, Clock::Wall);
+                        continue;
+                    }
                     let volume = gain.volume();
                     if volume != last_volume {
                         player.volume(volume);
@@ -162,5 +176,23 @@ impl Audio {
     pub(crate) fn clock(&self, epoch: u64) -> Clock {
         let Ok(clock) = self.clock.lock() else { return Clock::Wall };
         if clock.0 == epoch || matches!(clock.1, Clock::Wall) { clock.1 } else { Clock::Waiting }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_mix_is_not_marked_applied_or_skipped_on_retry() {
+        let gain = Gains { volume: AtomicU32::new(1.0_f32.to_bits()), tracks: Mutex::new((2, vec![(0.0, Arc::default()), (2.0, Arc::default())])) };
+        let mut applied = Some(1);
+        assert!(gain.update(&[], &mut applied, |_, _| Err("tap setup failed")).is_err());
+        assert_eq!(applied, Some(1));
+        gain.update(&[], &mut applied, |_, tracks| {
+            assert_eq!((tracks[0].0, tracks[1].0), (0.0, 2.0));
+            Ok(())
+        }).unwrap();
+        assert_eq!(applied, Some(2));
     }
 }

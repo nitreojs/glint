@@ -172,6 +172,7 @@ unsafe extern "C" {
     fn glint_mac_set_menu(items: *const MenuItem, count: usize);
     fn glint_mac_set_recent(items: *const File, count: usize);
     fn glint_mac_finish_quit();
+    fn glint_mac_uploads_finished();
     fn glint_mac_message(title: *const c_char, message: *const c_char);
     fn glint_mac_status(message: *const c_char);
     fn glint_mac_shot(action: Action, options: ShotOptions,
@@ -265,6 +266,10 @@ pub fn set_recent<'a>(items: impl IntoIterator<Item = (&'a str, Recent<'a>)>) {
 
 pub fn finish_quit() {
     unsafe { glint_mac_finish_quit() }
+}
+
+pub fn uploads_finished() {
+    unsafe { glint_mac_uploads_finished() }
 }
 
 pub fn message(title: &str, message: &str) {

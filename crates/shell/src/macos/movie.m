@@ -216,35 +216,45 @@ static CGImageRef key_badge(NSString *label, CGFloat scale) {
         } else {
             if (CMTIME_IS_VALID(self.origin)) self.suspended = CMTimeAdd(self.suspended, CMTimeSubtract(now, self.pauseStart));
             self.resumedAt = now;
+            // Idle samples after resume may only repeat video captured after resume.
+            if (self.lastVideo) CFRelease(self.lastVideo);
+            self.lastVideo = NULL;
         }
     });
 }
 
+- (void)refreshVideo:(CMSampleBufferRef)sample from:(SCStream *)stream {
+    CFRetain(sample);
+    dispatch_async(self.queue, ^{
+        if (!self.lastVideo) [self stream:stream didOutputSampleBuffer:sample ofType:SCStreamOutputTypeScreen];
+        CFRelease(sample);
+    });
+}
+
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
-    if (self.ending || !CMSampleBufferDataIsReady(sample)) return;
+    if (self.ending || self.paused || !CMSampleBufferDataIsReady(sample)) return;
     CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample);
     if (!CMTIME_IS_NUMERIC(pts) || (CMTIME_IS_VALID(self.resumedAt) && CMTimeCompare(pts, self.resumedAt) < 0)) return;
     CMSampleBufferRef source = sample;
     if (type == SCStreamOutputTypeScreen) {
-        if (CMSampleBufferGetImageBuffer(sample)) {
+        CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, false);
+        NSDictionary *frame = attachments && CFArrayGetCount(attachments)
+            ? (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0) : nil;
+        NSNumber *status = frame[SCStreamFrameInfoStatus];
+        if (CMSampleBufferGetImageBuffer(sample)
+            && (!status || status.integerValue == SCFrameStatusComplete || status.integerValue == SCFrameStatusStarted)) {
             if (self.lastVideo && CMTimeCompare(pts, CMSampleBufferGetPresentationTimeStamp(self.lastVideo)) <= 0) return;
             if (self.lastVideo) CFRelease(self.lastVideo);
             self.lastVideo = (CMSampleBufferRef)CFRetain(sample);
-        } else if (self.lastVideo) {
-            CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, false);
-            NSDictionary *frame = attachments && CFArrayGetCount(attachments)
-                ? (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0) : nil;
-            NSNumber *status = frame[SCStreamFrameInfoStatus];
-            if (!status || status.integerValue != SCFrameStatusIdle) return;
+        } else if (self.lastVideo && status && status.integerValue == SCFrameStatusIdle) {
             source = self.lastVideo;
         } else {
             return;
         }
     }
-    // Keep the latest screen frame during a pause so an idle frame on resume uses the updated screen.
-    if (self.paused) return;
     if (!CMTIME_IS_VALID(self.origin)) {
-        if (type != SCStreamOutputTypeScreen || ![self.writer startWriting]) return;
+        if (type != SCStreamOutputTypeScreen || self.writer.status != AVAssetWriterStatusUnknown
+            || ![self.writer startWriting]) return;
         self.origin = pts;
         [self.writer startSessionAtSourceTime:kCMTimeZero];
     }

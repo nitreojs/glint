@@ -12,6 +12,7 @@ typedef void (^GlintMovieFinished)(NSString *error, uint32_t duration);
 - (BOOL)attachAudio:(SCStream *)stream name:(NSString *)name error:(NSError **)error;
 - (void)key:(NSString *)key;
 - (void)pause:(BOOL)pause;
+- (void)refreshVideo:(CMSampleBufferRef)sample from:(SCStream *)stream;
 - (void)finish:(GlintMovieFinished)done;
 - (void)discard;
 @end

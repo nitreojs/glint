@@ -45,12 +45,29 @@ jobs:
         run: |
           xcrun clang -x objective-c -fobjc-arc -fblocks -mmacosx-version-min=15.2 \
             -Wall -Wextra -Werror -fsyntax-only crates/shell/src/macos/*.m
-      - name: test macos gallery
+      - name: test glint and gallery on macos
         if: runner.os == 'macOS'
         env:
           MACOSX_DEPLOYMENT_TARGET: '15.2'
         run: |
+          cargo test -p glint --lib --locked
+          cargo test -p glint-shell --lib --locked
           cargo test -p glint-ui --lib --locked gallery::
+      - name: test native macos pause and audio preview
+        if: runner.os == 'macOS'
+        run: |
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          xcrun clang -fobjc-arc -fblocks -mmacosx-version-min=15.2 -Wall -Wextra -Werror \
+            crates/shell/tests/macos/recording_pause.m -framework AppKit -framework AVFoundation \
+            -framework AudioToolbox -framework CoreImage -framework CoreMedia -framework CoreText \
+            -framework CoreVideo -framework ScreenCaptureKit -o "$dir/test"
+          "$dir/test" "$dir/pause.mp4"
+          xcrun clang -fobjc-arc -fblocks -mmacosx-version-min=15.2 -Wall -Wextra -Werror \
+            crates/shell/tests/macos/preview_mix.m -framework AppKit -framework AVFoundation \
+            -framework CoreImage -framework CoreMedia -framework CoreVideo -framework ImageIO \
+            -framework MediaToolbox -framework UniformTypeIdentifiers -framework VideoToolbox -o "$dir/mix"
+          "$dir/mix"
       - name: build macos app bundle
         if: runner.os == 'macOS'
         run: ./tools/macos-app.sh

@@ -19,6 +19,14 @@ static NSString *hotkeyHints[GLINT_HOTKEY_COUNT];
 static EventHandlerRef hotkeyHandler;
 static const OSType signature = 'glnt';
 
+static void post_action(GlintAction action) {
+    CFRunLoopRef runLoop = CFRunLoopGetMain();
+    CFRunLoopPerformBlock(runLoop, (__bridge CFArrayRef)@[NSDefaultRunLoopMode, NSModalPanelRunLoopMode], ^{
+        if (app) app.handler(app.context, action, NULL);
+    });
+    CFRunLoopWakeUp(runLoop);
+}
+
 static OSStatus hotkey_event(__unused EventHandlerCallRef next, EventRef event, __unused void *data) {
     EventHotKeyID key;
     OSStatus result = GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof(key), NULL, &key);
@@ -76,7 +84,7 @@ static OSStatus hotkey_event(__unused EventHandlerCallRef next, EventRef event, 
         glint_mac_message("glint", "finish or cancel the current capture before quitting.");
         return NSTerminateCancel;
     }
-    dispatch_async(dispatch_get_main_queue(), ^{ self.handler(self.context, GlintQuit, NULL); });
+    post_action(GlintQuit);
     return NSTerminateLater;
 }
 
@@ -180,7 +188,11 @@ void glint_mac_set_recent(const GlintRecentItem *items, size_t count) {
 }
 
 void glint_mac_finish_quit(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{ [NSApp replyToApplicationShouldTerminate:YES]; });
+    [NSApp replyToApplicationShouldTerminate:YES];
+}
+
+void glint_mac_uploads_finished(void) {
+    post_action(GlintReload);
 }
 
 void glint_mac_message(const char *title, const char *message) {

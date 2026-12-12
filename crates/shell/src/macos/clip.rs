@@ -8,6 +8,7 @@ use glint_core::clip::edit::{GainRange, TimedRange, gain};
 use glint_core::clip::export::{GifJob, Video};
 use glint_core::clip::math::Range;
 use glint_core::clip::info::{Info, Track};
+use glint_core::clip::project::fade_level;
 use glint_core::record::Codec;
 
 use super::{message_text, path_string};
@@ -46,7 +47,7 @@ unsafe extern "C" {
     fn glint_clip_audio(path: *const c_char) -> *mut c_void;
     fn glint_clip_prepare_audio(player: *mut c_void, spans: *const Span, count: usize,
         streams: *const u32, audio_count: usize, error: Error, ctx: *mut c_void) -> bool;
-    fn glint_clip_audio_mix(player: *mut c_void, tracks: *const NativeSound, count: usize);
+    fn glint_clip_audio_mix(player: *mut c_void, tracks: *const NativeSound, count: usize) -> bool;
     fn glint_clip_audio_play(player: *mut c_void, play: bool);
     fn glint_clip_audio_volume(player: *mut c_void, volume: f32);
     fn glint_clip_audio_clock(player: *mut c_void) -> i64;
@@ -243,12 +244,13 @@ struct NativeProject {
 }
 
 fn mix_gains(ranges: &[TimedRange], gains: &[GainRange], base: f32, at: i64, fades: (i64, i64)) -> Vec<NativeGain> {
-    let len = ranges.iter().map(|piece| piece.len()).sum::<i64>();
-    let fade = |t: i64| {
-        let incoming = if fades.0 > 0 { ((t - at) as f32 / fades.0 as f32).clamp(0.0, 1.0) } else { 1.0 };
-        let outgoing = if fades.1 > 0 { ((at + len - t) as f32 / fades.1 as f32).clamp(0.0, 1.0) } else { 1.0 };
-        incoming.min(outgoing)
-    };
+    const FADE_STEPS: i128 = 16;
+    let end = at + ranges.iter().map(|piece| piece.len()).sum::<i64>();
+    let fade = |t| fade_level(Range { start: at, end }, fades, t);
+    let fade_points: Vec<_> = [(at, fades.0), (end - fades.1, fades.1)].into_iter().filter(|&(_, len)| len > 0)
+        // AVFoundation's ramps are linear. Sample the shared equal-power curve at each step.
+        .flat_map(|(start, len)| (0..=FADE_STEPS).map(move |i| start + (i128::from(len) * i / FADE_STEPS) as i64))
+        .collect();
     let mut result = Vec::new();
     let mut cursor = at;
     for piece in ranges {
@@ -264,9 +266,10 @@ fn mix_gains(ranges: &[TimedRange], gains: &[GainRange], base: f32, at: i64, fad
             let level = base * gains.iter().find(|g| g.range.start <= edge[0] && edge[0] < g.range.end)
                 .map_or(1.0, |g| if g.muted { 0.0 } else { gain(g.volume) });
             let mut times = vec![start, end];
-            times.extend([at + fades.0, at + len - fades.1].into_iter().filter(|t| start < *t && *t < end));
+            times.extend(fade_points.iter().copied().filter(|t| start < *t && *t < end));
             times.sort_unstable();
-            result.extend(times.windows(2).filter(|time| time[0] < time[1]).map(|time| NativeGain {
+            times.dedup();
+            result.extend(times.windows(2).map(|time| NativeGain {
                 start: time[0], end: time[1], from: level * fade(time[0]), to: level * fade(time[1]),
             }));
         }
@@ -394,12 +397,13 @@ impl Audio {
         ctx.check(ok, "couldn't prepare audio")
     }
 
-    pub fn mix(&self, ranges: &[TimedRange], tracks: &[(f32, std::sync::Arc<[GainRange]>)]) {
+    pub fn mix(&self, ranges: &[TimedRange], tracks: &[(f32, std::sync::Arc<[GainRange]>)]) -> Result<(), &'static str> {
         let gains: Vec<_> = tracks.iter().map(|(volume, gains)| mix_gains(ranges, gains, *volume, 0, (0, 0))).collect();
         let sounds: Vec<_> = gains.iter().map(|gain| NativeSound {
             stream: 0, output: 0, gain: gain.as_ptr(), gain_count: gain.len(),
         }).collect();
-        unsafe { glint_clip_audio_mix(self.0.as_ptr(), sounds.as_ptr(), sounds.len()) };
+        unsafe { glint_clip_audio_mix(self.0.as_ptr(), sounds.as_ptr(), sounds.len()) }
+            .then_some(()).ok_or("couldn't configure audio gain for preview")
     }
 
     pub fn play(&self, play: bool) {
@@ -444,4 +448,31 @@ pub fn dialog(path: Option<&Path>, save: bool, gif: bool) -> Option<PathBuf> {
             ptr::from_mut(&mut result).cast())
     };
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glint_core::clip::edit::Speed;
+    use glint_core::clip::math::SECOND;
+
+    #[test]
+    fn equal_power_export_ramps_keep_two_tones_at_the_same_level() {
+        let piece = TimedRange { range: Range { start: 0, end: 2 * SECOND }, speed: Speed::NORMAL };
+        let outgoing = mix_gains(&[piece], &[], 1.0, 0, (0, SECOND));
+        let incoming = mix_gains(&[piece], &[], 1.0, SECOND, (SECOND, 0));
+        let at = |ramps: &[NativeGain], t: i64| {
+            let ramp = ramps.iter().find(|ramp| ramp.start <= t && t < ramp.end).unwrap();
+            let fraction = (t - ramp.start) as f32 / (ramp.end - ramp.start) as f32;
+            ramp.from + (ramp.to - ramp.from) * fraction
+        };
+        let power = (21_600..26_400).map(|sample| {
+            let seconds = f64::from(sample) / 48_000.0;
+            let time = SECOND + (seconds * SECOND as f64) as i64;
+            let sine = |frequency: f64| (seconds * frequency * std::f64::consts::TAU).sin();
+            let signal = sine(440.0) * f64::from(at(&outgoing, time)) + sine(880.0) * f64::from(at(&incoming, time));
+            signal * signal
+        }).sum::<f64>() / 4_800.0;
+        assert!((power - 0.5).abs() < 0.01, "crossfade power was {power}");
+    }
 }

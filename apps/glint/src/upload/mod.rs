@@ -20,6 +20,25 @@ pub(crate) const WM_UPLOAD_PROGRESS: u32 = WM_APP + 51;
 
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
+struct ActiveUpload;
+
+impl ActiveUpload {
+    fn start() -> Self {
+        ACTIVE.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for ActiveUpload {
+    fn drop(&mut self) {
+        let _remaining_before_drop = ACTIVE.fetch_sub(1, Ordering::SeqCst);
+        #[cfg(target_os = "macos")]
+        if _remaining_before_drop == 1 {
+            glint_shell::macos::uploads_finished();
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 use std::sync::{Arc, Mutex, Weak, atomic::AtomicBool};
 
@@ -92,12 +111,13 @@ pub(crate) fn spawn(
 ) -> Result<(), String> {
     let dest = Destination::from_config(cfg)?;
     dest.check_size(&file)?;
-    ACTIVE.fetch_add(1, Ordering::SeqCst);
+    let active = ActiveUpload::start();
     #[cfg(target_os = "macos")]
     let cancel = transfer(path.as_deref());
     std::thread::Builder::new()
         .name("upload".into())
         .spawn(move || {
+            let _active = active;
             let size = file.size;
             let mut shown = None;
             let mut progress = |sent: u64, total: u64| {
@@ -117,13 +137,9 @@ pub(crate) fn spawn(
                 up.url
             });
             notify(Event::Finished(Done { kind, path, size, host: dest.name, result }));
-            ACTIVE.fetch_sub(1, Ordering::SeqCst);
         })
         .map(|_| ())
-        .map_err(|e| {
-            ACTIVE.fetch_sub(1, Ordering::SeqCst);
-            format!("can't start the upload: {e}")
-        })
+        .map_err(|e| format!("can't start the upload: {e}"))
 }
 
 #[cfg(windows)]

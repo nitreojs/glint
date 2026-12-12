@@ -799,6 +799,8 @@ static NSArray<NSPanel *> *recording_frame(NSRect capture) {
 
 @interface GlintRecordingSession : NSObject <SCStreamDelegate, SCContentSharingPickerObserver>
 @property SCStream *stream;
+@property SCContentFilter *videoFilter;
+@property SCStreamConfiguration *videoConfiguration;
 @property NSArray<SCStream *> *audioStreams;
 @property NSDictionary<NSString *, NSString *> *audioApps;
 @property NSString *micDevice;
@@ -863,6 +865,8 @@ static GlintRecordingSession *activeRecording;
     if (!self.movie || ![self.movie attach:self.stream error:&error]) {
         return [self complete:error.localizedDescription ?: @"couldn't configure recording"];
     }
+    self.videoFilter = filter;
+    self.videoConfiguration = configuration;
     if (!self.audioApps.count) {
         [self startStreams];
         return;
@@ -1206,6 +1210,14 @@ void glint_mac_pause_recording(bool pause) {
     GlintRecordingSession *recording = activeRecording;
     if (recording && !recording.stopping) {
         [recording.movie pause:pause];
+        if (!pause) {
+            __weak GlintMovie *movie = recording.movie;
+            SCStream *stream = recording.stream;
+            [SCScreenshotManager captureSampleBufferWithFilter:recording.videoFilter configuration:recording.videoConfiguration
+                completionHandler:^(CMSampleBufferRef sample, __unused NSError *error) {
+                    if (sample) [movie refreshVideo:sample from:stream];
+                }];
+        }
         for (NSPanel *panel in recording.framePanels) panel.backgroundColor = pause ? NSColor.systemOrangeColor : NSColor.systemRedColor;
     }
 }

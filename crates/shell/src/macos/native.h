@@ -59,6 +59,7 @@ void glint_mac_set_state(GlintState state);
 void glint_mac_set_menu(const GlintMenuItem *items, size_t count);
 void glint_mac_set_recent(const GlintRecentItem *items, size_t count);
 void glint_mac_finish_quit(void);
+void glint_mac_uploads_finished(void);
 void glint_mac_message(const char *title, const char *message);
 void glint_mac_status(const char *message);
 void glint_mac_shot(GlintAction action, GlintShotOptions options, GlintShotHandler handler, void *context);

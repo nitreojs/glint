@@ -774,25 +774,30 @@ bool glint_clip_prepare_audio(void *opaque, const GlintClipSpan *spans, size_t c
     }
 }
 
-void glint_clip_audio_mix(void *opaque, const GlintSound *tracks, size_t count) {
+bool glint_clip_audio_mix(void *opaque, const GlintSound *tracks, size_t count) {
     @autoreleasepool {
         GlintClipAudio *audio = (__bridge GlintClipAudio *)opaque;
         AVPlayerItem *item = audio.player.currentItem;
-        if (!item) return;
+        if (!item) return false;
         NSArray<AVAssetTrack *> *sources = [item.asset tracksWithMediaType:AVMediaTypeAudio];
+        if (sources.count != count) {
+            [audio.player pause];
+            return false;
+        }
         NSMutableArray *parameters = [NSMutableArray arrayWithCapacity:count];
-        for (size_t i = 0; i < count && i < sources.count; ++i) {
+        for (size_t i = 0; i < count; ++i) {
             AVMutableAudioMixInputParameters *parameter = [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:sources[i]];
             parameter.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithmSpectral;
             if (!set_gains(parameter, tracks[i].gain, tracks[i].gainCount)) {
-                NSLog(@"glint: couldn't configure audio gain for preview");
-                return;
+                [audio.player pause];
+                return false;
             }
             [parameters addObject:parameter];
         }
         AVMutableAudioMix *mix = [AVMutableAudioMix audioMix];
         mix.inputParameters = parameters;
         item.audioMix = mix;
+        return true;
     }
 }
 

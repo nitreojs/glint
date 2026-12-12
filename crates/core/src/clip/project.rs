@@ -155,6 +155,18 @@ pub fn crossfade_gain(k: f32) -> f32 {
     (k.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).sin()
 }
 
+pub fn fade_level(range: Range, fades: (i64, i64), t: i64) -> f32 {
+    let (fade_in, fade_out) = fades;
+    let mut level = 1.0;
+    if fade_in > 0 && t < range.start + fade_in {
+        level *= crossfade_gain(fade_k(Range { start: range.start, end: range.start + fade_in }, t));
+    }
+    if fade_out > 0 && t >= range.end - fade_out {
+        level *= crossfade_gain(1.0 - fade_k(Range { start: range.end - fade_out, end: range.end }, t));
+    }
+    level
+}
+
 /// Two clips on one track overlapping: the clip on view fades out while `into` fades in, across
 /// `range`, the whole of the overlap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,15 +317,8 @@ impl Project {
 
     /// How loud clip `id`'s sound plays at `t` with its crossfades (1 outside them).
     pub fn level_at(&self, id: ClipId, t: i64) -> f32 {
-        let (Some(c), (fade_in, fade_out)) = (self.clip(id), self.fades(id)) else { return 1.0 };
-        let mut level = 1.0;
-        if fade_in > 0 && t < c.at + fade_in {
-            level *= crossfade_gain(fade_k(Range { start: c.at, end: c.at + fade_in }, t));
-        }
-        if fade_out > 0 && t >= c.end() - fade_out {
-            level *= crossfade_gain(1.0 - fade_k(Range { start: c.end() - fade_out, end: c.end() }, t));
-        }
-        level
+        let Some(c) = self.clip(id) else { return 1.0 };
+        fade_level(Range { start: c.at, end: c.end() }, self.fades(id), t)
     }
 
     /// The timeline cut where what's on view changes, from 0 to the end; gaps are black.
