@@ -36,6 +36,7 @@ mod backend;
 mod clicklane;
 mod closing;
 mod keylane;
+mod marker_motion;
 mod overlay;
 mod panel;
 mod player;
@@ -378,6 +379,7 @@ struct ClipApp {
     track_context: bool,
     nudge: Option<Nudge>,
     playhead: Glide,
+    marker_motion: marker_motion::MarkerMotion,
     trim: [Glide; 2],
     click_sel: Vec<usize>,
     click_focus: bool,
@@ -524,6 +526,7 @@ impl ClipApp {
             track_context: false,
             nudge: None,
             playhead: Glide::new(0),
+            marker_motion: marker_motion::MarkerMotion::default(),
             trim: [Glide::new(0), Glide::new(duration)],
             click_sel: Vec::new(),
             click_focus: false,

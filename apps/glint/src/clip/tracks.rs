@@ -37,6 +37,7 @@ use glint_ui::widgets::{Look, anim, ease, medium, mix, mono, sans, semibold};
 
 use self::sound::{SoundDrag, SoundSelection};
 use super::clicklane::{Axis, Clock};
+use super::marker_motion::MarkerMotion;
 use super::projectplay::{self, Engine};
 use super::timeline::{HEADER, MUTED, RENAME_W, SETTLE, UNGROUPED, View, WHEEL_PX, step_volume, volume_at, volume_line, volume_y};
 use super::wave::{WAVES, Waveform, Waves};
@@ -187,6 +188,7 @@ pub(super) struct ProjectState {
     /// A drag on a clip, its sound or the empty tracks moving the playhead.
     scrubbing: bool,
     playhead: Glide,
+    marker_motion: MarkerMotion,
     head_playing: bool,
     play_pan: Option<Glide>,
     /// The project as the edge being dragged leaves it, drawn until it's let go.
@@ -1595,6 +1597,11 @@ impl ClipApp {
         // every clip's markers (M adds one to the clip in the editor) on the ruler, where they play:
         // click jumps there, right-click removes it, as on the editor's own timeline
         let mut unmark: Option<(u32, i64)> = None;
+        let clips = state.project.clips().map(|(_, c)| (c.key, c.edit.markers.as_slice()));
+        if state.marker_motion.update(now, glint_ui::widgets::motion(), clips) {
+            ctx.request_repaint();
+        }
+
         let preview_markers = state.shown.as_ref().map(|shown| markers::visible(shown, view));
         for marker in preview_markers.as_ref().unwrap_or(&markers) {
             let at = marker.at;
@@ -1604,12 +1611,35 @@ impl ClipApp {
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .on_hover_text("click jumps here · right-click removes");
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("marker at {}", math::fmt_clock(at))));
-            lanes.circle_filled(dot.center(), if resp.hovered() { 6.0 } else { 5.0 }, super::timeline::MARKER);
+            state.marker_motion.paint(
+                &lanes,
+                now,
+                (marker.key, marker.source),
+                dot.center(),
+                resp.hovered(),
+            );
             if resp.clicked() {
                 scrub_to = Some(at);
             }
             if resp.secondary_clicked() {
                 unmark = Some((marker.key, marker.source));
+            }
+        }
+
+        for (key, source) in state.marker_motion.removed() {
+            let project = state.shown.as_ref().unwrap_or(&state.project);
+            let Some(clip) = project.find(key).and_then(|id| project.clip(id)) else {
+                continue;
+            };
+
+            if clip.edit.playback_piece(source).is_none_or(|p| p.range.start > source) {
+                continue;
+            }
+
+            let at = clip.project_at(source);
+            if (start..=start + span).contains(&at) {
+                let center = pos2(x_of(at), ruler.top() + 7.0);
+                state.marker_motion.paint(&lanes, now, (key, source), center, false);
             }
         }
 
@@ -3201,6 +3231,7 @@ fn project_state(project: Project, sources: Vec<Media>, current: u32) -> Box<Pro
         scrolling: None,
         scrubbing: false,
         playhead: Glide::new(0),
+        marker_motion: MarkerMotion::default(),
         head_playing: false,
         play_pan: None,
         drawn: None,

@@ -47,6 +47,7 @@ struct Harness {
     images: Vec<Rect>,
     meshes: Vec<Rect>,
     lines: Vec<[Pos2; 2]>,
+    circles: Vec<(Pos2, f32, Color32)>,
     /// Files held over the window, every frame, as winit reports a drag.
     hovered: Vec<PathBuf>,
     /// Files dropped with the next frame.
@@ -91,6 +92,7 @@ impl Harness {
             meshes: Vec::new(),
             rects: Vec::new(),
             lines: Vec::new(),
+            circles: Vec::new(),
             hovered: Vec::new(),
             dropped: Vec::new(),
         };
@@ -153,6 +155,14 @@ impl Harness {
             .iter()
             .filter_map(|c| match &c.shape {
                 egui::epaint::Shape::Mesh(m) if m.texture_id == egui::TextureId::default() && !m.is_empty() => Some(c.clip_rect),
+                _ => None,
+            })
+            .collect();
+        self.circles = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Circle(dot) => Some((dot.center, dot.radius, dot.fill)),
                 _ => None,
             })
             .collect();
@@ -3235,6 +3245,9 @@ fn one_video_is_edited_on_the_strip_and_still_saves_losslessly_when_it_can() {
     let kept: Vec<_> = v.pieces.iter().map(|p| (p.start, p.end)).collect();
     assert_eq!(kept, [(0, 10 * SECOND), (20 * SECOND, 42 * SECOND)], "the cut-out stretch is a removed piece");
 }
+
+#[path = "marker_motion_tests.rs"]
+mod marker_motion_tests;
 
 #[path = "marker_snap_tests.rs"]
 mod marker_snap_tests;

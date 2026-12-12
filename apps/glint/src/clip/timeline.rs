@@ -1661,19 +1661,29 @@ impl ClipApp {
         let h = anim(ui, add_video.id.with("hov"), add_video.hovered(), 0.12);
         painter.text(video_r.left_center(), egui::Align2::LEFT_CENTER, super::tracks::ADD_VIDEO, sans(12.0), mix(p.t3, p.t1, h));
 
-        for (i, t, resp) in &markers {
-            if Some(*i) == removed {
-                continue;
-            }
+        let sources = std::iter::once((0, self.edit.markers.as_slice()));
+        if self.marker_motion.update(now, animate, sources) {
+            ui.ctx().request_repaint();
+        }
 
-            let x = x_of(*t);
-            let chosen = self.selected == Some(Selected::Marker(*i));
-            let c = pos2(x, area.top() + 7.0);
-            painter.circle_filled(c, if resp.hovered() { 6.0 } else { 5.0 }, MARKER);
+        let paint_marker = |t, hovered, chosen| {
+            let x = x_of(t);
+            let center = pos2(x, area.top() + 7.0);
+            let level = self.marker_motion.paint(&painter, now, (0, t), center, hovered);
             if chosen {
-                painter.circle_stroke(c, 7.5, Stroke::new(1.5, p.t1));
+                painter.circle_stroke(center, 7.5, Stroke::new(1.5, p.t1.gamma_multiply(level)));
             }
-            painter.vline(x, rows.video.y_range(), Stroke::new(1.0, MARKER.gamma_multiply(0.45)));
+            painter.vline(x, rows.video.y_range(), Stroke::new(1.0, MARKER.gamma_multiply(0.45 * level)));
+        };
+        for (i, t, resp) in &markers {
+            if Some(*i) != removed {
+                paint_marker(*t, resp.hovered(), self.selected == Some(Selected::Marker(*i)));
+            }
+        }
+        for (_, t) in self.marker_motion.removed() {
+            if visible(x_of(t)) {
+                paint_marker(t, false, false);
+            }
         }
         for (k, resp) in [&start, &end].into_iter().enumerate() {
             let x = x_of(trim_t[k]);
