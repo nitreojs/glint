@@ -11,6 +11,8 @@ use glint_core::record::keys;
 
 use super::*;
 
+mod project_preview;
+
 const SCREEN: egui::Vec2 = vec2(WINDOW[0], WINDOW[1]);
 
 fn info(tracks: usize, clicks: Option<Payload>, keys: Option<keys::Payload>) -> Info {

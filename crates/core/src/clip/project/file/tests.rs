@@ -98,6 +98,37 @@ fn restores_tracks_overlays_and_mix_and_allows_new_edits() {
 }
 
 #[test]
+fn a_playhead_in_a_gap_round_trips_independently_of_the_open_clip() {
+    let mut file = example();
+    let info = media();
+    let media = [&info, &info];
+    let old = file.encode(&media).unwrap();
+    let original = Document::decode(&old).unwrap();
+
+    assert_eq!(original.project_pos, None);
+    assert!(!String::from_utf8(old).unwrap().contains("project_pos"));
+
+    let end = file.project.duration();
+    let gap = end - SECOND;
+    assert!(file.project.view_at(gap).is_none());
+    file.project_pos = Some(gap);
+    let bytes = file.encode(&media).unwrap();
+    let opened = Document::decode(&bytes).unwrap();
+    opened.validate(&media).unwrap();
+
+    assert_eq!(opened.project_pos, Some(gap));
+    assert_eq!(opened.current, file.current);
+    assert_eq!(opened.pos, file.pos);
+
+    for t in [-1, end, i64::MAX] {
+        file.project_pos = Some(t);
+        let invalid = file.encode(&media);
+
+        assert!(invalid.is_err());
+    }
+}
+
+#[test]
 fn rejects_broken_layouts_and_invalid_edits_before_using_them() {
     let info = media();
     let file = example();

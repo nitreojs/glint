@@ -322,7 +322,9 @@ impl Project {
 
     /// Whether there's more than one clip, so the timeline is more than a single video.
     pub fn is_multi(&self) -> bool {
-        !self.sounds.is_empty() || self.clips().nth(1).is_some()
+        !self.sounds.is_empty()
+            || self.clips().nth(1).is_some()
+            || self.tracks.iter().any(|track| track.hidden)
     }
 
     /// Where the last clip ends.

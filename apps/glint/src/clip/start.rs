@@ -268,6 +268,11 @@ impl ClipApp {
         fresh.project_media = std::mem::take(&mut self.project_media);
         if self.switching {
             fresh.adding = self.adding.take();
+            fresh.tex = self.tex.take();
+            fresh.image = self.image.take();
+            fresh.still = self.still.take();
+            fresh.nearest = self.nearest;
+            fresh.viewer = std::mem::take(&mut self.viewer);
         }
         fresh.strip_single = self.strip_single;
         (fresh.hwnd, fresh.live, fresh.hevc, fresh.light, fresh.keyboard, fresh.now) =
@@ -287,7 +292,7 @@ impl ClipApp {
 
     /// Lets a replaced file's players stop on a thread of their own, so the swap doesn't wait.
     fn retire(mut self) {
-        let media = (self.player.take(), self.audio.take(), self.scan.take(), self.waves.take());
+        let media = (self.player.take(), self.still.take(), self.audio.take(), self.scan.take(), self.waves.take());
         std::thread::spawn(move || drop(media));
     }
 

@@ -110,6 +110,7 @@ impl ClipApp {
     pub(super) fn release_media(&mut self) {
         self.pause();
         self.player = None;
+        self.still = None;
         self.audio = None;
         self.scan = None;
         self.waves = None;

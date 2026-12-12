@@ -135,10 +135,10 @@ impl ProjectState {
             }
         }
 
-        Ok((
-            Document::new(project, sources, self.current, pos, export),
-            infos,
-        ))
+        let mut file = Document::new(project, sources, self.current, pos, export);
+        file.project_pos = self.project_pos;
+
+        Ok((file, infos))
     }
 }
 
@@ -237,6 +237,7 @@ impl ClipApp {
             project,
             current,
             pos,
+            project_pos,
             export,
             ..
         } = file;
@@ -256,6 +257,7 @@ impl ClipApp {
         self.pos = pos;
         self.playhead = Glide::new(pos);
         let mut state = project_state(project, sources, current);
+        state.project_pos = project_pos;
         state.document = Some(path);
         self.project = Some(state);
     }

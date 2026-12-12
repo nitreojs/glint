@@ -27,6 +27,8 @@ pub struct Document {
     pub project: Project,
     pub current: u32,
     pub pos: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_pos: Option<i64>,
     pub export: Settings,
 }
 
@@ -44,6 +46,7 @@ impl Document {
             project,
             current,
             pos,
+            project_pos: None,
             export,
         }
     }
@@ -138,6 +141,13 @@ impl Document {
             {
                 return Err("project edits don't match the media".into());
             }
+        }
+
+        if self
+            .project_pos
+            .is_some_and(|t| !self.project.is_multi() || !(0..self.project.duration()).contains(&t))
+        {
+            return Err("invalid project playhead".into());
         }
 
         if self

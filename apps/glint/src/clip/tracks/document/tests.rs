@@ -145,6 +145,104 @@ fn finish_adding(editor: &mut ClipApp, ctx: &egui::Context) {
 
 #[test]
 #[ignore = "needs ffmpeg on PATH and Windows Media Foundation"]
+fn silent_project_preview_steps_and_plays_across_a_cut_and_updates_paused_layers() {
+    use std::time::{Duration, Instant};
+
+    use egui::Color32;
+
+    let files = Files::new();
+    let red = files.0.join("red.mp4");
+    let blue = files.0.join("blue.mp4");
+    for (path, colour) in [(&red, "red"), (&blue, "blue")] {
+        generate(
+            path,
+            &format!("color={colour}:size=320x240:rate=30:duration=2"),
+            &["-c:v", "libx264", "-an"],
+        );
+    }
+
+    let ctx = egui::Context::default();
+    let mut editor = app(probe(red));
+    editor.add_video(blue.clone());
+    finish_adding(&mut editor, &ctx);
+    let canvas = editor.project_canvas().unwrap();
+    let centre = |app: &ClipApp| {
+        let frame = app.image.as_ref().unwrap();
+        let pixel = frame.pixels[frame.pixels.len() / 2 + frame.size[0] / 2];
+
+        match (pixel.r(), pixel.b()) {
+            (180.., ..60) => Color32::RED,
+            (..60, 180..) => Color32::BLUE,
+            _ => pixel,
+        }
+    };
+    let expect = |editor: &mut ClipApp, colour, pending| {
+        let start = Instant::now();
+        loop {
+            editor.render_project(&ctx, canvas);
+            assert!(editor.player_error.is_none(), "{:?}", editor.player_error);
+            if editor.image.is_some() {
+                let shown = centre(editor);
+                if shown == colour {
+                    break;
+                }
+                assert_eq!(Some(shown), pending);
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(8),
+                "missing {colour:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    expect(&mut editor, Color32::BLUE, None);
+    editor.step_project(&ctx, -1);
+    assert_eq!(centre(&editor), Color32::BLUE);
+    expect(&mut editor, Color32::RED, Some(Color32::BLUE));
+    editor.step_project(&ctx, 1);
+    expect(&mut editor, Color32::BLUE, Some(Color32::RED));
+
+    editor.seek_project(&ctx, SECOND);
+    expect(&mut editor, Color32::RED, Some(Color32::BLUE));
+    editor.toggle_project_play();
+    let start = Instant::now();
+    let mut seen_blue = false;
+    loop {
+        editor.tick_project(&ctx);
+        let colour = centre(&editor);
+        let t = editor.project_time().unwrap();
+
+        assert!(matches!(colour, Color32::RED | Color32::BLUE));
+        assert!(!seen_blue || colour == Color32::BLUE);
+        seen_blue |= colour == Color32::BLUE;
+        if t > 5 * SECOND / 2 {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(seen_blue);
+    editor.pause_for_project(&ctx);
+    assert_eq!(editor.path, blue);
+    expect(&mut editor, Color32::BLUE, None);
+
+    editor.change_project(|p| p.move_clip(ClipId { track: 1, clip: 0 }, 1, 0).is_some());
+    expect(&mut editor, Color32::RED, Some(Color32::BLUE));
+    editor.change_project(|p| p.set_hidden(0, true));
+    expect(&mut editor, Color32::BLUE, None);
+    editor.change_project(|p| p.set_hidden(1, true));
+    expect(&mut editor, Color32::BLACK, None);
+    editor.project_history(&ctx, true);
+    expect(&mut editor, Color32::BLUE, None);
+    editor.project_history(&ctx, true);
+    expect(&mut editor, Color32::RED, None);
+    editor.change_project(|p| p.move_track(1, 0));
+    expect(&mut editor, Color32::BLUE, None);
+    assert_eq!(editor.path, blue);
+}
+
+#[test]
+#[ignore = "needs ffmpeg on PATH and Windows Media Foundation"]
 fn relinks_and_reopens_a_real_project_with_clean_undo_and_an_exportable_timeline() {
     let files = Files::new();
     let video = files.0.join("video.mp4");

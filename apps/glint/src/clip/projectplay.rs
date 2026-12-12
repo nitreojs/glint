@@ -16,7 +16,7 @@ use std::time::Instant;
 use eframe::egui::{self, Color32, ColorImage};
 use glint_core::clip::compose::{Place, fit};
 use glint_core::clip::info::Info;
-use glint_core::clip::math::{Range, SECOND};
+use glint_core::clip::math::{Range, SECOND, frame_len};
 use glint_core::clip::project::{Clip, ClipId, Project, fade_level};
 use super::backend::Audio;
 
@@ -37,6 +37,7 @@ pub(super) struct Media<'a> {
 /// One clip near the playhead: its decoder, the frames it has sent, and its sound.
 struct Voice {
     player: Option<Player>,
+    error: Option<String>,
     epoch: u64,
     queue: VecDeque<Shown>,
     /// The frame on view, once the clip plays.
@@ -50,6 +51,46 @@ struct Voice {
     audio_on: bool,
     /// Its sound's level through crossfades, as last set.
     level: f32,
+}
+
+impl Voice {
+    fn poll(&mut self) {
+        let Some(player) = &self.player else { return };
+        while self.queue.len() < AHEAD
+            && let Some(result) = player.poll()
+        {
+            match result {
+                Ok(frame) if frame.epoch == self.epoch => self.queue.push_back(frame),
+                Ok(_) => {}
+                Err(error) => self.error = Some(error),
+            }
+        }
+    }
+
+    fn seek(&mut self, src: i64, epoch: u64, play: bool) {
+        let Some(player) = &self.player else { return };
+        self.epoch = epoch;
+        self.queue.clear();
+        player.send(Cmd::Seek {
+            t: src,
+            epoch,
+            play,
+            clock: if play { src } else { NO_CLOCK },
+        });
+    }
+
+    fn still(&mut self, src: i64, epoch: &mut u64) {
+        if self.last != src {
+            *epoch += 1;
+            self.seek(src, *epoch, false);
+            self.frame = None;
+            self.last = src;
+        }
+        self.poll();
+        if let Some(frame) = self.queue.pop_front() {
+            self.frame = Some(frame);
+        }
+    }
 }
 
 pub(super) struct Engine {
@@ -66,6 +107,7 @@ pub(super) struct Engine {
     /// the frame it had, so starting doesn't flash black while the first decoder warms up.
     drawn: bool,
     volume: f32,
+    pub(super) error: Option<String>,
 }
 
 /// The canvas for a project whose picture is `size`: its shape, at most [`MAX_HEIGHT`] tall.
@@ -94,6 +136,7 @@ impl Engine {
             shown: None,
             drawn: false,
             volume,
+            error: None,
         }
     }
 
@@ -137,6 +180,55 @@ impl Engine {
         std::thread::spawn(move || drop(voices));
     }
 
+    pub(super) fn still(
+        &mut self,
+        project: &Project,
+        media: &[Media],
+        t: i64,
+        ctx: &egui::Context,
+    ) {
+        let step = frame_len(media[0].info.fps);
+        let near: Vec<_> = project
+            .clips()
+            .filter(|(_, c)| c.at <= t + step && t - step < c.end() && !c.is_empty())
+            .map(|(id, clip)| (Some(id), clip))
+            .collect();
+        self.prepare(&near, media, t, false, ctx);
+        for (_, c) in near {
+            if let Some(v) = self.voices.get_mut(&c.key)
+                && let Some(src) = c.source_at(t.clamp(c.at, c.end() - 1))
+            {
+                v.still(src, &mut self.epoch);
+            }
+        }
+        self.draw(project, t);
+    }
+
+    fn prepare(
+        &mut self,
+        near: &[(Option<ClipId>, &Clip)],
+        media: &[Media],
+        t: i64,
+        play: bool,
+        ctx: &egui::Context,
+    ) {
+        let keep: Vec<u32> = near.iter().map(|(_, c)| c.key).collect();
+        let gone: Vec<u32> = self.voices.keys().copied().filter(|k| !keep.contains(k)).collect();
+        let gone: Vec<Voice> = gone.into_iter().filter_map(|k| self.voices.remove(&k)).collect();
+        if !gone.is_empty() {
+            std::thread::spawn(move || drop(gone));
+        }
+        for (_, c) in near {
+            if !self.voices.contains_key(&c.key)
+                && let Some(m) = media.get(c.source)
+            {
+                self.epoch += 1;
+                let voice = self.voice(c, m, t, play, ctx);
+                self.voices.insert(c.key, voice);
+            }
+        }
+    }
+
     /// One frame of playing: decoders started for clips coming on and let go of past ones, every
     /// playing clip's sound on, and the canvas showing the top clip's frame. The project's time,
     /// and whether it has played to its end.
@@ -154,21 +246,7 @@ impl Engine {
             .chain(project.sounds.iter().map(|clip| (None, clip)))
             .filter(|(_, c)| c.at - PREROLL <= t && t < c.end())
             .collect();
-        let keep: Vec<u32> = near.iter().map(|(_, c)| c.key).collect();
-        let gone: Vec<u32> = self.voices.keys().copied().filter(|k| !keep.contains(k)).collect();
-        let gone: Vec<Voice> = gone.into_iter().filter_map(|k| self.voices.remove(&k)).collect();
-        if !gone.is_empty() {
-            std::thread::spawn(move || drop(gone));
-        }
-        for (_, c) in &near {
-            if !self.voices.contains_key(&c.key)
-                && let Some(m) = media.get(c.source)
-            {
-                self.epoch += 1;
-                let voice = self.voice(c, m, t, ctx);
-                self.voices.insert(c.key, voice);
-            }
-        }
+        self.prepare(&near, media, t, true, ctx);
 
         // each playing clip at its own source time; its sound on once it comes on
         for (id, c) in &near {
@@ -201,25 +279,21 @@ impl Engine {
                 }
             }
 
-            let Some(player) = &v.player else { continue };
+            if v.player.is_none() {
+                continue;
+            }
             if t >= c.at {
                 let Some(src) = c.source_at(t) else { continue };
                 // past a cut piece the picture jumps: seek there
                 if src < v.last - SECOND / 10 || src > v.last + SECOND / 2 {
                     self.epoch += 1;
-                    v.epoch = self.epoch;
-                    v.queue.clear();
-                    player.send(Cmd::Seek { t: src, epoch: v.epoch, play: true, clock: src });
+                    v.seek(src, self.epoch, true);
                 }
                 v.last = src;
-                player.set_clock(src);
-                while v.queue.len() < AHEAD
-                    && let Some(Ok(s)) = player.poll()
-                {
-                    if s.epoch == v.epoch {
-                        v.queue.push_back(s);
-                    }
+                if let Some(player) = &v.player {
+                    player.set_clock(src);
                 }
+                v.poll();
                 while v.queue.front().is_some_and(|s| s.ts <= src) {
                     v.frame = v.queue.pop_front();
                 }
@@ -228,33 +302,47 @@ impl Engine {
                 }
             } else {
                 // coming on: fill up, the first frame ready
-                while v.queue.len() < AHEAD
-                    && let Some(Ok(s)) = player.poll()
-                {
-                    if s.epoch == v.epoch {
-                        v.queue.push_back(s);
-                    }
-                }
+                v.poll();
             }
         }
 
+        self.draw(project, t);
+        ctx.request_repaint();
+
+        (t, false)
+    }
+
+    fn draw(&mut self, project: &Project, t: i64) {
         // the picture: the top clip's frame on the canvas, the next one's blended over it through a
         // crossfade, or black
         let view = project.view_at(t);
         let key = |id: ClipId| project.clip(id).map(|c| c.key);
         let on = view.and_then(|v| key(v.frame.id));
+        self.error = on
+            .into_iter()
+            .chain(view.and_then(|v| key(v.into?.0.id)))
+            .find_map(|k| self.voices.get(&k)?.error.clone());
         let frame_of = |k: u32| self.voices.get(&k).and_then(|v| v.frame.as_ref().map(|f| (k, f.ts, f.image.clone(), v.place)));
         let frame = on.and_then(frame_of);
         let into = view.and_then(|v| v.into).and_then(|(f, k)| Some((frame_of(key(f.id)?)?, k)));
+        if view.is_some_and(|v| v.into.is_some()) && into.is_none() {
+            return;
+        }
+
         let drawn = frame.as_ref().map(|(k, ts, ..)| (*k, *ts, into.as_ref().map(|((k, ts, ..), o)| (*k, *ts, (o * 255.0).round() as u8))));
         match frame {
             Some((_, _, image, place)) if self.shown != drawn => {
                 self.shown = drawn;
-                let mut canvas = composite(self.canvas, &image, place);
-                if let Some(((_, _, over, place), k)) = &into {
-                    blend(&mut canvas, &composite(self.canvas, over, *place), *k);
-                }
-                self.image = Arc::new(canvas);
+                self.image = if into.is_none() && image.size == [self.canvas.0 as usize, self.canvas.1 as usize] {
+                    image
+                } else {
+                    let mut canvas = composite(self.canvas, &image, place);
+                    if let Some(((_, _, over, place), k)) = &into {
+                        blend(&mut canvas, &composite(self.canvas, over, *place), *k);
+                    }
+
+                    Arc::new(canvas)
+                };
                 self.drawn = true;
             }
             None if on.is_none() => {
@@ -266,16 +354,14 @@ impl Engine {
             }
             _ => {}
         }
-        ctx.request_repaint();
-        (t, false)
     }
 
     /// A decoder and the sound for clip `c`, started at where the clip is at `t` (its start, when
     /// it hasn't come on yet).
-    fn voice(&self, c: &Clip, m: &Media, t: i64, ctx: &egui::Context) -> Voice {
+    fn voice(&self, c: &Clip, m: &Media, t: i64, play: bool, ctx: &egui::Context) -> Voice {
         let place = fit(m.info.size, self.canvas);
         let playing = t >= c.at;
-        let src = if playing { c.source_at(t) } else { None }
+        let src = if playing { c.source_at(t.min(c.end() - 1)) } else { None }
             .or_else(|| c.edit.timed().first().map(|p| p.range.start))
             .unwrap_or(0);
         let player = (!m.info.is_audio_only()).then(|| {
@@ -283,13 +369,13 @@ impl Engine {
             player.send(Cmd::Seek {
                 t: src,
                 epoch: self.epoch,
-                play: true,
-                clock: if playing { src } else { NO_CLOCK },
+                play,
+                clock: if play && playing { src } else { NO_CLOCK },
             });
 
             player
         });
-        let audio = (!m.info.tracks.is_empty()).then(|| {
+        let audio = (play && !m.info.tracks.is_empty()).then(|| {
             let streams = m.info.tracks.iter().map(|t| t.stream).collect();
             let a = Audio::start(m.path.clone(), streams, self.volume);
             set_track_gains(&a, &c.edit, m.info.tracks.len());
@@ -297,7 +383,19 @@ impl Engine {
             a.prepare(Arc::new(pieces), self.epoch);
             a
         });
-        Voice { player, epoch: self.epoch, queue: VecDeque::new(), frame: None, place, last: src, audio, audio_epoch: self.epoch, audio_on: false, level: 1.0 }
+        Voice {
+            player,
+            error: None,
+            epoch: self.epoch,
+            queue: VecDeque::new(),
+            frame: None,
+            place,
+            last: src,
+            audio,
+            audio_epoch: self.epoch,
+            audio_on: false,
+            level: 1.0,
+        }
     }
 }
 
@@ -326,6 +424,9 @@ fn blend(canvas: &mut ColorImage, over: &ColorImage, k: f32) {
         *a = Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()));
     }
 }
+
+#[cfg(test)]
+mod preview_tests;
 
 #[cfg(test)]
 mod tests {

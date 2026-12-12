@@ -413,6 +413,7 @@ struct ClipApp {
     strip_single: bool,
     /// Several videos playing as one.
     engine: Option<Box<projectplay::Engine>>,
+    still: Option<Box<projectplay::Engine>>,
     /// Start playing the project with the next frame.
     engine_start: bool,
     /// The project stopped playing here: the editor goes to the clip on view there.
@@ -551,6 +552,7 @@ impl ClipApp {
             line_rect: Rect::NOTHING,
             strip_single: false,
             engine: None,
+            still: None,
             engine_start: false,
             after_engine: None,
         }
@@ -648,6 +650,7 @@ impl ClipApp {
     }
 
     fn jump(&mut self, t: i64) {
+        self.clear_project_pos();
         self.pos = t;
         let playing = self.play != Play::Paused;
         self.seek(t, playing);
@@ -853,7 +856,13 @@ impl ClipApp {
     }
 
     fn texture_options(&self) -> TextureOptions {
-        if self.nearest { TextureOptions::NEAREST } else { TextureOptions { mipmap_mode: Some(TextureFilter::Linear), ..TextureOptions::LINEAR } }
+        if self.nearest {
+            TextureOptions::NEAREST
+        } else if self.engine.is_some() {
+            TextureOptions::LINEAR
+        } else {
+            TextureOptions { mipmap_mode: Some(TextureFilter::Linear), ..TextureOptions::LINEAR }
+        }
     }
 
     fn poll_player(&mut self, ctx: &egui::Context) -> Option<i64> {
@@ -912,14 +921,7 @@ impl ClipApp {
             if self.play == Play::Paused && self.drag.is_none() && !covers {
                 self.pos = s.ts;
             }
-            if self.image.as_ref().is_none_or(|image| !Arc::ptr_eq(image, &s.image)) {
-                let options = self.texture_options();
-                match &mut self.tex {
-                    Some(t) => t.set(s.image.clone(), options),
-                    None => self.tex = Some(ctx.load_texture("clip-frame", s.image.clone(), options)),
-                }
-                self.image = Some(s.image);
-            }
+            self.show_image(ctx, s.image);
         }
         if done {
             self.pause();
@@ -928,6 +930,19 @@ impl ClipApp {
         }
 
         follow
+    }
+
+    fn show_image(&mut self, ctx: &egui::Context, image: Arc<ColorImage>) {
+        if self.image.as_ref().is_some_and(|i| Arc::ptr_eq(i, &image)) {
+            return;
+        }
+
+        let options = self.texture_options();
+        match &mut self.tex {
+            Some(t) => t.set(image.clone(), options),
+            None => self.tex = Some(ctx.load_texture("clip-frame", image.clone(), options)),
+        }
+        self.image = Some(image);
     }
 
     fn set_nearest(&mut self, nearest: bool) {
@@ -1239,7 +1254,11 @@ impl ClipApp {
         }
         let (frame, duration, pos) = (self.frame_len(), self.duration(), math::snap(self.pos, self.fps()));
         if steps != 0 {
-            self.step(steps);
+            if self.multi() {
+                self.step_project(ctx, steps);
+            } else {
+                self.step(steps);
+            }
         }
         if marker {
             self.change(|e| e.add_marker(pos, frame / 2));
@@ -1475,12 +1494,14 @@ impl eframe::App for ClipApp {
             self.strip_keys(&ctx);
             self.keys(&ctx);
         }
-        if self.live && self.info.is_ok() && self.confirm_cleanup.is_none() && !self.closing {
+        self.tick_project(&ctx);
+        if self.live && self.info.is_ok() && self.confirm_cleanup.is_none() && !self.closing
+            && self.project_canvas().is_none()
+        {
             let (shown, settled) = self.decode_target(&ctx, preview);
             self.start_media(&ctx, shown, settled);
         }
         let follow = self.poll_player(&ctx);
-        self.tick_project(&ctx);
         self.follow_project(&ctx);
         self.poll_adding(&ctx);
         self.poll_scan(&ctx);

@@ -71,8 +71,7 @@ fn grip_name(g: Grip) -> &'static str {
 
 impl ClipApp {
     fn image_size(&self) -> Option<Vec2> {
-        if let Some(e) = &self.engine {
-            let (w, h) = e.canvas_size();
+        if let Some((w, h)) = self.project_canvas() {
             return Some(vec2(w as f32, h as f32));
         }
         self.info().map(|i| vec2(i.size.0 as f32, i.size.1 as f32))
@@ -157,11 +156,13 @@ impl ClipApp {
         self.set_nearest(crisp(place.scale * ppp, self.viewer.fitted));
 
         let cropping = self.cropping.is_some();
+        let current = self.previewing_current();
+        let (shown, shown_scale) = self.overlay_frame(frame, place.scale);
         let crop_t = ease(anim(ui, Id::unique("clip-cropping"), cropping, 0.2));
-        if let Some(c) = self.edit.crop {
+        if let Some(c) = self.overlay_source().and_then(|(edit, ..)| edit.crop) {
             let cr = Rect::from_min_max(
-                frame.min + vec2(c.x as f32, c.y as f32) * place.scale,
-                frame.min + vec2((c.x + c.w) as f32, (c.y + c.h) as f32) * place.scale,
+                shown.min + vec2(c.x as f32, c.y as f32) * shown_scale,
+                shown.min + vec2((c.x + c.w) as f32, (c.y + c.h) as f32) * shown_scale,
             );
             let dim = Color32::from_black_alpha((175.0 - 35.0 * crop_t) as u8);
             for r in [
@@ -188,13 +189,12 @@ impl ClipApp {
         }
 
         self.frame_rect = frame;
-        let (shown, shown_scale) = self.overlay_frame(frame, place.scale);
-        self.clicks_overlay(ui, &painter, shown, shown_scale, cropping);
+        self.clicks_overlay(ui, &painter, shown, shown_scale, cropping || !current);
         self.keys_overlay(ui, &painter, shown, shown_scale);
-        let adding = !cropping && self.click_focus && self.edit.clicks.is_some();
+        let adding = !cropping && current && self.click_focus && self.edit.clicks.is_some();
         if resp.double_clicked() {
             if let (true, Some(at)) = (adding, resp.interact_pointer_pos()) {
-                self.add_click_at(frame, place.scale, at);
+                self.add_click_at(shown, shown_scale, at);
             } else {
                 self.viewer.fit_view(now, place, img);
                 if !cropping && !self.space.held {
