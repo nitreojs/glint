@@ -2172,6 +2172,7 @@ impl ClipApp {
             row.curves(&lanes, look, sound_row(row.row), x_of, *preview);
         }
         let mut row_act: Option<(String, RowAct)> = None;
+        let playhead = lanes.add(Shape::Noop);
         let pill_w = painter.layout_no_wrap("200%".into(), mono(11.0), p.t2).size().x + 14.0;
         for (j, name) in rows.iter().enumerate() {
             let r = sound_row(j);
@@ -2193,11 +2194,10 @@ impl ClipApp {
             }
             let source = lanes_named.iter().find_map(|l| l.source);
             let renaming = state.renaming_row.as_ref().is_some_and(|(old, _)| old == name);
-            let fade = 1.0 - 0.62 * ease(anim(ui, Id::unique(("clip-sound-fade", j)), muted, 0.3));
             let h = (r.height() - 6.0).min(26.0);
-            let g = painter.layout_no_wrap(name.clone(), medium(12.0), p.t1.gamma_multiply(fade.max(0.55)));
+            let g = painter.layout_no_wrap(name.clone(), medium(12.0), p.t1);
             let name_w = if renaming { RENAME_W } else { g.size().x };
-            let extra = if muted { painter.layout_no_wrap(MUTED.into(), sans(12.0), p.t3).size().x + 6.0 } else { 0.0 };
+            let extra = if muted { painter.layout_no_wrap(MUTED.into(), sans(12.0), p.t2).size().x + 6.0 } else { 0.0 };
             let chip = Rect::from_min_size(pos2(area.left() + 8.0, r.center().y - h / 2.0), vec2(h + 6.0 + name_w + extra + 8.0, h));
             let dots = Rect::from_min_size(pos2(chip.right() + 4.0, chip.top()), vec2(h, h));
             let full = Rect::from_min_size(pos2(dots.right() + 4.0, chip.top()), vec2(pill_w, h));
@@ -2252,11 +2252,11 @@ impl ClipApp {
             });
 
             let clip = painter.with_clip_rect(r.intersect(painter.clip_rect()));
-            clip.rect_filled(chip, 5, p.ctl.gamma_multiply(0.85 * fade.max(0.6)));
+            clip.rect_filled(chip, 5, p.ctl);
             let button = Rect::from_min_size(chip.min, vec2(h, h));
             let hb = anim(ui, resp.id.with("hov"), resp.hovered(), 0.12);
             clip.rect_filled(button, 5, p.line2.gamma_multiply(hb));
-            super::preview::speaker(&clip, button.center() - vec2(1.0, 0.0), p.t1.gamma_multiply(fade.max(0.7)), !muted);
+            super::preview::speaker(&clip, button.center() - vec2(1.0, 0.0), if muted { p.t2 } else { p.t1 }, !muted);
             let at = pos2(button.right() + 6.0, chip.center().y);
             if let Some((old, text)) = state.renaming_row.as_mut().filter(|(old, _)| old == name) {
                 let field = Rect::from_min_size(pos2(at.x - 2.0, chip.top() + 1.0), vec2(RENAME_W + 4.0, h - 2.0));
@@ -2274,31 +2274,31 @@ impl ClipApp {
                 clip.galley(at - vec2(0.0, g.size().y / 2.0), g, p.t1);
             }
             if muted {
-                clip.text(pos2(at.x + name_w + 6.0, at.y), Align2::LEFT_CENTER, MUTED, sans(12.0), p.t3);
+                clip.text(pos2(at.x + name_w + 6.0, at.y), Align2::LEFT_CENTER, MUTED, sans(12.0), p.t2);
             }
             if shown > 0.01 {
                 let lit = pill.as_ref().map_or(0.0, |r| anim(ui, r.id.with("hov"), r.hovered() || r.dragged(), 0.12));
                 let pc = painter.with_clip_rect(vol.intersect(painter.clip_rect()));
-                let a = shown * fade.max(0.55);
-                pc.rect_filled(vol, 5, p.ctl.gamma_multiply(0.85 * fade.max(0.6)));
+                pc.rect_filled(vol, 5, p.ctl);
                 pc.rect_filled(vol, 5, p.line2.gamma_multiply(lit));
                 let gauge = full.height() >= 20.0;
                 let y = full.center().y - if gauge { 2.0 } else { 0.0 };
                 let ink = if volume == glint_core::clip::edit::FULL_VOLUME { mix(p.t3, p.t2, lit) } else { mix(p.t2, p.t1, lit) };
-                pc.text(pos2(full.center().x, y), Align2::CENTER_CENTER, format!("{volume}%"), mono(11.0), ink.gamma_multiply(a));
+                pc.text(pos2(full.center().x, y), Align2::CENTER_CENTER, format!("{volume}%"), mono(11.0), ink.gamma_multiply(shown));
                 if gauge {
                     let level = ctx.animate_value_with_time(pill_id.with("level"), f32::from(volume) / f32::from(MAX_VOLUME), 0.15);
                     let line = Rect::from_min_max(pos2(full.left() + 7.0, full.bottom() - 6.0), pos2(full.right() - 7.0, full.bottom() - 4.0));
                     let fill = source.map_or(p.t2, |s| WAVES[s % WAVES.len()]);
-                    pc.rect_filled(line, 1, p.line2.gamma_multiply(a));
-                    pc.rect_filled(Rect::from_min_max(line.min, pos2(line.left() + line.width() * level, line.bottom())), 1, fill.gamma_multiply(a));
+                    pc.rect_filled(line, 1, p.line2.gamma_multiply(shown));
+                    pc.rect_filled(Rect::from_min_max(line.min, pos2(line.left() + line.width() * level, line.bottom())), 1, fill.gamma_multiply(shown));
                 }
             }
             let open = state.row_menu.as_ref().is_some_and(|(n, _)| n == name);
             let hd = anim(ui, more.id.with("hov"), more.hovered() || open, 0.12);
+            clip.rect_filled(dots, 5, p.ctl);
             clip.rect_filled(dots, 5, p.line2.gamma_multiply(hd));
             for dx in [-4.0, 0.0, 4.0] {
-                clip.circle_filled(dots.center() + vec2(dx, 0.0), 1.3, mix(p.t3, p.t1, hd));
+                clip.circle_filled(dots.center() + vec2(dx, 0.0), 1.3, mix(p.t2, p.t1, hd));
             }
         }
         let mut fade_change = None;
@@ -2524,7 +2524,8 @@ impl ClipApp {
         let x = x_of(state.playhead.at(now, ease));
         if x >= area.left() - 1.0 && x <= area.right() + 1.0 {
             let top = ruler.bottom() - 8.0;
-            lanes.vline(x, top..=area.bottom(), Stroke::new(2.0, p.t1));
+            let line = Shape::vline(x, top..=area.bottom(), Stroke::new(2.0, p.t1));
+            lanes.set(playhead, line);
             lanes.add(egui::Shape::convex_polygon(
                 vec![pos2(x - 6.0, top - 1.0), pos2(x + 6.0, top - 1.0), pos2(x, top + 7.0)],
                 p.t1,

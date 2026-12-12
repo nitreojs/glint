@@ -99,7 +99,7 @@ impl Harness {
         h
     }
 
-    fn frame(&mut self, events: Vec<Event>) {
+    fn render(&mut self, events: Vec<Event>) -> egui::FullOutput {
         self.time += 0.016;
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), SCREEN)),
@@ -112,6 +112,12 @@ impl Harness {
         let (app, frame) = (&mut self.app, &mut self.frame);
         let mut out = self.ctx.run_ui(input, |ui| app.ui(ui, frame));
         out.textures_delta.clear();
+
+        out
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        let out = self.render(events);
         self.texts = out
             .shapes
             .iter()
@@ -814,6 +820,62 @@ fn either_trim_edge_snaps_to_the_parked_playhead_between_keyframes() {
         let range = h.app.edit.range;
         assert_eq!(if start { range.start } else { range.end }, head);
         assert_eq!(h.app.pos, head, "release returns to the parked moment");
+    }
+}
+
+#[test]
+fn sound_controls_stay_legible_over_the_waveform_and_playhead_when_muted() {
+    use egui::epaint::Shape;
+
+    for strip in [false, true] {
+        let mut h = Harness::new(1);
+        h.app.strip_single = strip;
+        h.app.edit.set_volume(0, 110);
+        h.app.edit.set_muted(0, true);
+        h.app.peaks = vec![vec![255; (42 * SECOND / wave::BUCKET) as usize]];
+        h.app.pos = 5 * SECOND;
+        h.settle();
+
+        let controls = if strip {
+            ["clip-sound-mute", "clip-sound-more", "clip-sound-volume"]
+        } else {
+            ["clip-lane", "clip-lane-more", "clip-lane-volume"]
+        };
+
+        let [name, menu, volume] = controls.map(|id| h.widget((id, 0_usize)));
+        let shapes = h.render(Vec::new()).shapes;
+        let head = shapes
+            .iter()
+            .position(|c| {
+                matches!(&c.shape,
+                    Shape::LineSegment { points: [a, b], .. }
+                        if a.x == b.x && name.x_range().contains(a.x)
+                            && a.y < name.top() && b.y > name.bottom()
+                )
+            })
+            .expect("playhead crossing the sound name");
+
+        assert!(shapes[..head].iter().any(|c| {
+            matches!(&c.shape, Shape::Mesh(_)) && c.clip_rect.contains(name.center())
+        }));
+        for control in [name, menu, volume] {
+            assert!(
+                shapes[head + 1..].iter().any(|c| matches!(&c.shape,
+                    Shape::Rect(r) if r.rect == control && r.fill.a() == 255
+                )),
+                "opaque background for {control:?}"
+            );
+        }
+
+        for label in ["desktop", timeline::MUTED, "110%"] {
+            assert!(
+                shapes[head + 1..].iter().any(|c| matches!(&c.shape,
+                    Shape::Text(t) if t.galley.text() == label
+                        && t.galley.job.sections[0].format.color.a() == 255
+                )),
+                "opaque {label}"
+            );
+        }
     }
 }
 

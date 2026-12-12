@@ -768,7 +768,7 @@ impl ClipApp {
                 };
                 let piece = self.selected_audio_piece(lane).is_some();
                 let extra = if muted {
-                    ui.painter().layout_no_wrap(if piece { "· piece muted".into() } else { MUTED.into() }, sans(12.0), p.t3).size().x + 6.0
+                    ui.painter().layout_no_wrap(if piece { "· piece muted".into() } else { MUTED.into() }, sans(12.0), p.t2).size().x + 6.0
                 } else { 0.0 };
                 let l = rows.lanes[k];
                 let h = (l.height() - 6.0).min(26.0);
@@ -1384,12 +1384,10 @@ impl ClipApp {
             let (header, color) = if self.grouped() { (HEADER, p.t3) } else { (UNGROUPED, p.acct) };
             painter.text(rows.head.left_center(), egui::Align2::LEFT_CENTER, header, sans(12.0), color);
         }
-        let mut fades = Vec::with_capacity(rows.lanes.len());
         // a volume line taken hold of: which track, over which stretch
         let mut line_grab: Option<(usize, math::Range)> = None;
         for (k, l) in rows.lanes.iter().enumerate() {
             let fade = 1.0 - 0.62 * ease(anim(ui, Id::unique(("clip-lane-fade", k)), lanes[k].muted, 0.3));
-            fades.push(fade);
             let clip = lane_clip(*l);
             clip.rect_filled(*l, 6, p.ctl.gamma_multiply(fade));
             let (x_start, stop) = (inner.left().max(x_of(0)), inner.right().min(x_of(source_dur)));
@@ -1576,43 +1574,42 @@ impl ClipApp {
             }
         }
 
+        let playhead = painter.add(Shape::Noop);
         for (k, chip) in chips.iter().enumerate() {
-            let fade = fades[k];
             let (volume, muted) = self.lane_controls(&lanes[k]);
             let clip = lane_clip(rows.lanes[k]);
-            clip.rect_filled(chip.rect, 5, p.ctl.gamma_multiply(0.85 * fade.max(0.6)));
+            clip.rect_filled(chip.rect, 5, p.ctl);
             if self.lane_drag == Some(k) {
                 clip.rect_stroke(chip.rect, 5, Stroke::new(1.5, p.acc), StrokeKind::Inside);
             }
             let button = Rect::from_min_size(chip.rect.min, vec2(chip.rect.height(), chip.rect.height()));
             let h = anim(ui, chip.resp.id.with("hov"), chip.resp.hovered(), 0.12);
             clip.rect_filled(button, 5, p.line2.gamma_multiply(h));
-            speaker(&clip, button.center() - vec2(1.0, 0.0), p.t1.gamma_multiply(fade.max(0.7)), !muted);
+            speaker(&clip, button.center() - vec2(1.0, 0.0), if muted { p.t2 } else { p.t1 }, !muted);
             let at = pos2(button.right() + 6.0, chip.rect.center().y);
             let nw = if renaming == Some(k) {
                 RENAME_W
             } else {
-                let g = clip.layout_no_wrap(lanes[k].name(&info.tracks).to_string(), medium(12.0), p.t1.gamma_multiply(fade.max(0.55)));
+                let g = clip.layout_no_wrap(lanes[k].name(&info.tracks).to_string(), medium(12.0), p.t1);
                 let nw = g.size().x;
                 clip.galley(at - vec2(0.0, g.size().y / 2.0), g, p.t1);
                 nw
             };
             if muted {
                 let label = if self.selected_audio_piece(&lanes[k]).is_some() { "· piece muted" } else { MUTED };
-                clip.text(pos2(at.x + nw + 6.0, at.y), egui::Align2::LEFT_CENTER, label, sans(12.0), p.t3);
+                clip.text(pos2(at.x + nw + 6.0, at.y), egui::Align2::LEFT_CENTER, label, sans(12.0), p.t2);
             }
             if chip.shown > 0.01 {
                 let vol = volume;
                 let popped = matches!(self.volume_pop, Some((j, _)) if j == k);
                 let lit = chip.vol_resp.as_ref().map_or(0.0, |r| anim(ui, r.id.with("hov"), r.hovered() || r.dragged() || popped, 0.12));
                 let pill = lane_clip(chip.vol);
-                let a = chip.shown * fade.max(0.55);
-                pill.rect_filled(chip.vol, 5, p.ctl.gamma_multiply(0.85 * fade.max(0.6)));
+                pill.rect_filled(chip.vol, 5, p.ctl);
                 pill.rect_filled(chip.vol, 5, p.line2.gamma_multiply(lit));
                 let gauge = chip.full.height() >= 20.0;
                 let y = chip.full.center().y - if gauge { 2.0 } else { 0.0 };
                 let ink = if vol == FULL_VOLUME { mix(p.t3, p.t2, lit) } else { mix(p.t2, p.t1, lit) };
-                pill.text(pos2(chip.full.center().x, y), egui::Align2::CENTER_CENTER, format!("{vol}%"), mono(11.0), ink.gamma_multiply(a));
+                pill.text(pos2(chip.full.center().x, y), egui::Align2::CENTER_CENTER, format!("{vol}%"), mono(11.0), ink.gamma_multiply(chip.shown));
                 if gauge {
                     let level = ui.ctx().animate_value_with_time(
                         Id::unique(("clip-lane-vol-level", k)),
@@ -1621,15 +1618,16 @@ impl ClipApp {
                     );
                     let line = Rect::from_min_max(pos2(chip.full.left() + 7.0, chip.full.bottom() - 6.0), pos2(chip.full.right() - 7.0, chip.full.bottom() - 4.0));
                     let fill = lanes[k].source.map_or(p.t2, |s| WAVES[s % WAVES.len()]);
-                    pill.rect_filled(line, 1, p.line2.gamma_multiply(a));
-                    pill.rect_filled(Rect::from_min_max(line.min, pos2(line.left() + line.width() * level, line.bottom())), 1, fill.gamma_multiply(a));
+                    pill.rect_filled(line, 1, p.line2.gamma_multiply(chip.shown));
+                    pill.rect_filled(Rect::from_min_max(line.min, pos2(line.left() + line.width() * level, line.bottom())), 1, fill.gamma_multiply(chip.shown));
                 }
             }
             let open = matches!(self.lane_menu, Some((j, ..)) if j == k);
             let hd = anim(ui, chip.more.id.with("hov"), chip.more.hovered() || open, 0.12);
+            clip.rect_filled(chip.dots, 5, p.ctl);
             clip.rect_filled(chip.dots, 5, p.line2.gamma_multiply(hd));
             for dx in [-4.0, 0.0, 4.0] {
-                clip.circle_filled(chip.dots.center() + vec2(dx, 0.0), 1.3, mix(p.t3, p.t1, hd));
+                clip.circle_filled(chip.dots.center() + vec2(dx, 0.0), 1.3, mix(p.t2, p.t1, hd));
             }
         }
         if let Some(from) = self.lane_drag
@@ -1709,7 +1707,8 @@ impl ClipApp {
         let x = x_of(head_t);
         if visible(x) {
             let top = area.top() + 8.0;
-            painter.vline(x, top..=rows.span.bottom() + 2.0, Stroke::new(2.0, p.t1));
+            let line = Shape::vline(x, top..=rows.span.bottom() + 2.0, Stroke::new(2.0, p.t1));
+            painter.set(playhead, line);
             let tri = vec![pos2(x - 6.0, top - 1.0), pos2(x + 6.0, top - 1.0), pos2(x, top + 7.0)];
             painter.add(Shape::convex_polygon(tri, p.t1, Stroke::NONE));
         }
