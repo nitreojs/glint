@@ -48,7 +48,7 @@ jobs:
           tmp=$(cygpath -u "$RUNNER_TEMP")
           curl -sSLfo "$tmp/minisign.zip" "$MINISIGN_URL"
           echo "$MINISIGN_SHA256  $tmp/minisign.zip" | sha256sum -c -
-          unzip -q "$tmp/minisign.zip" -d "$tmp/minisign"
+          powershell.exe -NoProfile -NonInteractive -Command 'Expand-Archive -LiteralPath "$env:RUNNER_TEMP\minisign.zip" -DestinationPath "$env:RUNNER_TEMP\minisign" -ErrorAction Stop'
           minisign="$tmp/minisign/minisign-win64/x86_64/minisign.exe"
           key="$tmp/glint.minisign.key"
           trap 'rm -f "$key"' EXIT
