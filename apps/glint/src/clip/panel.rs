@@ -174,6 +174,7 @@ impl ClipApp {
         let mut child = ui.new_child(UiBuilder::new().max_rect(top).layout(Layout::top_down(Align::Min)));
         let plan = egui::ScrollArea::vertical()
             .id_salt("clip-panel-rows")
+            .animated(widgets::motion())
             .auto_shrink([false, false])
             .max_height(top.height())
             .show(&mut child, |ui| {
@@ -439,9 +440,10 @@ impl ClipApp {
         let point = |x: f32, y: f32| c + vec2(x * turn.cos() - y * turn.sin(), x * turn.sin() + y * turn.cos());
         ui.painter().add(Shape::line(vec![point(-2.0, -4.0), point(2.0, 0.0), point(-2.0, 4.0)], Stroke::new(1.5, color)));
         ui.painter().text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, "advanced encoding", sans(13.0), color);
-        if t <= 0.0 {
+        if !open && t <= 0.0 {
             return;
         }
+
         let height_id = Id::unique("clip-more-height");
         let full = ui.data(|d| d.get_temp::<f32>(height_id)).unwrap_or(140.0);
         let at = ui.cursor().min + vec2(0.0, 6.0);
@@ -453,9 +455,13 @@ impl ClipApp {
         body.set_opacity(t);
         body.spacing_mut().item_spacing = vec2(6.0, 6.0);
         self.more_rows(&mut body, look, bitrate);
-        let measured = body.min_rect().height();
-        ui.data_mut(|d| d.insert_temp(height_id, measured));
-        ui.advance_cursor_after_rect(shown);
+        let measured = body.min_rect();
+        ui.data_mut(|d| d.insert_temp(height_id, measured.height()));
+        ui.advance_cursor_after_rect(if open { measured } else { shown });
+        if open && resp.clicked() {
+            ui.scroll_to_rect(measured, None);
+        }
+
         if t < 1.0 {
             ui.ctx().request_repaint();
         }

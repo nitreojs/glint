@@ -125,7 +125,7 @@ impl Harness {
             .shapes
             .iter()
             .filter_map(|c| match &c.shape {
-                egui::epaint::Shape::Text(t) => Some((t.galley.text().to_string(), Rect::from_min_size(t.pos, t.galley.size()))),
+                egui::epaint::Shape::Text(t) => Some((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))),
                 _ => None,
             })
             .collect();
@@ -424,44 +424,54 @@ fn switching_from_quality_to_a_size_budget_restores_the_numeric_estimate() {
 #[test]
 fn more_options_hold_bitrate_and_codec_and_a_bitrate_replaces_the_size_limit() {
     let mut h = Harness::new(2);
+    let top = h.at("output").y;
+    let panel = h.at("resolution");
+    let show_goals = |h: &mut Harness| h.wheel(panel, 12.0);
+    let show_encoding = |h: &mut Harness| h.wheel(panel, -12.0);
     h.click(h.at("advanced encoding"));
+
     assert!(h.app.saved.more);
     assert!(h.has("bitrate") && h.has("auto") && h.has("codec") && h.has("same as source (h.264)"));
 
+    show_goals(&mut h);
     h.click(h.at("size limit"));
     h.click(h.at("≤ 10 MB"));
+    assert_eq!(h.at("output").y, top);
+    show_encoding(&mut h);
+
     assert_eq!(h.app.saved.export.target_mb, Some(10));
     assert!(h.texts.iter().any(|(t, _)| t.starts_with("· ") && t.ends_with(" Mbps")), "the size limit's bitrate shows next to auto");
 
-    h.wheel(h.at("advanced encoding"), -4.0);
-    h.settle();
     h.click(h.at("… Mbps"));
     h.frame(vec![Event::Text("3".into())]);
     h.settle();
+    show_encoding(&mut h);
+
     assert_eq!((h.app.saved.export.kbps, h.app.saved.export.target_mb), (Some(3000), None));
-    assert!(h.has("size goal · manual · 3 Mbps"));
     assert!(!h.texts.iter().any(|(t, _)| t.starts_with("· ") && t.ends_with(" Mbps")));
     assert_eq!(h.starts("≈ ").as_deref(), Some("≈ 18 MB"));
 
+    show_goals(&mut h);
+    assert!(h.has("size goal · manual · 3 Mbps"));
     h.click(h.at("size limit"));
     h.click(h.at("≤ 25 MB"));
+
     assert_eq!((h.app.saved.export.kbps, h.app.saved.export.target_mb), (None, Some(25)));
     assert!(h.app.custom_mbps.is_empty());
 
-    h.wheel(h.at("advanced encoding"), -4.0);
-    h.settle();
+    show_encoding(&mut h);
     h.click(h.at("… Mbps"));
     h.frame(vec![Event::Text("999".into())]);
     h.settle();
     assert_eq!((h.app.saved.export.kbps, h.app.saved.export.target_mb), (None, Some(25)), "out of range stays auto");
 
     // The advanced options can extend below the pinned save footer.
-    h.wheel(h.at("advanced encoding"), -4.0);
-    h.settle();
+    show_encoding(&mut h);
     h.click(h.at("same as source (h.264)"));
     h.click(h.at("hevc"));
     assert_eq!(h.app.saved.export.codec, export::CodecChoice::Hevc);
 
+    show_encoding(&mut h);
     h.click(h.at("advanced encoding"));
     assert!(!h.app.saved.more);
     assert!(!h.has("bitrate"));
@@ -1853,9 +1863,14 @@ fn wrapped_reasons_stay_above_save_and_can_each_be_reversed() {
     h.settle();
 
     let save = h.app.save_rect;
+    let width = save.expand(0.5).x_range();
     for label in ["cropped", "360p", "24 fps", "custom bitrate", "can't copy this file", "keep tracks separate"] {
-        let point = h.at_last(label);
-        assert!(save.x_range().contains(point.x) && point.y < save.top(), "{label}");
+        let (_, bounds) = h.texts.iter().rev().find(|(text, _)| text == label).unwrap();
+
+        assert!(
+            width.contains(bounds.left()) && width.contains(bounds.right()) && bounds.bottom() < save.top(),
+            "{label} at {bounds:?} must fit above save at {save:?}",
+        );
     }
     h.click(h.at_last("custom bitrate"));
     assert_eq!(h.app.saved.export.kbps, None);
