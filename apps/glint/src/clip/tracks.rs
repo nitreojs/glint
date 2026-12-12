@@ -2377,13 +2377,17 @@ impl ClipApp {
         for (row, preview) in fade_rows {
             let header = (rows[row.row].as_str(), sound_row(row.row));
             let (picked, change) = row.handles(ui, look, &lanes, header, x_of, preview);
-            sound_pick = sound_pick.or(picked.map(SoundSelection::Imported));
+            sound_pick = picked.or(sound_pick);
             fade_change = fade_change.or(change);
         }
 
         let picked_sound = sound_pick.is_some();
-        if let Some(key) = sound_pick {
-            state.sound_selection = Some(key);
+        if let Some(selection) = sound_pick {
+            if selection == SoundSelection::LinkedFade {
+                state.focus = false;
+            }
+
+            state.sound_selection = Some(selection);
         }
 
         // a sound row's menu

@@ -11,6 +11,7 @@ use super::{
 #[derive(PartialEq)]
 pub(super) enum SoundSelection {
     Imported(u32),
+    LinkedFade,
     Empty(String),
 }
 
@@ -315,6 +316,7 @@ impl ClipApp {
 
         let key = match selection {
             SoundSelection::Imported(key) => *key,
+            SoundSelection::LinkedFade => return true,
             SoundSelection::Empty(name) => {
                 if delete {
                     self.row_action(name.clone(), RowAct::DeleteEmpty);

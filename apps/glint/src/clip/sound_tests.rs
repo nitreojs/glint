@@ -909,6 +909,9 @@ fn fading_another_videos_lane_preserves_the_open_clip_and_its_playhead() {
     let key = h.app.project.as_ref().unwrap().current_for_tests();
     h.add_video("second.mp4", 10, 2);
     let current = h.app.project.as_ref().unwrap().current_for_tests();
+    h.click(h.widget(("clip-sound-block", current, 0_usize)).center() + vec2(0.0, 5.0));
+    assert!(matches!(h.app.selected, Some(Selected::Audio { .. })));
+
     let before = h.app.edit.clone();
     let pos = h.app.pos;
     let original = h.app.project.as_ref().unwrap().project_for_tests().clone();
@@ -928,6 +931,17 @@ fn fading_another_videos_lane_preserves_the_open_clip_and_its_playhead() {
     assert_eq!(h.app.edit, before);
     assert!((fade - 14 * SECOND).abs() < SECOND / 5);
     assert_eq!(project, &expected);
+    assert!(h.app.selected.is_none());
+
+    for shortcut in [Key::Delete, Key::S, Key::Backspace] {
+        h.key(shortcut, true);
+        h.key(shortcut, false);
+        h.settle();
+
+        assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &expected);
+        assert_eq!(h.app.edit, before);
+    }
+
     h.undo();
     assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &original);
 }

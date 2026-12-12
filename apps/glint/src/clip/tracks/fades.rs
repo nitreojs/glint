@@ -6,7 +6,7 @@ use glint_core::clip::math::{Range, SECOND, fmt_time};
 use glint_core::clip::project::{Project, SoundFades};
 use glint_ui::widgets::Look;
 
-use super::{HANDLE_HIT, fade_curve, fade_curves};
+use super::{HANDLE_HIT, SoundSelection, fade_curve, fade_curves};
 
 pub(super) struct FadeChange {
     key: u32,
@@ -116,7 +116,7 @@ impl FadeRow {
         (name, rect): (&str, Rect),
         x_of: impl Fn(i64) -> f32,
         preview: SoundFades,
-    ) -> (Option<u32>, Option<FadeChange>) {
+    ) -> (Option<SoundSelection>, Option<FadeChange>) {
         let (left, right) = (x_of(self.span.start), x_of(self.span.end));
         if right - left < 20.0 {
             return (None, None);
@@ -170,10 +170,11 @@ impl FadeRow {
 
             let primary = PointerButton::Primary;
             let released = resp.drag_stopped_by(primary);
-            if self.lane.is_none()
-                && (resp.is_pointer_button_down_on() || released || resp.clicked())
-            {
-                picked = Some(self.key);
+            if resp.is_pointer_button_down_on() || released || resp.clicked() {
+                picked = Some(match self.lane {
+                    Some(_) => SoundSelection::LinkedFade,
+                    None => SoundSelection::Imported(self.key),
+                });
             }
 
             if released || resp.double_clicked() {
