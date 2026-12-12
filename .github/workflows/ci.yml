@@ -23,6 +23,20 @@ jobs:
         run: cargo clippy --workspace --release --all-targets --locked -- -D warnings
       - name: test
         run: cargo test --workspace --release --lib --bins --locked
+      - name: build windows export panel preview
+        if: github.event_name == 'push' && github.ref == 'refs/heads/preview/export-panel'
+        run: |
+          cargo build --release -p glint --locked
+          Set-Content -Path target/release/open-editor.cmd -Encoding ascii -Value '@start "" "%~dp0glint.exe" --clip'
+      - name: upload windows export panel preview
+        if: github.event_name == 'push' && github.ref == 'refs/heads/preview/export-panel'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: glint-export-panel-windows-x64
+          path: |
+            target/release/glint.exe
+            target/release/open-editor.cmd
+          if-no-files-found: error
 
   native:
     strategy:
