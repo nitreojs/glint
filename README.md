@@ -4,9 +4,10 @@ screenshots and screen recording for windows and macos, living in your tray or m
 
 **[download glint](https://github.com/nitreojs/glint/releases/latest)** · [afterglow](#afterglow)
 
-on windows, run the exe and look in your tray. glint checks for updates from there.
+on windows, run the exe and look in your tray\
+glint checks for updates from there
 
-on macos, [build the menu bar app](#macos).
+on macos, [build the menu bar app](#macos)
 
 <p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="docs/readme/hero-light.png"><img src="docs/readme/hero.png" alt="glint: grab it, record it, trim it, send it" width="880"></picture></p>
 
@@ -14,12 +15,14 @@ on macos, [build the menu bar app](#macos).
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/readme/head-screenshots-light.png"><img src="docs/readme/head-screenshots.png" alt="draw on it, type on it, blur the rest" width="880"></picture>
 
-`ctrl+printscreen`, drag over the thing, done.
+`ctrl+printscreen`, drag over the thing, done
 
-or don't stop there: pens, arrows, boxes, numbered steps, text in any font you have, blur and pixelate for the stuff nobody should see.
+or don't stop there: pens, arrows, boxes, numbered steps, text in any font you have, blur and pixelate for the stuff nobody should see
 
 - make the toolbar yours: hide tools, move them around, give them your keys
-- draw outside the selection and resize it to reframe. only what's inside gets copied or saved. turn on the magnifier if you need it
+- draw outside the selection and resize it to reframe\
+  only what's inside gets copied or saved\
+  turn on the magnifier if you need it
 - hold `shift` while drawing with the pen for a straight line
 - with **blur** or **pixelate**, drag a box or `shift+drag` to paint just the bits you want
 
@@ -29,7 +32,8 @@ or don't stop there: pens, arrows, boxes, numbered steps, text in any font you h
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/readme/head-grab-light.png"><img src="docs/readme/head-grab.png" alt="grab a piece, make it bigger" width="880"></picture>
 
-grab a piece of the screen or paste a picture with `ctrl+v`, then pin it above every window. drag a corner to resize; hold `shift` to keep its shape.
+grab a piece of the screen or paste a picture with `ctrl+v`, then pin it above every window\
+drag a corner to resize; hold `shift` to keep its shape
 
 <details>
 <summary>see it in action</summary>
@@ -42,38 +46,71 @@ grab a piece of the screen or paste a picture with `ctrl+v`, then pin it above e
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/readme/head-recording-light.png"><img src="docs/readme/head-recording.png" alt="record it, then cut the boring part" width="880"></picture>
 
-`ctrl+alt+printscreen`, pick a region or a window, go. it records straight off the gpu with your mic and system sound. it can show your clicks and keys, too.
+`ctrl+alt+printscreen`, pick a region or a window, go\
+it records straight off the gpu with your mic and system sound\
+it can show your clicks and keys, too
 
-then trim it, crop it, mute a track, squeeze it under a size. use `←` and `→` to go frame by frame.
+then trim it, crop it, mute a track, squeeze it under a size\
+use `←` and `→` to go frame by frame
 
 <details>
 <summary>the timeline, one move at a time</summary>
 
-use **+ add video** or drop a file on the timeline to add it to the project. drag clips between tracks; the higher track supplies the picture, and overlapping ends on the same track crossfade. drag a sound row's volume line to adjust that piece. **save** exports the timeline, not just the selected clip. the arrangement isn't saved when you close the editor or open another file.
+use **+ add video** or drop a video on the timeline to add it to the project\
+use **+ add sound** or drop an mp3 or wav into the editor to add it at the playhead
+
+- `shift+drag` a clip to move it along the timeline or between tracks
+- drag a video or sound track by its name to reorder it
+- the higher video track supplies the picture, and overlapping ends on the same track crossfade
+- drag a sound clip's volume line to adjust its level, or drag its top corners to fade in or out
+
+**save** exports the whole timeline\
+to keep editing later, click the arrow next to **save** and choose **save project…**\
+keep the source files and drop the `.glint` file back into the editor to pick up where you left off
 
 open **clip details** for the selected recording's individual pieces, clicks, and keys:
 
-- **trim** — drag an edge to the playhead to snap there. hold `ctrl` to bypass snapping.
-- **cut a piece out** — press `s` at both ends, then right-click the piece in the thumbnail strip to remove or restore it.
-- **change speed** — `shift+drag` an edge of a kept piece. the other edge stays put, and the clip keeps the same source frames. speed and duration show as you drag; pitch follows speed.
-- **pick a side at a split** — park the playhead in the piece you want, or drag from that side of the split.
-- **undo a stretch or join two pieces** — double-click a retimed piece to go back to `1×`; `ctrl+z` brings its speed back. right-click a split to merge two kept pieces at the same speed.
-- **group or ungroup** — press `g` to switch between linked editing and editing individual audio pieces.
-- **quiet part of one track** — choose **ungroup this track** in its menu, click its waveform, then press `s` at each cut. click the piece and scroll over it in **clip details** to change volume, or press `delete` / `backspace` to silence it. right-click a piece to silence or restore it, or right-click a split to merge pieces with matching audio settings. **group this track** goes back to linked editing without losing your audio changes.
-- **start with your mix** — set the whole track's volume, then choose **remember track volume** in its `…` menu. future clips with that track name use the remembered volume without changing what gets recorded. remember `100%` to clear the default.
-- **style clicks and keys** — right-click the label on either timeline lane for its style controls. left-click still hides or shows the overlay.
+- **trim** — drag an edge to the playhead to snap there\
+  hold `ctrl` to bypass snapping
+- **cut a piece out** — press `s` at both ends, then right-click the piece in the thumbnail strip to remove or restore it
+- **change speed** — `shift+drag` an edge of a kept piece\
+  the other edge stays put, and the clip keeps the same source frames\
+  speed and duration show as you drag\
+  pitch follows speed on windows and stays the same on macos
+- **pick a side at a split** — park the playhead in the piece you want, or drag from that side of the split
+- **undo a stretch or join two pieces** — double-click a retimed piece to go back to `1×`; `ctrl+z` brings its speed back\
+  right-click a split to merge two kept pieces at the same speed
+- **group or ungroup** — press `g` to switch between linked editing and editing individual audio pieces
+- **quiet part of one track** — choose **ungroup this track** in its menu, click its waveform, then press `s` at each cut\
+  click the piece and scroll over it in **clip details** to change volume, or press `delete` / `backspace` to silence it\
+  right-click a piece to silence or restore it, or right-click a split to merge pieces with matching audio settings\
+  **group this track** goes back to linked editing without losing your audio changes
+- **start with your mix** — set the whole track's volume, then choose **remember track volume** in its `…` menu\
+  future clips with that track name use the remembered volume without changing what gets recorded\
+  remember `100%` to clear the default
+- **style clicks and keys on windows** — right-click the label on either timeline lane for its style controls\
+  left-click still hides or shows the overlay\
+  on macos, choose overlays before you record because they become part of the picture
 
-glint and afterglow collect waveforms and an overview while recording. for other videos, the editor draws waveforms as the audio comes in. previews are cached on your pc, not in the video.
+glint and afterglow collect waveforms and an overview while recording\
+for other videos, the editor draws waveforms as the audio comes in\
+previews are cached on your pc, not in the video
 
 </details>
 
 <details>
 <summary>save it, send it, keep the original (or don't)</summary>
 
-- pick **original**, **compress**, or **size limit** under **output**. codec and manual bitrate are under **advanced encoding**.
-- if nothing needs re-encoding, glint says so and exports losslessly. when sound is combined, tracks that end early go quiet while the clip keeps playing.
-- drag the saved thumbnail or filename into a chat, or click it and paste with `ctrl+v`. after eight seconds idle, the card shrinks beside **save**, but still works the same way. hover for size or click the folder to show it in explorer.
-- in **settings → recording → after trimming**, keep both files (the default), keep only the trimmed copy, or ask each time. glint only recycles the original on editor close if the edited copy saved successfully and still exists. unsaved edits or a later failed or cancelled export keep the original.
+- pick **original**, **compress**, or **size limit** under **output**\
+  codec and manual bitrate are under **advanced encoding**
+- if nothing needs re-encoding, glint says so and exports losslessly\
+  when sound is combined, tracks that end early go quiet while the clip keeps playing
+- drag the saved thumbnail or filename into a chat, or click it and paste with `ctrl+v`\
+  after eight seconds idle, the card shrinks beside **save**, but still works the same way\
+  hover for size or click the folder to show it in explorer
+- in **settings → recording → after trimming**, keep both files (the default), keep only the trimmed copy, or ask each time\
+  glint only recycles the original on editor close if the edited copy saved successfully and still exists\
+  unsaved edits or a later failed or cancelled export keep the original
 
 </details>
 
@@ -83,7 +120,8 @@ glint and afterglow collect waveforms and an overview while recording. for other
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/readme/head-gallery-light.png"><img src="docs/readme/head-gallery.png" alt="everything, findable" width="880"></picture>
 
-every shot and clip in one place. hover to play, search by app or game or day, drag straight into a chat.
+every shot and clip in one place\
+hover to play, search by app or game or day, drag straight into a chat
 
 - under **filter → video edits**, pick **untrimmed** for originals or **trimmed** for exports
 - `shift+click` a video to open a separate editor without leaving the gallery
@@ -94,16 +132,23 @@ every shot and clip in one place. hover to play, search by app or game or day, d
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/readme/head-afterglow-light.png"><img src="docs/readme/head-afterglow.png" alt="it was recording the whole time" width="880"></picture>
 
-glint's little sibling for games. it keeps the last minute of your screen and sound; `alt+f10` saves it. clips open in glint's editor.
+glint's little sibling for games\
+it keeps the last minute of your screen and sound; `alt+f10` saves it\
+clips open in glint's editor
 
 **[download afterglow](https://github.com/nitreojs/glint/releases?q=afterglow)**
 
 <details>
 <summary>if a save gets stuck</summary>
 
-open **diagnostics** from either tray menu to see the current or previous run. search for a clip, filter by event type or level, or select an error to see what happened around it. **open raw log** opens the whole thing in notepad.
+open **diagnostics** from either tray menu to see the current or previous run\
+search for a clip, filter by event type or level, or select an error to see what happened around it\
+**open raw log** opens the whole thing in notepad
 
-afterglow writes mp4s directly. diagnostics says if a clip saved, was shortened by the memory cap, or timed out. if a save stalls, you can try again after 90 seconds. any `.mp4.part` stays separate from finished clips.
+afterglow writes mp4s directly\
+diagnostics says if a clip saved, was shortened by the memory cap, or timed out\
+if a save stalls, you can try again after 90 seconds\
+any `.mp4.part` stays separate from finished clips
 
 </details>
 
@@ -116,35 +161,66 @@ on windows with rust:
 cargo build --release -p glint
 ```
 
-the exe ends up in `target/release/glint.exe`. use `-p afterglow` to build afterglow instead.
+the exe ends up in `target/release/glint.exe`\
+use `-p afterglow` to build afterglow instead
 
 </details>
 
 ## macos
 
-macos 15.2 or newer. build with rust and the xcode command line tools.
+macos 15.2 or newer\
+build with rust and the xcode command line tools
 
 ```sh
 ./tools/macos-app.sh
 open target/macos/glint.app
 ```
 
-to keep screen recording permission across rebuilds, sign with the same apple development identity. set it once with `GLINT_SIGN_IDENTITY="<certificate name or fingerprint>" ./tools/macos-app.sh`. builds reuse the selected identity from `target/macos/signing-identity`.
+to keep screen recording permission across rebuilds, sign with the same apple development identity\
+set it once with `GLINT_SIGN_IDENTITY="<certificate name or fingerprint>" ./tools/macos-app.sh`\
+builds reuse the selected identity from `target/macos/signing-identity`
 
-if a previous ad-hoc build still appears enabled after changing the signing identity, reset the old screen recording grant with `tccutil reset ScreenCapture io.github.nitreojs.glint`. open the rebuilt app and grant access again.
+if a previous ad-hoc build still appears enabled after changing the signing identity, reset the old screen recording grant with `tccutil reset ScreenCapture io.github.nitreojs.glint`\
+open the rebuilt app and grant access again
 
-look for the glint icon in the menu bar. when a screen capture needs permission, glint opens screen & system audio recording in system settings. allow glint there and reopen it. microphone access is needed only if you turn on the microphone in recording settings.
+look for the glint icon in the menu bar\
+when a screen capture needs permission, glint opens screen & system audio recording in system settings\
+allow glint there and reopen it\
+microphone access is needed only if you turn on the microphone in recording settings
 
-- `ctrl+shift+4` selects a screenshot region. the editor stays on the frozen screen with its toolbar next to the selection. drag the selection handles to reframe, or use the toolbar to draw, add text, or blur part of the image. `enter` uses your screenshot settings, `cmd+c` copies, `cmd+s` saves, and `esc` closes the editor.
-- `ctrl+shift+3` captures the monitor under the pointer. add `option` to capture all displays and open a preview.
-- `ctrl+option+shift+4` selects a recording region. press the same shortcut again to stop. use **record window…** in the menu for a single window. a countdown can be set in recording settings. pause or resume with **ctrl+option+shift+p**. system sound and the microphone are saved as separate tracks.
-- screenshots can go to the clipboard, disk, or both. recordings save to mp4. the default folder is `~/Pictures/glint`. **recent** in the menu opens saved captures.
+- `ctrl+shift+4` selects a screenshot region\
+  the editor stays on the frozen screen with its toolbar next to the selection\
+  drag the selection handles to reframe, or use the toolbar to draw, add text, or blur part of the image\
+  `enter` uses your screenshot settings, `cmd+c` copies, `cmd+s` saves, and `esc` closes the editor
+- `ctrl+shift+3` captures the monitor under the pointer\
+  add `option` to capture all displays and open a preview
+- `ctrl+option+shift+4` selects a recording region\
+  press the same shortcut again to stop\
+  use **record window…** in the menu for a single window\
+  a countdown can be set in recording settings\
+  pause or resume with **ctrl+option+shift+p**\
+  system sound and the microphone are saved as separate tracks
+- screenshots can go to the clipboard, disk, or both\
+  recordings save to mp4\
+  the default folder is `~/Pictures/glint`\
+  **recent** in the menu opens saved captures
 
-both systems use the same screenshot editor for the toolbar, marks, text styling, selection, clipboard strip, and undo. windows draws it with direct2d and directwrite. macos takes input through appkit and draws it with core graphics and textkit. the clipboard strip shows the current clipboard image and recent glint screenshots. the crosshair and pixel magnifier can be turned on in general settings. **draw first** and **pin to screen** are available on macos.
+both systems use the same screenshot editor for the toolbar, marks, text styling, selection, clipboard strip, and undo\
+windows draws it with direct2d and directwrite\
+macos takes input through appkit and draws it with core graphics and textkit\
+the clipboard strip shows the current clipboard image and recent glint screenshots\
+the crosshair and pixel magnifier can be turned on in general settings\
+**draw first** and **pin to screen** are available on macos
 
-settings, diagnostics, the gallery, and the clip editor use the same views on both platforms. recordings open in the clip editor from the gallery or **trim last recording** in the menu. macos uses avfoundation for clip playback and export. gallery files can be dragged out, and screenshots and recordings can be uploaded using the same upload settings. the updater and afterglow are windows-only.
+settings, diagnostics, the gallery, and the clip editor use the same views on both platforms\
+recordings open in the clip editor from the gallery or **trim last recording** in the menu\
+macos uses avfoundation for clip playback and export\
+gallery files can be dragged out, and screenshots and recordings can be uploaded using the same upload settings\
+the updater and afterglow are windows-only
 
-the same script can package a notarized release. use a developer id application certificate and a `notarytool` keychain profile. use a separate target directory to keep the development app and its screen recording grant.
+the same script can package a notarized release\
+use a developer id application certificate and a `notarytool` keychain profile\
+use a separate target directory to keep the development app and its screen recording grant
 
 ```sh
 GLINT_TARGET_DIR="$PWD/target/distribution" \
@@ -153,4 +229,5 @@ GLINT_TARGET_DIR="$PWD/target/distribution" \
   ./tools/macos-app.sh release
 ```
 
-the notarized zip is written under `target/distribution/macos`. set `GLINT_MACOS_TARGET` to `aarch64-apple-darwin` or `x86_64-apple-darwin` to build for a specific architecture.
+the notarized zip is written under `target/distribution/macos`\
+set `GLINT_MACOS_TARGET` to `aarch64-apple-darwin` or `x86_64-apple-darwin` to build for a specific architecture
