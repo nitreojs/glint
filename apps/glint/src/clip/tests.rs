@@ -1802,13 +1802,24 @@ fn playback_out_of_a_zoomed_trimmed_end_pans_with_the_playhead() {
         h.app.pos += 16 * SECOND / 1000;
         h.frame(Vec::new());
         assert!(ruler.x_range().contains(h.strip_head()));
-        if frame == 1 && widgets::motion() {
+        if frame == 1 {
             let (during, width) = h.strip_view().unwrap();
-            assert!(left < during && during < kept - span / 10);
             assert_eq!(width, span);
+            if widgets::motion() {
+                assert!(left < during && during < kept - span / 10);
+            } else {
+                assert!((h.strip_head() - (ruler.left() + ruler.width() / 10.0)).abs() < 1.0);
+            }
         }
     }
-    assert!((h.strip_head() - (ruler.left() + ruler.width() / 10.0)).abs() < 0.1 * ruler.width());
+
+    let (start, width) = h.strip_view().unwrap();
+    let clock = h.project_clip(0).project_at(h.app.pos);
+    let expected = ruler.left() + (clock - start) as f32 * ruler.width() / width as f32;
+    assert!((h.strip_head() - expected).abs() < 1.0);
+    if widgets::motion() {
+        assert!((h.strip_head() - (ruler.left() + ruler.width() / 10.0)).abs() < 0.1 * ruler.width());
+    }
 }
 
 #[test]
