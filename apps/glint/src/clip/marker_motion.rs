@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 
-use eframe::egui::{Painter, Pos2};
+use eframe::egui::{Painter, Pos2, Stroke};
 use glint_ui::widgets::ease;
 
 use super::timeline::MARKER;
 
-const DURATION: f64 = 0.14;
+const ENTER: f64 = 0.18;
+const EXIT: f64 = 0.14;
 
 #[derive(Default)]
 pub(super) struct MarkerMotion {
@@ -20,9 +21,15 @@ struct Pulse {
 }
 
 impl Pulse {
+    fn progress(&self, now: f64) -> f32 {
+        let duration = if self.adding { ENTER } else { EXIT };
+
+        ((now - self.start) / duration).clamp(0.0, 1.0) as f32
+    }
+
     fn level(&self, now: f64) -> f32 {
         let target = if self.adding { 1.0 } else { 0.0 };
-        let progress = ease(((now - self.start) / DURATION) as f32);
+        let progress = ease(self.progress(now));
 
         self.from + (target - self.from) * progress
     }
@@ -83,9 +90,8 @@ impl MarkerMotion {
         }
         self.previous
             .retain(|_, (_, present)| std::mem::take(present));
-        self.pulses.retain(|(key, _), pulse| {
-            self.previous.contains_key(key) && now - pulse.start < DURATION
-        });
+        self.pulses
+            .retain(|(key, _), pulse| self.previous.contains_key(key) && pulse.progress(now) < 1.0);
 
         !self.pulses.is_empty()
     }
@@ -108,8 +114,13 @@ impl MarkerMotion {
         let level = pulse.map_or(1.0, |pulse| pulse.level(now));
         let radius = if hovered { 6.0 } else { 5.0 };
         let mut scale = 0.5 + 0.5 * level;
-        if pulse.is_some_and(|p| p.adding) {
-            scale += 1.2 * level * (1.0 - level);
+        if let Some(pulse) = pulse.filter(|p| p.adding) {
+            let remaining = 1.0 - pulse.progress(now);
+            let ring = 15.0 - 8.0 * remaining * remaining;
+            let stroke = Stroke::new(2.0, MARKER.gamma_multiply(remaining));
+
+            painter.circle_stroke(center, ring, stroke);
+            scale += 2.8 * level * (1.0 - level);
         }
         painter.circle_filled(center, radius * scale, MARKER.gamma_multiply(level));
 

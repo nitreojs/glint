@@ -1647,7 +1647,7 @@ impl ClipApp {
                 .on_hover_text("click jumps here · right-click removes");
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("marker at {}", math::fmt_clock(at))));
             state.marker_motion.paint(
-                &lanes,
+                ui.painter(),
                 now,
                 (marker.key, marker.source),
                 dot.center(),
@@ -1674,7 +1674,7 @@ impl ClipApp {
             let at = clip.project_at(source);
             if (start..=start + span).contains(&at) {
                 let center = pos2(x_of(at), ruler.top() + 7.0);
-                state.marker_motion.paint(&lanes, now, (key, source), center, false);
+                state.marker_motion.paint(ui.painter(), now, (key, source), center, false);
             }
         }
 

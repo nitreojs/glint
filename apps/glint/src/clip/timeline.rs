@@ -1707,7 +1707,7 @@ impl ClipApp {
         let paint_marker = |t, hovered, chosen| {
             let x = x_of(t);
             let center = pos2(x, area.top() + 7.0);
-            let level = self.marker_motion.paint(&painter, now, (0, t), center, hovered);
+            let level = self.marker_motion.paint(ui.painter(), now, (0, t), center, hovered);
             if chosen {
                 painter.circle_stroke(center, 7.5, Stroke::new(1.5, p.t1.gamma_multiply(level)));
             }
