@@ -1256,7 +1256,6 @@ impl ClipApp {
             self.sheet = !self.sheet;
             self.menu = false;
         }
-        let (frame, duration, pos) = (self.frame_len(), self.duration(), math::snap(self.pos, self.fps()));
         if steps != 0 {
             if self.multi() {
                 self.step_project(ctx, steps);
@@ -1264,16 +1263,25 @@ impl ClipApp {
                 self.step(steps);
             }
         }
-        if marker && self.previewing_current() {
+
+        let frame = self.frame_len();
+        let duration = self.duration();
+        let pos = if marker || set_in || set_out || split {
+            self.current_preview_time().map(|t| math::snap(t, self.fps()))
+        } else {
+            None
+        };
+
+        if marker && let Some(pos) = pos {
             self.change(|e| e.add_marker(pos, frame / 2));
         }
-        if set_in && self.previewing_current() {
+        if set_in && let Some(pos) = pos {
             self.change(|e| {
                 e.range.set_start(pos, frame);
                 true
             });
         }
-        if set_out && self.previewing_current() {
+        if set_out && let Some(pos) = pos {
             self.change(|e| {
                 e.range.set_end(pos + frame, duration, frame);
                 true
@@ -1287,7 +1295,7 @@ impl ClipApp {
         if let Some(t) = target {
             self.jump(t);
         }
-        if split && self.previewing_current() {
+        if split && let Some(pos) = pos {
             if let Some(Selected::Audio { source, .. }) = self.selected {
                 if self.change(|e| e.split_audio(source, pos, duration)) {
                     self.select_timeline(Some(Selected::Audio { source, at: pos }));

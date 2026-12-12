@@ -77,8 +77,12 @@ fn equal_timestamps_on_overlapping_clips_still_change_the_picture() {
 #[test]
 fn paused_decoders_follow_only_visible_frames_and_their_neighbours() {
     let mut project = Project::single(Edit::new(2 * SECOND, 0));
-    project.place(0, Clip::new(1, SECOND, Edit::new(2 * SECOND, 0))).unwrap();
-    project.place(0, Clip::new(2, 3 * SECOND, Edit::new(SECOND, 0))).unwrap();
+    project
+        .place(0, Clip::new(1, SECOND, Edit::new(2 * SECOND, 0)))
+        .unwrap();
+    project
+        .place(0, Clip::new(2, 3 * SECOND, Edit::new(SECOND, 0)))
+        .unwrap();
     for i in 1..128 {
         let id = project.add_track(0, Edit::new(4 * SECOND, 0));
         project.move_clip(id, i, 0).unwrap();

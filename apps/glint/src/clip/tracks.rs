@@ -666,16 +666,15 @@ impl ClipApp {
         Some(projectplay::canvas(state.sources[0].info.size))
     }
 
-    pub(super) fn previewing_current(&self) -> bool {
+    pub(super) fn current_preview_time(&self) -> Option<i64> {
         if self.project_canvas().is_none() {
-            return true;
+            return Some(self.pos);
         }
 
-        self.project.as_ref().is_some_and(|s| {
-            self.project_time()
-                .and_then(|t| s.project.shown_at(t))
-                .is_some_and(|shown| s.project.find(s.current) == Some(shown.id))
-        })
+        let state = self.project.as_ref()?;
+        let shown = state.project.shown_at(self.project_time()?)?;
+
+        (state.project.find(state.current) == Some(shown.id)).then_some(shown.t)
     }
 
     /// The edit whose clicks and keys the preview draws, its source time and its video's size, and
@@ -817,7 +816,7 @@ impl ClipApp {
             let size = state.sources[0].info.size;
             let t = self.project_time().unwrap_or(0);
             // from the start again once at the end
-            let t = if t >= state.last_frame() { 0 } else { t };
+            let t = if state.frame_from(t, 0) >= state.last_frame() { 0 } else { t };
             self.pause();
             self.after_engine = None;
             self.engine = Some(Box::new(Engine::start(t, projectplay::canvas(size), self.saved.volume)));

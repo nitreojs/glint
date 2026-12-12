@@ -156,7 +156,7 @@ impl ClipApp {
         self.set_nearest(crisp(place.scale * ppp, self.viewer.fitted));
 
         let cropping = self.cropping.is_some();
-        let current = self.previewing_current();
+        let current = self.current_preview_time().is_some();
         let (shown, shown_scale) = self.overlay_frame(frame, place.scale);
         let crop_t = ease(anim(ui, Id::unique("clip-cropping"), cropping, 0.2));
         if let Some(c) = self.overlay_source().and_then(|(edit, ..)| edit.crop) {

@@ -41,7 +41,10 @@ fn a_paused_overlap_follows_visibility_order_and_history_without_changing_edit_f
         assert_eq!(h.app.name, "second.mp4");
         assert_eq!(h.app.pos, SECOND);
         assert_eq!(h.app.transport_times().0, 5 * SECOND);
-        assert_eq!(h.app.previewing_current(), source_time == Some(SECOND));
+        assert_eq!(
+            h.app.current_preview_time(),
+            source_time.filter(|&t| t == SECOND)
+        );
     };
     check(&h, Some(5 * SECOND));
 
@@ -158,4 +161,77 @@ fn revealing_the_current_video_moves_markers_to_the_frame_shown_after_a_hidden_s
 
     h.key(Key::M, true);
     assert_eq!(h.app.edit.markers, [math::snap(source, 60.0)]);
+}
+
+#[test]
+fn the_last_frame_of_a_slowed_clip_restarts_the_project() {
+    let mut first = info(0, None, None);
+    first.fps = 30.0;
+    let mut h = Harness::opened(first, None);
+    h.add_video("second.mp4", 1, 0);
+    h.app.edit.set_speed(0, Speed::from_milli(500));
+    let end = 44 * SECOND;
+    h.app.engine = Some(Box::new(projectplay::Engine::start(end, (2, 2), 0.0)));
+    h.app.tick_project(&h.ctx);
+    h.app.tick_project(&h.ctx);
+
+    assert_eq!(h.app.pos, 9_833_333);
+    assert_eq!(h.app.transport_times().0, end - 333_334);
+
+    h.app.toggle_play();
+    h.app.tick_project(&h.ctx);
+
+    assert!(h.app.engine.as_ref().unwrap().time() < SECOND);
+    h.app.pause();
+}
+
+fn press(key: Key) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+#[test]
+fn edit_shortcuts_use_the_playing_clips_source_time() {
+    let mut h = Harness::new(0);
+    h.add_video("second.mp4", 10, 1);
+    h.app.edit.set_speed(0, Speed::from_milli(500));
+    h.app.sync_edit();
+    h.app.selected = Some(Selected::Audio { source: 0, at: 0 });
+    h.app.engine = Some(Box::new(projectplay::Engine::start(
+        50 * SECOND,
+        (2, 2),
+        0.0,
+    )));
+
+    h.frame(vec![
+        press(Key::M),
+        press(Key::I),
+        press(Key::O),
+        press(Key::S),
+    ]);
+
+    let pos = h.app.edit.markers[0];
+    assert!((4 * SECOND..5 * SECOND).contains(&pos));
+    assert_eq!(h.app.edit.range.start, pos);
+    assert_eq!(h.app.edit.range.end, pos + h.app.frame_len());
+    assert_eq!(&*h.app.edit.lanes[0].cuts, &[pos]);
+    h.app.pause();
+}
+
+#[test]
+fn an_arrow_and_marker_together_use_the_new_clips_frame() {
+    let mut first = info(0, None, None);
+    first.fps = 30.0;
+    let mut h = Harness::opened(first, None);
+    h.add_video("second.mp4", 10, 0);
+
+    h.frame(vec![press(Key::ArrowLeft), press(Key::M)]);
+
+    assert_eq!(h.app.name, FIRST);
+    assert_eq!(h.app.edit.markers, [42 * SECOND - 333_333]);
 }
