@@ -96,12 +96,22 @@ impl Clip {
 /// One row of video. Its clips are kept in time order.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct VideoTrack {
+    #[serde(default)]
+    pub number: u32,
     pub clips: Vec<Clip>,
     /// Hidden tracks aren't shown or exported, and let the tracks under them through.
     pub hidden: bool,
 }
 
 impl VideoTrack {
+    fn new(number: u32, clip: Clip) -> Self {
+        Self {
+            number,
+            clips: vec![clip],
+            hidden: false,
+        }
+    }
+
     /// Whether `span` fits among the clips but `except`: clear of them, or crossfading with one
     /// before it and one after it. A crossfade overlaps part of a clip, never covers it, and the
     /// clips either side of `span` can't overlap each other, so no more than two ever play at once.
@@ -253,7 +263,7 @@ impl Project {
     pub fn single(edit: Edit) -> Self {
         let clip = Clip { key: 1, ..Clip::new(0, 0, edit) };
         Project {
-            tracks: vec![VideoTrack { clips: vec![clip], hidden: false }],
+            tracks: vec![VideoTrack::new(1, clip)],
             sound_order: Vec::new(),
             sounds: Vec::new(),
             next_key: 2,
@@ -413,11 +423,17 @@ impl Project {
         out
     }
 
+    fn next_track_number(&self) -> u32 {
+        self.tracks.iter().map(|t| t.number).max().unwrap_or(0) + 1
+    }
+
     /// Puts `clip` on a new track at the bottom, starting where the project ends.
     pub fn add_track(&mut self, source: usize, edit: Edit) -> ClipId {
         let at = self.duration();
         let clip = self.keyed(Clip::new(source, at, edit));
-        self.tracks.push(VideoTrack { clips: vec![clip], hidden: false });
+        self.tracks
+            .push(VideoTrack::new(self.next_track_number(), clip));
+
         ClipId { track: self.tracks.len() - 1, clip: 0 }
     }
 
@@ -463,10 +479,14 @@ impl Project {
         self.clip(id)?;
         let mut c = self.tracks[id.track].clips.remove(id.clip);
         c.at = at.max(0);
-        if self.tracks[id.track].clips.is_empty() {
-            self.tracks.remove(id.track);
-        }
-        let track = VideoTrack { clips: vec![c], hidden: false };
+        let number = if self.tracks[id.track].clips.is_empty() {
+            self.tracks.remove(id.track).number
+        } else {
+            self.next_track_number()
+        };
+
+        let track = VideoTrack::new(number, c);
+
         if top {
             self.tracks.insert(0, track);
             Some(ClipId { track: 0, clip: 0 })

@@ -1822,20 +1822,18 @@ impl ClipApp {
         let mut video_move = None;
         for i in (0..tracks).filter(|&i| tracks > 1 || state.project.tracks[i].hidden) {
             let r = row(i);
-            let hidden = state.project.tracks[i].hidden;
-            let text = format!("video {}", i + 1);
+            let track = &state.project.tracks[i];
+            let hidden = track.hidden;
+            let text = format!("video {}", track.number);
+            let action = if hidden { "show" } else { "hide" };
             let g = painter.layout_no_wrap(text.clone(), medium(12.0), p.t1);
             let h = 20.0;
             let eye = Rect::from_min_size(pos2(area.left() + 8.0, r.top() + 4.0), vec2(h + 4.0 + g.size().x + 8.0, h));
             let up = Rect::from_min_size(eye.right_top(), vec2(if i > 0 { h } else { 0.0 }, h));
             let eye_resp = ui
-                .interact(eye, Id::unique(("clip-track-eye", i)), Sense::click_and_drag())
+                .interact(eye, Id::unique(("clip-track-eye", track.number)), Sense::click_and_drag())
                 .on_hover_cursor(CursorIcon::Grab)
-                .on_hover_text(if hidden {
-                    "click to show this track · drag to reorder"
-                } else {
-                    "click to hide this track · drag to reorder"
-                });
+                .on_hover_text(format!("click to {action} {text} · drag to reorder"));
             eye_resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, !hidden, format!("show {text}")));
             if eye_resp.clicked() {
                 hide = Some((i, !hidden));
@@ -1856,9 +1854,9 @@ impl ClipApp {
             lanes.galley(pos2(icon.right() + 4.0, eye.center().y - g.size().y / 2.0), g, ink);
             if i > 0 {
                 let up_resp = ui
-                    .interact(up, Id::unique(("clip-track-up", i)), Sense::click())
+                    .interact(up, Id::unique(("clip-track-up", track.number)), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("move this track up");
+                    .on_hover_text(format!("move {text} up"));
                 up_resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("move {text} up")));
                 if up_resp.clicked() {
                     video_move = Some((i, i - 1));

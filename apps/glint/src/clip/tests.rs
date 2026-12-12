@@ -2447,6 +2447,7 @@ fn dragging_a_clip_under_the_last_track_puts_it_on_a_new_one_and_over_the_first_
     let from = h.block("second.mp4");
     h.shift_drag(from, pos2(from.x, h.at("0:00").y));
     assert_eq!(tracks(&h), [vec![1], vec![0]], "it covers the others now");
+    assert!(h.at("video 2").y < h.at("video 1").y);
     h.undo();
     assert_eq!(tracks(&h), [vec![0], vec![1]]);
 }
@@ -2699,21 +2700,28 @@ fn dragging_a_video_name_reorders_whole_tracks_without_seeking_or_hiding() {
 
     h.drag(h.at("video 1"), h.at("video 2"));
     let project = h.app.project.as_ref().unwrap().project_for_tests();
+
+    assert!(h.at("video 2").y < h.at("video 1").y);
     assert_eq!(project.tracks[0], initial.tracks[1]);
     assert_eq!(project.tracks[1], initial.tracks[0]);
     assert_eq!(h.app.pos, time);
     assert_eq!(h.app.path, path);
 
     h.undo();
+    assert!(h.at("video 1").y < h.at("video 2").y);
     assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &initial);
     h.redo();
+    assert!(h.at("video 2").y < h.at("video 1").y);
     h.drag(h.at("video 2"), h.at("video 1"));
     assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &initial);
 
     h.click(h.at("video 2"));
     assert!(h.app.project.as_ref().unwrap().project_for_tests().tracks[1].hidden);
-    h.click(h.widget(("clip-track-up", 1)).center());
+    h.click(h.widget(("clip-track-up", 2_u32)).center());
+    assert!(h.at("video 2").y < h.at("video 1").y);
     assert!(h.app.project.as_ref().unwrap().project_for_tests().tracks[0].hidden);
+    h.click(h.at("video 2"));
+    assert!(!h.app.project.as_ref().unwrap().project_for_tests().tracks[0].hidden);
 }
 
 #[test]
@@ -2730,10 +2738,12 @@ fn raising_a_video_by_drag_or_arrow_preserves_disjoint_audio_rows() {
         if drag {
             h.drag(h.at("video 2"), h.at("video 1"));
         } else {
-            h.click(h.widget(("clip-track-up", 1)).center());
+            h.click(h.widget(("clip-track-up", 2_u32)).center());
         }
 
         let project = h.app.project.as_ref().unwrap().project_for_tests();
+
+        assert!(h.at("video 2").y < h.at("video 1").y);
         assert_eq!(project.tracks[0], initial.tracks[1]);
         assert_eq!(project.sound_order, ["voice", "desktop"]);
         assert_eq!(h.app.sound_names(), ["voice", "desktop"]);

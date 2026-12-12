@@ -71,6 +71,12 @@ impl Document {
             return Err("unsupported project version".into());
         }
 
+        if file.project.tracks.iter().all(|t| t.number == 0) {
+            for (i, track) in file.project.tracks.iter_mut().enumerate() {
+                track.number = i as u32 + 1;
+            }
+        }
+
         file.check_layout()?;
         file.project.next_key = file.project.all_clips().map(|c| c.key).max().unwrap_or(0) + 1;
 
@@ -79,16 +85,19 @@ impl Document {
 
     fn check_layout(&self) -> Result<(), String> {
         let project = &self.project;
+        let mut numbers = HashSet::new();
         if !(1..=256).contains(&self.sources.len())
             || self
                 .sources
                 .iter()
                 .any(|s| s.path.as_os_str().len() > 32767)
             || project.tracks.len() > 128
-            || project
-                .tracks
-                .iter()
-                .any(|t| t.clips.is_empty() || !t.clips.is_sorted_by_key(|c| c.at))
+            || project.tracks.iter().any(|t| {
+                !(1..=u32::MAX / 2).contains(&t.number)
+                    || !numbers.insert(t.number)
+                    || t.clips.is_empty()
+                    || !t.clips.is_sorted_by_key(|c| c.at)
+            })
         {
             return Err("invalid project tracks".into());
         }

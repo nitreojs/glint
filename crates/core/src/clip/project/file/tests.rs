@@ -129,6 +129,50 @@ fn a_playhead_in_a_gap_round_trips_independently_of_the_open_clip() {
 }
 
 #[test]
+fn older_projects_take_their_video_numbers_from_the_saved_row_order() {
+    let mut json = serde_json::to_value(example()).unwrap();
+    for track in json["project"]["tracks"].as_array_mut().unwrap() {
+        track.as_object_mut().unwrap().remove("number");
+    }
+
+    let bytes = serde_json::to_vec(&json).unwrap();
+    let mut file = Document::decode(&bytes).unwrap();
+    let tracks = &file.project.tracks;
+
+    assert_eq!((tracks[0].number, tracks[1].number), (1, 2));
+    assert!(tracks[0].hidden);
+
+    file.project.move_track(0, 1);
+    let info = media();
+    let saved = file.encode(&[&info, &info]).unwrap();
+    let reopened = Document::decode(&saved).unwrap();
+    let tracks = &reopened.project.tracks;
+
+    assert_eq!((tracks[0].number, tracks[1].number), (2, 1));
+    assert!(tracks[1].hidden);
+}
+
+#[test]
+fn new_tracks_get_distinct_numbers_after_an_earlier_track_disappears() {
+    let mut file = example();
+    let first = ClipId { track: 1, clip: 0 };
+    file.project.remove_clip(first).unwrap();
+    let info = media();
+    let bytes = file.encode(&[&info, &info]).unwrap();
+    let mut project = Document::decode(&bytes).unwrap().project;
+    let added = project.add_track(0, Edit::new(info.duration, 1));
+    let split = project
+        .split_clip(added, project.duration() - SECOND, 1)
+        .unwrap();
+
+    let moved = project.move_to_new_track(split, 0, true).unwrap();
+    let numbers: Vec<_> = project.tracks.iter().map(|t| t.number).collect();
+
+    assert_eq!(moved.track, 0);
+    assert_eq!(numbers, [4, 2, 3]);
+}
+
+#[test]
 fn rejects_broken_layouts_and_invalid_edits_before_using_them() {
     let info = media();
     let file = example();
@@ -145,6 +189,9 @@ fn rejects_broken_layouts_and_invalid_edits_before_using_them() {
 
     invalid("/version", 200.into());
     invalid("/current", 0.into());
+    invalid("/project/tracks/1/number", 0.into());
+    invalid("/project/tracks/1/number", 2.into());
+    invalid("/project/tracks/1/number", u32::MAX.into());
     invalid("/project/tracks/1/clips/0/key", 2.into());
     invalid("/project/tracks/1/clips/0/at", i64::MAX.into());
     invalid("/project/tracks/1/clips/0/source", 2.into());
