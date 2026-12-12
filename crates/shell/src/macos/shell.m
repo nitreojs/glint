@@ -30,6 +30,10 @@ static OSStatus hotkey_event(__unused EventHandlerCallRef next, EventRef event, 
 
 @implementation GlintDelegate
 - (void)select:(NSMenuItem *)item {
+    if (item.tag == GlintRecent && [item.representedObject isKindOfClass:NSURL.class]) {
+        [NSWorkspace.sharedWorkspace openURL:item.representedObject];
+        return;
+    }
     const char *path = item.tag == GlintRecent ? [item.representedObject fileSystemRepresentation] : NULL;
     self.handler(self.context, (GlintAction)item.tag, path);
 }
@@ -72,7 +76,8 @@ static OSStatus hotkey_event(__unused EventHandlerCallRef next, EventRef event, 
         glint_mac_message("glint", "finish or cancel the current capture before quitting.");
         return NSTerminateCancel;
     }
-    return NSTerminateNow;
+    dispatch_async(dispatch_get_main_queue(), ^{ self.handler(self.context, GlintQuit, NULL); });
+    return NSTerminateLater;
 }
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
@@ -161,10 +166,21 @@ void glint_mac_set_recent(const GlintRecentItem *items, size_t count) {
     [app.recent removeAllItems];
     for (size_t i = 0; i < count; ++i) {
         NSMenuItem *item = [app item:@(items[i].label) action:GlintRecent];
-        item.representedObject = [NSFileManager.defaultManager stringWithFileSystemRepresentation:items[i].path length:strlen(items[i].path)];
+        const GlintRecentItem entry = items[i];
+        if (entry.link) {
+            NSURL *url = [NSURL URLWithString:@(entry.target)];
+            if (!url.host.length || ![@[@"https", @"http"] containsObject:url.scheme.lowercaseString]) continue;
+            item.representedObject = url;
+        } else {
+            item.representedObject = [NSFileManager.defaultManager stringWithFileSystemRepresentation:entry.target length:strlen(entry.target)];
+        }
         [app.recent addItem:item];
     }
-    app.recentItem.enabled = count > 0;
+    app.recentItem.enabled = app.recent.numberOfItems > 0;
+}
+
+void glint_mac_finish_quit(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{ [NSApp replyToApplicationShouldTerminate:YES]; });
 }
 
 void glint_mac_message(const char *title, const char *message) {

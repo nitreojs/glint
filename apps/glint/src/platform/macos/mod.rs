@@ -11,7 +11,7 @@ use glint_core::config::Config;
 use glint_core::history::{self, Entry, Kind};
 use glint_core::icon::{RECORDING_RED, icon_pixels, icon_rgba};
 use glint_core::log::log;
-use glint_core::naming::Subject;
+use glint_core::naming::{Source, Subject};
 use glint_core::paths::app_dir;
 use glint_core::upload::Payload;
 use glint_shell::files;
@@ -150,7 +150,7 @@ fn handle_recording(event: RecordingEvent) {
         };
         app.update_status();
         let result = match event {
-            RecordingEvent::Saved(duration) => file.publish(None, Some(duration)).and_then(|(path, _)| {
+            RecordingEvent::Saved(duration, source) => file.publish(duration, source.as_ref()).and_then(|(path, _)| {
                 app.status(&format!("saved {}", path.file_name().unwrap_or_default().to_string_lossy()));
                 if app.cfg.open_trimmer
                     && let Err(error) = crate::clip::spawn(&path)
@@ -186,17 +186,34 @@ pub(crate) fn output_dir(cfg: &Config) -> PathBuf {
 
 struct Recording {
     session: MacRecording,
-    file: StagedCapture,
+    file: RecordingFile,
     paused: bool,
 }
 
-type State = session::State<ScreenshotTarget, ScreenshotTarget, (u32, Recording), Recording, Recording, StagedCapture>;
+struct RecordingFile {
+    capture: StagedCapture,
+    window_name: Option<(PathBuf, String)>,
+}
+
+impl RecordingFile {
+    fn publish(self, duration: u32, source: Option<&Source>) -> Result<(PathBuf, u64), String> {
+        let dest = self.window_name.map(|(folder, pattern)| {
+            let subject = source.map_or(Subject::Region, Subject::Window);
+            folder.join(staged::capture_name(&pattern, Kind::Recording, subject, "mp4"))
+        });
+        self.capture.publish_as(dest, source, Some(duration))
+    }
+}
+
+type State = session::State<ScreenshotTarget, ScreenshotTarget, (u32, Recording), Recording, Recording, RecordingFile>;
 
 struct App {
     cfg: Config,
     modified: Option<SystemTime>,
     state: State,
     initialized: bool,
+    pause_hotkey: bool,
+    quitting: bool,
     settings: Option<Child>,
     diagnostics: Option<Child>,
     gallery: Option<Child>,
@@ -207,7 +224,8 @@ struct App {
 impl App {
     fn new() -> Self {
         let (upload_send, upload_events) = mpsc::channel();
-        Self { cfg: Config::default(), modified: None, state: State::Idle, initialized: false, settings: None, diagnostics: None, gallery: None,
+        Self { cfg: Config::default(), modified: None, state: State::Idle, initialized: false, pause_hotkey: false, quitting: false,
+            settings: None, diagnostics: None, gallery: None,
             upload_send, upload_events }
     }
 
@@ -228,7 +246,8 @@ impl App {
         }
         self.initialized = true;
         self.modified = fs::metadata(Config::path()).and_then(|file| file.modified()).ok();
-        shell::set_hotkeys(&hotkeys::bindings(&self.cfg));
+        self.pause_hotkey = self.state.is_recording();
+        shell::set_hotkeys(&hotkeys::bindings(&self.cfg, self.pause_hotkey));
         self.update_status();
     }
 
@@ -237,7 +256,12 @@ impl App {
         self.update_status();
     }
 
-    fn update_status(&self) {
+    fn update_status(&mut self) {
+        let recording = self.state.is_recording();
+        if recording != self.pause_hotkey {
+            self.pause_hotkey = recording;
+            shell::set_hotkeys(&hotkeys::bindings(&self.cfg, recording));
+        }
         let (state, status) = match &self.state {
             State::Idle if upload::active() => (NativeState::Idle, "uploading…".into()),
             State::Idle => (NativeState::Idle, "glint".into()),
@@ -262,14 +286,26 @@ impl App {
     }
 
     fn handle(&mut self, action: Action, path: Option<&Path>) -> Result<(), String> {
+        if self.quitting {
+            if matches!(action, Action::Reload) && !upload::active() {
+                self.poll_uploads();
+                shell::finish_quit();
+            }
+            return Ok(());
+        }
         match action {
             Action::Menu => {
                 self.reload();
                 let recent: Vec<_> = history::recent(10).into_iter().filter_map(|entry| {
                     let when = entry.when(local_time);
-                    let path = entry.path?;
-                    let name = path.file_name()?.to_string_lossy();
-                    Some((format!("{when} · {name}"), path))
+                    match (entry.path, entry.url) {
+                        (Some(path), url) => {
+                            let name = path.file_name()?.to_string_lossy();
+                            Some((format!("{when} · {name}"), Some(path), url))
+                        }
+                        (None, Some(url)) => Some((format!("{when} · uploaded screenshot"), None, Some(url))),
+                        (None, None) => None,
+                    }
                 }).collect();
                 let recording = self.state.is_recording();
                 let busy = self.state.is_busy();
@@ -306,7 +342,14 @@ impl App {
                     };
                     Some((action, item.label, item.enabled))
                 }).chain(cancel_upload));
-                shell::set_recent(recent.iter().map(|(label, path)| (label.as_str(), path.as_path())));
+                shell::set_recent(recent.iter().map(|(label, path, url)| {
+                    let target = match (path, url) {
+                        (Some(path), _) => shell::Recent::File(path),
+                        (_, Some(url)) => shell::Recent::Link(url),
+                        _ => unreachable!("a recent item has a file or a link"),
+                    };
+                    (label.as_str(), target)
+                }));
             }
             Action::Reload => {
                 self.reload();
@@ -318,6 +361,16 @@ impl App {
                 }
             }
             Action::Settings => Self::open_window(&mut self.settings, SETTINGS_ARG)?,
+            Action::Quit => {
+                self.quitting = true;
+                upload::cancel(None);
+                if upload::active() {
+                    shell::status("cancelling uploads…");
+                } else {
+                    self.poll_uploads();
+                    shell::finish_quit();
+                }
+            }
             Action::CancelUpload => upload::cancel(None),
             Action::Trim => {
                 if let Some(path) = history::last_recording() {
@@ -387,10 +440,14 @@ impl App {
     }
 
     fn record(&mut self, target: RecordTarget) -> Result<(), String> {
-        let name = staged::capture_name(&self.cfg, Kind::Recording, Subject::Region, "mp4");
-        let file = StagedCapture::new(output_dir(&self.cfg).join(name), Kind::Recording)?;
+        let window = target == RecordTarget::Window;
+        let folder = output_dir(&self.cfg);
+        let name = if window { PathBuf::from("capture.mp4") }
+            else { staged::capture_name(&self.cfg.file_name, Kind::Recording, Subject::Region, "mp4") };
+        let capture = StagedCapture::new(folder.join(name), Kind::Recording)?;
         let recorder = MacRecorder { config: &self.cfg, on_event: handle_recording };
-        let session = recorder.start(MacRecordingRequest { window: target == RecordTarget::Window, path: file.staged() })?;
+        let session = recorder.start(MacRecordingRequest { window, path: capture.staged() })?;
+        let file = RecordingFile { capture, window_name: window.then(|| (folder, self.cfg.file_name.clone())) };
         self.set_state(State::Starting(Recording { session, file, paused: false }));
         Ok(())
     }
@@ -419,6 +476,7 @@ impl App {
         self.status(match (copied, saved.is_some()) {
             (true, true) => "screenshot copied and saved",
             (true, false) => "screenshot copied",
+            (false, false) if uploading => "uploading screenshot…",
             _ => "screenshot saved",
         });
         Ok(())

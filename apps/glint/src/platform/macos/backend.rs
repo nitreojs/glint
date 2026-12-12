@@ -1,7 +1,7 @@
 use std::convert::Infallible;
 use std::path::PathBuf;
 
-use glint_core::config::audio::SourceKind;
+use glint_core::config::audio::{AudioSource, SourceKind};
 use glint_core::config::{CodecName, Config, IndicatorInside, Keystrokes, ShotFormat, ShotStyle, UiElements};
 use glint_shell::macos::{self as shell, Action, Image, RecordingEvent, RecordingOptions, ShotOptions};
 
@@ -66,12 +66,26 @@ pub(super) struct MacRecordingRequest {
 
 pub(super) struct MacRecording;
 
+fn check_audio(sources: &[AudioSource]) -> Result<(), String> {
+    for source in sources.iter().filter(|source| source.enabled && source.records()) {
+        if source.kind == SourceKind::Desktop && !source.exclude.trim().is_empty() {
+            return Err("macos can't exclude an app from system audio. turn off system audio or clear the exclusion to record.".into());
+        }
+        if source.volume != 100 {
+            return Err(format!("macos can't record {} at {}% volume. reset it to 100% or disable the source.",
+                source.label(None), source.volume));
+        }
+    }
+    Ok(())
+}
+
 impl RecorderBackend for MacRecorder<'_> {
     type Request = MacRecordingRequest;
     type Started = MacRecording;
 
     fn start(self, request: MacRecordingRequest) -> Result<MacRecording, String> {
         let cfg = self.config;
+        check_audio(&cfg.audio_sources)?;
         let enabled = |kind| {
             cfg.audio_sources
                 .iter()
@@ -108,5 +122,25 @@ impl RecorderBackend for MacRecorder<'_> {
 impl RecordingSession for MacRecording {
     fn stop(&self) {
         shell::stop_recording();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_to_record_with_an_unsupported_gain_or_exclusion() {
+        let mut mic = AudioSource::new(SourceKind::Mic, 0);
+        mic.volume = 0;
+        assert!(check_audio(&[mic.clone()]).unwrap_err().contains("0%"));
+        mic.enabled = false;
+        assert!(check_audio(&[mic]).is_ok());
+
+        let mut desktop = AudioSource::new(SourceKind::Desktop, 0);
+        desktop.exclude = "org.example.call".into();
+        assert!(check_audio(&[desktop.clone()]).unwrap_err().contains("exclude"));
+        desktop.tracks.clear();
+        assert!(check_audio(&[desktop]).is_ok());
     }
 }

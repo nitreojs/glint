@@ -116,8 +116,8 @@ pub(crate) fn spawn(
                 }
                 up.url
             });
-            ACTIVE.fetch_sub(1, Ordering::SeqCst);
             notify(Event::Finished(Done { kind, path, size, host: dest.name, result }));
+            ACTIVE.fetch_sub(1, Ordering::SeqCst);
         })
         .map(|_| ())
         .map_err(|e| {

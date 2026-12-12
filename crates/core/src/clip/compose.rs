@@ -123,6 +123,10 @@ fn part_job(edit: &super::edit::Edit, s: &Settings, src: &Source) -> VideoJob {
 /// The project's export. Its canvas and frame rate are the first source video's (cropped as its
 /// first clip is), lowered as `s` asks.
 pub fn plan(project: &Project, s: &Settings, sources: &[Source]) -> Result<ComposeJob, String> {
+    plan_with(project, s, sources, export::CompressionMode::Quality)
+}
+
+pub fn plan_with(project: &Project, s: &Settings, sources: &[Source], mode: export::CompressionMode) -> Result<ComposeJob, String> {
     if s.format == Format::Gif {
         return Err("a gif takes one video: remove the others to make one".into());
     }
@@ -197,9 +201,9 @@ pub fn plan(project: &Project, s: &Settings, sources: &[Source]) -> Result<Compo
         }
         (None, None, Some(c)) => {
             let carried = export::carried_bitrate(first.video_bps(), first.info, size, fps_u, codec);
-            (export::sane_bps(carried * c.share()), Some(c.qp()))
+            c.encode(carried, mode)
         }
-        (None, None, None) => (default, Some(KEEP_QP)),
+        (None, None, None) => (default, (mode == export::CompressionMode::Quality).then_some(KEEP_QP)),
     };
 
     Ok(ComposeJob { parts, cuts, size, fps, codec, bitrate, qp, target, tracks: names, len })

@@ -51,7 +51,8 @@ version=$(awk -F '"' '/^version = /{print $2; exit}' Cargo.toml)
 /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $version" "$contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $version" "$contents/Info.plist"
 if [ -n "$notary_profile" ]; then
-    codesign --force --options runtime --timestamp --sign "$signing_identity" "$app"
+    codesign --force --options runtime --timestamp --entitlements apps/glint/src/platform/macos/Entitlements.plist \
+        --sign "$signing_identity" "$app"
     if ! codesign -dv "$app" 2>&1 | grep -q '^Authority=Developer ID Application:'; then
         printf '%s\n' 'notarization requires a Developer ID Application certificate' >&2
         exit 2

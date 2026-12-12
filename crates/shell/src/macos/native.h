@@ -24,7 +24,8 @@ typedef struct {
 
 typedef struct {
     const char *label;
-    const char *path;
+    const char *target;
+    bool link;
 } GlintRecentItem;
 
 typedef struct {
@@ -48,7 +49,8 @@ typedef void (*GlintActionHandler)(void *, GlintAction, const char *);
 typedef struct { bool cursor, drawFirst, crosshair, magnifier, live; uint8_t elements; } GlintShotOptions;
 typedef struct { void *panel; CGRect region; GlintShotOptions options; } GlintShotRegion;
 typedef void (*GlintShotHandler)(void *, void *, const GlintShotRegion *, const char *);
-typedef void (*GlintRecordingHandler)(void *, uint32_t, uint32_t, const char *);
+typedef struct { const char *id; const char *app; const char *title; } GlintRecordedWindow;
+typedef void (*GlintRecordingHandler)(void *, uint32_t, uint32_t, const char *, const GlintRecordedWindow *);
 
 void glint_mac_run(GlintActionHandler handler, void *context);
 void glint_mac_set_hotkeys(const GlintHotkey *keys);
@@ -56,6 +58,7 @@ void glint_mac_set_icon(const uint8_t *rgba, bool recording);
 void glint_mac_set_state(GlintState state);
 void glint_mac_set_menu(const GlintMenuItem *items, size_t count);
 void glint_mac_set_recent(const GlintRecentItem *items, size_t count);
+void glint_mac_finish_quit(void);
 void glint_mac_message(const char *title, const char *message);
 void glint_mac_status(const char *message);
 void glint_mac_shot(GlintAction action, GlintShotOptions options, GlintShotHandler handler, void *context);

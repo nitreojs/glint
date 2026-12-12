@@ -57,6 +57,10 @@ pub(crate) fn parse(text: &str) -> Option<(u32, u32, String)> {
     Some((code, native, hotkey_string(mods, key)?.replace("Win+", "Cmd+").replace("Alt+", "Option+")))
 }
 
-pub(super) fn bindings(cfg: &Config) -> [(u32, u32, String); 5] {
-    values(cfg).map(|key| parse(key).unwrap_or_default())
+pub(super) fn bindings(cfg: &Config, recording: bool) -> [(u32, u32, String); 5] {
+    let mut keys = values(cfg).map(|key| parse(key).unwrap_or_default());
+    if !recording {
+        keys[4] = Default::default();
+    }
+    keys
 }

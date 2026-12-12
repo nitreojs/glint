@@ -221,10 +221,13 @@ static CGImageRef key_badge(NSString *label, CGFloat scale) {
 }
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
-    if (self.ending || self.paused || !CMSampleBufferDataIsReady(sample)) return;
+    if (self.ending || !CMSampleBufferDataIsReady(sample)) return;
+    CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample);
+    if (!CMTIME_IS_NUMERIC(pts) || (CMTIME_IS_VALID(self.resumedAt) && CMTimeCompare(pts, self.resumedAt) < 0)) return;
     CMSampleBufferRef source = sample;
     if (type == SCStreamOutputTypeScreen) {
         if (CMSampleBufferGetImageBuffer(sample)) {
+            if (self.lastVideo && CMTimeCompare(pts, CMSampleBufferGetPresentationTimeStamp(self.lastVideo)) <= 0) return;
             if (self.lastVideo) CFRelease(self.lastVideo);
             self.lastVideo = (CMSampleBufferRef)CFRetain(sample);
         } else if (self.lastVideo) {
@@ -238,9 +241,8 @@ static CGImageRef key_badge(NSString *label, CGFloat scale) {
             return;
         }
     }
-
-    CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample);
-    if (!CMTIME_IS_NUMERIC(pts) || (CMTIME_IS_VALID(self.resumedAt) && CMTimeCompare(pts, self.resumedAt) < 0)) return;
+    // Keep the latest screen frame during a pause so an idle frame on resume uses the updated screen.
+    if (self.paused) return;
     if (!CMTIME_IS_VALID(self.origin)) {
         if (type != SCStreamOutputTypeScreen || ![self.writer startWriting]) return;
         self.origin = pts;

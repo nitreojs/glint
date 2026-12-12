@@ -7,7 +7,7 @@ use eframe::egui::Context;
 use glint_core::clip::compose::{ComposeJob, Cut, Part, Place};
 use glint_core::clip::edit::{Edit, Speed};
 use glint_core::clip::project::ClipId;
-use glint_core::clip::export::{self, Job, Piece, Reencode, Settings, Source, Video, VideoJob};
+use glint_core::clip::export::{self, CompressionMode, Job, Piece, Reencode, Settings, Sound, Source, Video, VideoJob};
 use glint_core::clip::info::Info;
 use glint_core::clip::math::Range;
 use glint_shell::macos::clip::Decoder as NativeDecoder;
@@ -58,7 +58,7 @@ pub(crate) fn hevc() -> bool {
 }
 
 pub(crate) fn plan(edit: &Edit, settings: &Settings, src: &Source<'_>) -> (Job, Vec<Reencode>) {
-    let (mut job, mut why) = export::plan_why(edit, settings, src);
+    let (mut job, mut why) = export::plan_why_with(edit, settings, src, CompressionMode::Bitrate);
     let Job::Video(video) = &mut job else { return (job, why) };
     video.pieces = edit.timed().iter().map(|r| Piece {
         lead: r.range.start, start: r.range.start, end: r.range.end, key: r.range.start, speed: r.speed,
@@ -94,7 +94,7 @@ pub(crate) fn can_copy(path: &Path, job: &VideoJob) -> bool {
 }
 
 pub(crate) fn export(
-    src: &Path, info: &Info, job: &Job, dst: &Path, effort: u32, progress: &Progress<'_>,
+    src: &Path, info: &Info, job: &Job, dst: &Path, _: u32, progress: &Progress<'_>,
 ) -> Result<bool, String> {
     let keep_going = |value| {
         progress.permille.store(value, Ordering::Relaxed);
@@ -117,24 +117,46 @@ pub(crate) fn export(
     }
     let Video::Encode { size, fps, codec, bitrate, qp, .. } = job.video else { unreachable!() };
     let len = job.pieces.iter().map(Piece::len).sum();
-    let (sounds, tracks) = if job.combine {
-        (vec![0; job.tracks.len()], vec![job.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(" + ")])
-    } else {
-        ((0..job.tracks.len()).collect(), job.tracks.iter().map(|t| t.name.clone()).collect())
-    };
+    let (sounds, tracks) = sound_outputs(&job.tracks, job.combine);
     let project = ComposeJob {
         parts: vec![Part { id: ClipId { track: 0, clip: 0 }, source: 0, at: 0, len, job: job.clone(),
             place: Place { x: 0, y: 0, w: size.0, h: size.1 }, sounds, fade_in: 0, fade_out: 0 }],
         cuts: vec![Cut { range: Range { start: 0, end: len }, part: Some(0), fade: None }],
         size, fps: fps.map_or(info.fps, f64::from), codec, bitrate, qp, target: job.target, tracks, len,
     };
-    export_project(&[src.to_path_buf()], std::slice::from_ref(info), &project, dst, effort, progress)
+    write_project(&[src.to_path_buf()], std::slice::from_ref(info), &project, dst, fps.is_none(), progress)
+}
+
+fn sound_outputs(tracks: &[Sound], combine: bool) -> (Vec<usize>, Vec<String>) {
+    if !combine {
+        return ((0..tracks.len()).collect(), tracks.iter().map(|track| track.name.clone()).collect());
+    }
+    let mixed = tracks.iter().filter(|track| track.source.is_some()).map(|track| track.name.as_str()).collect::<Vec<_>>();
+    if mixed.is_empty() {
+        return sound_outputs(tracks, false);
+    }
+    let mut names = vec![mixed.join(" + ")];
+    let outputs = tracks.iter().map(|track| {
+        if track.source.is_some() {
+            0
+        } else {
+            names.push(track.name.clone());
+            names.len() - 1
+        }
+    }).collect();
+    (outputs, names)
 }
 
 pub(crate) fn export_project(
     paths: &[PathBuf], infos: &[Info], job: &ComposeJob, dst: &Path, _: u32, progress: &Progress<'_>,
 ) -> Result<bool, String> {
-    glint_shell::macos::clip::export_project(paths, infos, job, dst, |value| {
+    write_project(paths, infos, job, dst, false, progress)
+}
+
+fn write_project(
+    paths: &[PathBuf], infos: &[Info], job: &ComposeJob, dst: &Path, source_timing: bool, progress: &Progress<'_>,
+) -> Result<bool, String> {
+    glint_shell::macos::clip::export_project(paths, infos, job, dst, source_timing, |value| {
         progress.permille.store(value, Ordering::Relaxed);
         !progress.cancel.load(Ordering::Relaxed)
     })
@@ -238,4 +260,19 @@ pub(crate) fn drag_preview(path: &Path, size: (u32, u32)) -> Result<(eframe::egu
 
 pub(crate) fn drag_started(dx: f32, dy: f32) -> bool {
     dx.abs().max(dy.abs()) >= 4.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixing_keeps_each_empty_lane_in_its_own_output() {
+        let sound = |source, name: &str| Sound { source, name: name.into(), volume: 100, gains: Default::default() };
+        let tracks = [sound(Some(0), "mic"), sound(None, "empty"), sound(Some(1), "desktop"), sound(None, "spare")];
+        assert_eq!(sound_outputs(&tracks, true), (vec![0, 1, 0, 2],
+            vec!["mic + desktop".into(), "empty".into(), "spare".into()]));
+        assert_eq!(sound_outputs(&tracks, false), (vec![0, 1, 2, 3],
+            vec!["mic".into(), "empty".into(), "desktop".into(), "spare".into()]));
+    }
 }

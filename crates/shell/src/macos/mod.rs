@@ -4,6 +4,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
+use glint_core::naming::Source;
+
 pub mod clip;
 pub mod editor;
 pub mod graphics;
@@ -61,7 +63,8 @@ struct MenuItem {
 #[repr(C)]
 struct File {
     label: *const c_char,
-    path: *const c_char,
+    target: *const c_char,
+    link: bool,
 }
 
 #[repr(C)]
@@ -85,6 +88,13 @@ struct AudioApp {
     name: *const c_char,
 }
 
+#[repr(C)]
+struct RecordedWindow {
+    id: *const c_char,
+    app: *const c_char,
+    title: *const c_char,
+}
+
 #[derive(Clone, Debug)]
 pub struct AudioChoice {
     pub mic: bool,
@@ -96,7 +106,7 @@ pub enum RecordingEvent {
     Cancelled,
     Started,
     Countdown(u32),
-    Saved(u32),
+    Saved(u32, Option<Source>),
     Failed(String),
 }
 
@@ -161,12 +171,14 @@ unsafe extern "C" {
     fn glint_mac_set_state(state: State);
     fn glint_mac_set_menu(items: *const MenuItem, count: usize);
     fn glint_mac_set_recent(items: *const File, count: usize);
+    fn glint_mac_finish_quit();
     fn glint_mac_message(title: *const c_char, message: *const c_char);
     fn glint_mac_status(message: *const c_char);
     fn glint_mac_shot(action: Action, options: ShotOptions,
         callback: unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void, *const c_char), context: *mut c_void);
     fn glint_mac_record(window: bool, path: *const c_char, options: RecordingOptions, mic: *const c_char,
-        apps: *const AudioApp, count: usize, callback: unsafe extern "C" fn(*mut c_void, u32, u32, *const c_char), context: *mut c_void);
+        apps: *const AudioApp, count: usize,
+        callback: unsafe extern "C" fn(*mut c_void, u32, u32, *const c_char, *const RecordedWindow), context: *mut c_void);
     fn glint_mac_audio_sources(callback: unsafe extern "C" fn(*mut c_void, bool, *const c_char, *const c_char),
         context: *mut c_void);
     fn glint_mac_stop_recording();
@@ -234,10 +246,25 @@ pub fn set_menu(items: impl IntoIterator<Item = (Action, &'static str, bool)>) {
     unsafe { glint_mac_set_menu(items.as_ptr(), items.len()) }
 }
 
-pub fn set_recent<'a>(items: impl IntoIterator<Item = (&'a str, &'a Path)>) {
-    let owned: Vec<_> = items.into_iter().filter_map(|(label, path)| Some((CString::new(label).ok()?, path_string(path).ok()?))).collect();
-    let files: Vec<_> = owned.iter().map(|(label, path)| File { label: label.as_ptr(), path: path.as_ptr() }).collect();
+pub enum Recent<'a> {
+    File(&'a Path),
+    Link(&'a str),
+}
+
+pub fn set_recent<'a>(items: impl IntoIterator<Item = (&'a str, Recent<'a>)>) {
+    let owned: Vec<_> = items.into_iter().filter_map(|(label, item)| {
+        let label = CString::new(label).ok()?;
+        match item {
+            Recent::File(path) => Some((label, path_string(path).ok()?, false)),
+            Recent::Link(url) => Some((label, CString::new(url).ok()?, true)),
+        }
+    }).collect();
+    let files: Vec<_> = owned.iter().map(|(label, target, link)| File { label: label.as_ptr(), target: target.as_ptr(), link: *link }).collect();
     unsafe { glint_mac_set_recent(files.as_ptr(), files.len()) }
+}
+
+pub fn finish_quit() {
+    unsafe { glint_mac_finish_quit() }
 }
 
 pub fn message(title: &str, message: &str) {
@@ -276,7 +303,7 @@ pub fn shot(action: Action, options: ShotOptions, handler: ShotHandler) {
 
 pub fn record(window: bool, path: &Path, options: RecordingOptions, mic: &str,
     apps: &[(String, String)], handler: RecordingHandler) -> Result<(), String> {
-    unsafe extern "C" fn dispatch(context: *mut c_void, event: u32, duration: u32, error: *const c_char) {
+    unsafe extern "C" fn dispatch(context: *mut c_void, event: u32, duration: u32, error: *const c_char, window: *const RecordedWindow) {
         if event == 1 || event == 4 {
             let handler = unsafe { *context.cast::<RecordingHandler>() };
             handler(if event == 1 { RecordingEvent::Started } else { RecordingEvent::Countdown(duration) });
@@ -284,7 +311,12 @@ pub fn record(window: bool, path: &Path, options: RecordingOptions, mic: &str,
             let handler = unsafe { Box::from_raw(context.cast::<RecordingHandler>()) };
             handler(match event {
                 0 => RecordingEvent::Cancelled,
-                2 => RecordingEvent::Saved(duration),
+                2 => RecordingEvent::Saved(duration, unsafe { window.as_ref() }.map(|window| {
+                    let text = |value: *const c_char| {
+                        if value.is_null() { String::new() } else { unsafe { message_text(value) } }
+                    };
+                    Source { exe: text(window.id), app: text(window.app), title: text(window.title), path: String::new() }
+                })),
                 _ => RecordingEvent::Failed(unsafe { message_text(error) }),
             });
         }

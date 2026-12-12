@@ -246,11 +246,9 @@ struct Task {
     #[cfg(target_os = "macos")]
     _scratch: tempfile::TempDir,
     #[cfg(target_os = "macos")]
-    original: PathBuf,
+    sources: Vec<PathBuf>,
     #[cfg(target_os = "macos")]
-    suffix: &'static str,
-    #[cfg(target_os = "macos")]
-    ext: &'static str,
+    suggested: PathBuf,
     then: Then,
     copy: bool,
     /// The exact edit being saved, only when original cleanup is enabled.
@@ -432,17 +430,35 @@ fn stage_export(path: &Path) -> Result<tempfile::TempDir, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn publish_export(task: &Task) -> Result<PathBuf, String> {
-    let mut file = tempfile::TempPath::try_from_path(&task.out)
+fn publish_export(staged: &Path, suggested: PathBuf) -> Result<PathBuf, String> {
+    let mut file = tempfile::TempPath::try_from_path(staged)
         .map_err(|error| error.to_string())?;
-    loop {
-        let out = math::unique_sibling(&task.original, task.suffix, task.ext);
+    for out in crate::output::staged::capture_names(suggested) {
         match file.persist_noclobber(&out) {
             Ok(()) => return Ok(out),
             Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => file = error.path,
             Err(error) => return Err(format!("can't write {}: {}", out.display(), error.error)),
         }
     }
+    unreachable!("capture names are unbounded")
+}
+
+#[cfg(target_os = "macos")]
+fn replaces_source(dest: &Path, sources: impl IntoIterator<Item = impl AsRef<Path>>) -> bool {
+    let resolved = dest.canonicalize().ok();
+    sources.into_iter().any(|source| {
+        let source = source.as_ref();
+        dest == source || resolved.as_ref().is_some_and(|dest| source.canonicalize().is_ok_and(|path| &path == dest))
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn replace_export(task: &Task, dest: &Path) -> Result<PathBuf, String> {
+    if replaces_source(dest, &task.sources) {
+        return Err("choose a different file to keep the project sources".into());
+    }
+    std::fs::rename(&task.out, dest).map_err(|error| format!("can't write {}: {error}", dest.display()))?;
+    Ok(dest.to_path_buf())
 }
 
 impl ClipApp {
@@ -997,7 +1013,10 @@ impl ClipApp {
             None => self.default_out(gif),
         };
         #[cfg(target_os = "macos")]
-        let scratch = match stage_export(dest.as_deref().unwrap_or(&self.default_out(gif))) {
+        let suggested = if gif { self.path.with_extension("gif") } else { self.path.with_file_name(
+            format!("{}_trim.mp4", self.path.file_stem().unwrap_or_default().to_string_lossy())) };
+        #[cfg(target_os = "macos")]
+        let scratch = match stage_export(dest.as_deref().unwrap_or(&suggested)) {
             Ok(scratch) => scratch,
             Err(error) => return self.toast(Note::Failed(error)),
         };
@@ -1025,11 +1044,9 @@ impl ClipApp {
             #[cfg(target_os = "macos")]
             _scratch: scratch,
             #[cfg(target_os = "macos")]
-            original: self.path.clone(),
+            sources: vec![self.path.clone()],
             #[cfg(target_os = "macos")]
-            suffix: if gif { "" } else { "_trim" },
-            #[cfg(target_os = "macos")]
-            ext: if gif { "gif" } else { "mp4" },
+            suggested,
         });
     }
 
@@ -1044,6 +1061,7 @@ impl ClipApp {
         #[cfg(target_os = "macos")]
         let res = if task.cancel.load(Ordering::Relaxed) { Ok(false) } else { res };
         let res = match (res, &task.dest) {
+            #[cfg(windows)]
             (Ok(true), Some(dest)) => match std::fs::rename(&task.out, dest) {
                 Ok(()) => Ok(dest.clone()),
                 Err(e) => {
@@ -1051,10 +1069,12 @@ impl ClipApp {
                     Err(format!("can't write {}: {e}", dest.display()))
                 }
             },
+            #[cfg(target_os = "macos")]
+            (Ok(true), Some(dest)) => replace_export(&task, dest),
             #[cfg(windows)]
             (Ok(true), None) => Ok(task.out.clone()),
             #[cfg(target_os = "macos")]
-            (Ok(true), None) => publish_export(&task),
+            (Ok(true), None) => publish_export(&task.out, task.suggested.clone()),
             (Ok(false), _) => {
                 let _ = std::fs::remove_file(&task.out);
                 self.toast(Note::Info("cancelled, nothing was saved".into()));
@@ -1169,8 +1189,8 @@ impl ClipApp {
             return;
         };
         #[cfg(target_os = "macos")]
-        if dest == self.path || std::fs::canonicalize(&dest).is_ok_and(|d| std::fs::canonicalize(&self.path).is_ok_and(|p| d == p)) {
-            return self.toast(Note::Info("choose a different file to keep the original".into()));
+        if replaces_source(&dest, std::iter::once(self.path.as_path()).chain(self.project.iter().flat_map(|project| project.paths()))) {
+            return self.toast(Note::Info("choose a different file to keep the project sources".into()));
         }
         if dest != self.path {
             self.export(Some(dest), Then::Nothing);
@@ -1581,6 +1601,41 @@ impl eframe::App for ClipApp {
 
 #[cfg(test)]
 mod playback_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_save_tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn save_as_protects_every_source_and_its_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.mp4");
+        let second = dir.path().join("second.mp4");
+        let alias = dir.path().join("alias.mp4");
+        for path in [&first, &second] {
+            fs::write(path, "source").unwrap();
+        }
+        symlink(&second, &alias).unwrap();
+        assert!(replaces_source(&first, [&first, &second]));
+        assert!(replaces_source(&second, [&first, &second]));
+        assert!(replaces_source(&alias, [&first, &second]));
+        assert!(!replaces_source(&dir.path().join("export.mp4"), [&first, &second]));
+    }
+
+    #[test]
+    fn a_dangling_symlink_does_not_repeat_the_same_export_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let suggested = dir.path().join("clip_trim.mp4");
+        let staged = dir.path().join("staged.mp4");
+        symlink(dir.path().join("missing.mp4"), &suggested).unwrap();
+        fs::write(&staged, "export").unwrap();
+        let saved = publish_export(&staged, suggested.clone()).unwrap();
+        assert_eq!(saved, dir.path().join("clip_trim_2.mp4"));
+        assert_eq!(fs::read_to_string(saved).unwrap(), "export");
+        assert!(fs::symlink_metadata(suggested).unwrap().is_symlink());
+    }
+}
 #[cfg(all(test, windows))]
 mod preview_media_tests;
 

@@ -668,6 +668,50 @@ void glint_mac_audio_sources(GlintAudioSource read, void *context) {
     }
 }
 
+static BOOL focused_capture_window(CGWindowID windowID, pid_t pid, NSEvent *event) {
+    if (!windowID || !pid || NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid) return NO;
+    CGEventRef key = event.CGEvent;
+    int64_t target = key ? CGEventGetIntegerValueField(key, kCGEventTargetUnixProcessID) : 0;
+    if (target && target != pid) return NO;
+
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(app, 0.03);
+    CFTypeRef focus = NULL;
+    AXError error = AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &focus);
+    CFRelease(app);
+    if (error != kAXErrorSuccess || !focus) return NO;
+    CFTypeRef position = NULL, size = NULL;
+    if (CFGetTypeID(focus) == AXUIElementGetTypeID()) {
+        AXUIElementRef focused = (AXUIElementRef)focus;
+        AXUIElementSetMessagingTimeout(focused, 0.03);
+        AXUIElementCopyAttributeValue(focused, kAXPositionAttribute, &position);
+        AXUIElementCopyAttributeValue(focused, kAXSizeAttribute, &size);
+    }
+    CFRelease(focus);
+    CGRect bounds = CGRectZero;
+    BOOL resolved = position && CFGetTypeID(position) == AXValueGetTypeID()
+        && AXValueGetValue(position, kAXValueCGPointType, &bounds.origin)
+        && size && CFGetTypeID(size) == AXValueGetTypeID()
+        && AXValueGetValue(size, kAXValueCGSizeType, &bounds.size);
+    if (position) CFRelease(position);
+    if (size) CFRelease(size);
+    if (!resolved || CGRectIsEmpty(bounds)) return NO;
+
+    // Accessibility gives us a window frame. Require a unique WindowServer match.
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    CGWindowID match = kCGNullWindowID;
+    for (NSDictionary *window in windows) {
+        if ([window[(id)kCGWindowOwnerPID] intValue] != pid) continue;
+        CFDictionaryRef extent = (__bridge CFDictionaryRef)window[(id)kCGWindowBounds];
+        CGRect frame;
+        if (!extent || !CGRectMakeWithDictionaryRepresentation(extent, &frame) || !CGRectEqualToRect(frame, bounds)) continue;
+        if (match != kCGNullWindowID) return NO;
+        match = [window[(id)kCGWindowNumber] unsignedIntValue];
+    }
+    return match == windowID && NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == pid;
+}
+
 static NSString *overlay_key(NSEvent *event, uint8_t mode) {
     if (event.isARepeat || IsSecureEventInputEnabled()) return nil;
     NSEventModifierFlags flags = event.modifierFlags;
@@ -760,6 +804,8 @@ static NSArray<NSPanel *> *recording_frame(NSRect capture) {
 @property NSString *micDevice;
 @property NSRect captureFrame;
 @property CGWindowID captureWindow;
+@property pid_t captureOwner;
+@property SCWindow *windowSource;
 @property NSTimer *frameUpdate;
 @property NSArray<NSPanel *> *framePanels;
 @property id keyMonitor;
@@ -904,6 +950,7 @@ static GlintRecordingSession *activeRecording;
             void (^record)(NSEvent *) = ^(NSEvent *event) {
                 GlintRecordingSession *recording = weak;
                 if (!recording || recording != activeRecording || recording.stopping) return;
+                if (recording.usesPicker && !focused_capture_window(recording.captureWindow, recording.captureOwner, event)) return;
                 NSString *key = overlay_key(event, recording.options.keys);
                 if (key) [recording.movie key:key];
             };
@@ -913,7 +960,7 @@ static GlintRecordingSession *activeRecording;
                 return event;
             }];
         }
-        self.handler(self.context, 1, 0, NULL);
+        self.handler(self.context, 1, 0, NULL, NULL);
     });
 }
 
@@ -976,7 +1023,7 @@ static GlintRecordingSession *activeRecording;
 
 - (void)reportCountdown {
     self.countdownLabel.stringValue = [NSString stringWithFormat:@"starting in %u", self.secondsToGo];
-    self.handler(self.context, 4, self.secondsToGo, NULL);
+    self.handler(self.context, 4, self.secondsToGo, NULL, NULL);
 }
 
 - (void)scheduleStart:(SCContentFilter *)filter region:(CGRect)region {
@@ -1002,6 +1049,9 @@ static GlintRecordingSession *activeRecording;
 }
 
 - (void)begin:(SCContentFilter *)filter region:(CGRect)region {
+    if (self.usesPicker && self.options.keys && !AXIsProcessTrusted()) {
+        return [self complete:@"allow glint under accessibility to record keys only in the selected window, or turn the overlay off"];
+    }
     if (self.options.keys && !CGPreflightListenEventAccess() && !CGRequestListenEventAccess()) {
         return [self complete:@"allow glint under input monitoring to record keystrokes, or turn the overlay off"];
     }
@@ -1029,7 +1079,10 @@ static GlintRecordingSession *activeRecording;
     if (self.usesPicker) [self closePicker];
     if (!self.stopping) for (SCStream *stream in self.streams) [stream stopCaptureWithCompletionHandler:nil];
     if (error) [self.movie discard];
-    self.handler(self.context, error ? (error.length ? 3 : 0) : 2, self.duration, error.UTF8String);
+    SCWindow *source = self.windowSource;
+    SCRunningApplication *owner = source.owningApplication;
+    GlintRecordedWindow info = {owner.bundleIdentifier.UTF8String, owner.applicationName.UTF8String, source.title.UTF8String};
+    self.handler(self.context, error ? (error.length ? 3 : 0) : 2, self.duration, error.UTF8String, source ? &info : NULL);
 }
 
 - (void)finishAfterStop:(NSError *)streamError {
@@ -1075,7 +1128,9 @@ static GlintRecordingSession *activeRecording;
         self.pickingWindow = NO;
         SCWindow *window = filter.includedWindows.firstObject;
         if (window) {
+            self.windowSource = window;
             self.captureWindow = window.windowID;
+            self.captureOwner = window.owningApplication.processID;
             CGRect frame = window.frame;
             self.captureFrame = NSMakeRect(frame.origin.x, NSMaxY(NSScreen.screens.firstObject.frame) - CGRectGetMaxY(frame),
                 frame.size.width, frame.size.height);

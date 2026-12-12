@@ -67,7 +67,14 @@ pub fn send_cancelable(
         Some(body) => {
             for part in &req.body {
                 match part {
-                    Part::Bytes(bytes) => body.write_all(bytes).map_err(|error| error.to_string())?,
+                    Part::Bytes(bytes) => {
+                        for chunk in bytes.chunks(256 * 1024) {
+                            if cancel.load(Ordering::Relaxed) {
+                                return Err(CANCELLED.into());
+                            }
+                            body.write_all(chunk).map_err(|error| error.to_string())?;
+                        }
+                    }
                     Part::File(path) => {
                         let mut file = File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
                         loop {

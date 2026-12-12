@@ -239,6 +239,7 @@ struct NativeProject {
     fps: f64,
     duration: i64,
     hevc: bool,
+    source_timing: bool,
 }
 
 fn mix_gains(ranges: &[TimedRange], gains: &[GainRange], base: f32, at: i64, fades: (i64, i64)) -> Vec<NativeGain> {
@@ -275,7 +276,7 @@ fn mix_gains(ranges: &[TimedRange], gains: &[GainRange], base: f32, at: i64, fad
 }
 
 pub fn export_project(
-    paths: &[PathBuf], infos: &[Info], job: &ComposeJob, out: &Path,
+    paths: &[PathBuf], infos: &[Info], job: &ComposeJob, out: &Path, source_timing: bool,
     mut progress: impl FnMut(u32) -> bool,
 ) -> Result<bool, String> {
     let paths = paths.iter().map(|p| path_string(p)).collect::<Result<Vec<_>, _>>()?;
@@ -312,7 +313,7 @@ pub fn export_project(
     let mut native = NativeProject {
         parts: parts.as_ptr(), part_count: parts.len(), cuts: cuts.as_ptr(), cut_count: cuts.len(),
         names: name_ptrs.as_ptr(), name_count: name_ptrs.len(), width: job.size.0, height: job.size.1,
-        bitrate: job.bitrate, fps: job.fps, duration: job.len, hevc: job.codec == Codec::Hevc,
+        bitrate: job.bitrate, fps: job.fps, duration: job.len, hevc: job.codec == Codec::Hevc, source_timing,
     };
     let mut ctx = ResultContext::new(&mut progress as &mut dyn FnMut(u32) -> bool);
     loop {

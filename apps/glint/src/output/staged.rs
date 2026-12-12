@@ -17,16 +17,16 @@ pub(crate) fn save_shot(
     subject: Subject<'_>,
     ext: &str,
 ) -> Result<(PathBuf, u64), String> {
-    let capture = StagedCapture::new(folder.join(capture_name(cfg, Kind::Shot, subject, ext)), Kind::Shot)?;
+    let capture = StagedCapture::new(folder.join(capture_name(&cfg.file_name, Kind::Shot, subject, ext)), Kind::Shot)?;
     fs::write(capture.staged(), bytes)
         .map_err(|error| format!("couldn't write {}: {error}", capture.dest.display()))?;
     capture.publish(subject.source(), None)
 }
 
-pub(crate) fn capture_name(cfg: &Config, kind: Kind, subject: Subject<'_>, ext: &str) -> PathBuf {
+pub(crate) fn capture_name(pattern: &str, kind: Kind, subject: Subject<'_>, ext: &str) -> PathBuf {
     let (date, time) = date_time();
     let name = GLINT.expand(
-        &cfg.file_name,
+        pattern,
         &Naming {
             date: &date,
             time: &time,
@@ -40,7 +40,7 @@ pub(crate) fn capture_name(cfg: &Config, kind: Kind, subject: Subject<'_>, ext: 
     PathBuf::from(name)
 }
 
-fn capture_names(path: PathBuf) -> impl Iterator<Item = PathBuf> {
+pub(crate) fn capture_names(path: PathBuf) -> impl Iterator<Item = PathBuf> {
     let stem = path.file_stem().unwrap_or_default().to_owned();
     let ext = path.extension().map(ToOwned::to_owned);
     std::iter::once(path.clone()).chain((2..).map(move |suffix| {
@@ -81,15 +81,27 @@ impl StagedCapture {
     }
 
     pub fn publish(self, source: Option<&Source>, duration: Option<u32>) -> Result<(PathBuf, u64), String> {
+        self.publish_as(None, source, duration)
+    }
+
+    pub fn publish_as(self, dest: Option<PathBuf>, source: Option<&Source>, duration: Option<u32>) -> Result<(PathBuf, u64), String> {
         let staged = self.staged();
+        let dest = dest.unwrap_or(self.dest);
         let size = fs::metadata(&staged)
             .map_err(|error| format!("couldn't read the capture: {error}"))?
             .len();
         if size == 0 {
             return Err("the capture is empty".into());
         }
+        if let Some(parent) = dest.parent()
+            && let Err(error) = fs::create_dir_all(parent)
+        {
+            let folder = self.temp.keep();
+            let preserved = folder.join(staged.file_name().unwrap_or_default());
+            return Err(format!("couldn't create {}: {error}\nthe capture is at {}", parent.display(), preserved.display()));
+        }
         let mut file = TempPath::try_from_path(&staged).map_err(|error| error.to_string())?;
-        for path in capture_names(self.dest) {
+        for path in capture_names(dest) {
             match file.persist_noclobber(&path) {
                 Ok(()) => {
                     remember(self.kind, &path, size, source, duration);

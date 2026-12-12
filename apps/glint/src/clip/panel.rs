@@ -459,7 +459,11 @@ impl ClipApp {
             }
             if video
                 && pill(ui, look, "compress", compressing)
-                    .on_hover_text("re-encodes at one steady quality: much smaller and hard to tell apart; how much smaller depends on the video")
+                    .on_hover_text(if cfg!(target_os = "macos") {
+                        "re-encodes at a lower target bitrate. stronger compression uses fewer bits"
+                    } else {
+                        "re-encodes at one steady quality: much smaller and hard to tell apart; how much smaller depends on the video"
+                    })
                     .clicked()
                 && !compressing
             {

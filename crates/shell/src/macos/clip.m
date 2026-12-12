@@ -2,6 +2,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CoreImage/CoreImage.h>
 #import <ImageIO/ImageIO.h>
+#import <MediaToolbox/MediaToolbox.h>
 #import <VideoToolbox/VideoToolbox.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
@@ -302,7 +303,7 @@ typedef struct {
     uint32_t width, height, bitrate;
     double fps;
     int64_t duration;
-    bool hevc;
+    bool hevc, sourceTiming;
 } GlintProject;
 
 static AVAssetTrack *audio_track(AVAsset *asset, uint32_t stream) {
@@ -359,15 +360,86 @@ static AVMutableVideoComposition *project_video(const GlintProject *project, NSA
     AVMutableVideoComposition *video = [AVMutableVideoComposition videoComposition];
     video.renderSize = CGSizeMake(project->width, project->height);
     video.frameDuration = CMTimeMakeWithSeconds(1.0 / project->fps, ticksPerSecond);
+    if (project->sourceTiming && tracks.count == 1) video.sourceTrackIDForFrameTiming = tracks.firstObject.trackID;
     video.instructions = instructions;
     return video;
 }
 
-static void set_gains(AVMutableAudioMixInputParameters *parameter, const GlintGain *gains, size_t count) {
+typedef struct {
+    float boost;
+    AudioStreamBasicDescription format;
+} GlintBoost;
+
+static void boost_init(__unused MTAudioProcessingTapRef tap, void *client, void **storage) {
+    *storage = client;
+}
+
+static void boost_finalize(MTAudioProcessingTapRef tap) {
+    free(MTAudioProcessingTapGetStorage(tap));
+}
+
+static void boost_prepare(MTAudioProcessingTapRef tap, __unused CMItemCount frames, const AudioStreamBasicDescription *format) {
+    GlintBoost *state = MTAudioProcessingTapGetStorage(tap);
+    state->format = *format;
+}
+
+static void boost_process(MTAudioProcessingTapRef tap, CMItemCount frames, __unused MTAudioProcessingTapFlags flags,
+    AudioBufferList *buffers, CMItemCount *framesOut, MTAudioProcessingTapFlags *flagsOut) {
+    *framesOut = 0;
+    if (MTAudioProcessingTapGetSourceAudio(tap, frames, buffers, flagsOut, NULL, framesOut) != noErr) return;
+    const GlintBoost *state = MTAudioProcessingTapGetStorage(tap);
+    const AudioStreamBasicDescription *format = &state->format;
+    if (format->mFormatID != kAudioFormatLinearPCM || (format->mFormatFlags & kAudioFormatFlagIsBigEndian)) return;
+    for (UInt32 i = 0; i < buffers->mNumberBuffers; ++i) {
+        AudioBuffer buffer = buffers->mBuffers[i];
+        size_t samples = (size_t)*framesOut * buffer.mNumberChannels;
+        if (!buffer.mData) continue;
+        if ((format->mFormatFlags & kAudioFormatFlagIsFloat) && format->mBitsPerChannel == 32) {
+            float *data = buffer.mData;
+            samples = MIN(samples, buffer.mDataByteSize / sizeof(*data));
+            for (size_t k = 0; k < samples; ++k) data[k] *= state->boost;
+        } else if ((format->mFormatFlags & kAudioFormatFlagIsSignedInteger) && format->mBitsPerChannel == 16) {
+            int16_t *data = buffer.mData;
+            samples = MIN(samples, buffer.mDataByteSize / sizeof(*data));
+            for (size_t k = 0; k < samples; ++k) {
+                data[k] = (int16_t)fminf(INT16_MAX, fmaxf(INT16_MIN, data[k] * state->boost));
+            }
+        } else if ((format->mFormatFlags & kAudioFormatFlagIsFloat) && format->mBitsPerChannel == 64) {
+            double *data = buffer.mData;
+            samples = MIN(samples, buffer.mDataByteSize / sizeof(*data));
+            for (size_t k = 0; k < samples; ++k) data[k] *= state->boost;
+        } else if ((format->mFormatFlags & kAudioFormatFlagIsSignedInteger) && format->mBitsPerChannel == 32) {
+            int32_t *data = buffer.mData;
+            samples = MIN(samples, buffer.mDataByteSize / sizeof(*data));
+            for (size_t k = 0; k < samples; ++k) {
+                data[k] = (int32_t)fmin(INT32_MAX, fmax(INT32_MIN, data[k] * (double)state->boost));
+            }
+        }
+    }
+}
+
+static bool set_gains(AVMutableAudioMixInputParameters *parameter, const GlintGain *gains, size_t count) {
+    float boost = 1;
+    for (size_t i = 0; i < count; ++i) boost = fmaxf(boost, fmaxf(gains[i].from, gains[i].to));
+    if (boost > 1) {
+        GlintBoost *state = calloc(1, sizeof(*state));
+        if (!state) return false;
+        state->boost = boost;
+        MTAudioProcessingTapCallbacks callbacks = {kMTAudioProcessingTapCallbacksVersion_0,
+            state, boost_init, boost_finalize, boost_prepare, NULL, boost_process};
+        MTAudioProcessingTapRef tap = NULL;
+        if (MTAudioProcessingTapCreate(NULL, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tap) != noErr) {
+            free(state);
+            return false;
+        }
+        parameter.audioTapProcessor = tap;
+        CFRelease(tap);
+    }
+    // AVFoundation applies the ramp first. The tap restores the gain on the resulting PCM.
     for (size_t i = 0; i < count; ++i) {
         GlintGain gain = gains[i];
-        float from = fmaxf(0, gain.from);
-        float to = fmaxf(0, gain.to);
+        float from = fmaxf(0, gain.from) / boost;
+        float to = fmaxf(0, gain.to) / boost;
         if (from != to && gain.end > gain.start) {
             [parameter setVolumeRampFromStartVolume:from toEndVolume:to
                 timeRange:CMTimeRangeFromTimeToTime(ticks(gain.start), ticks(gain.end))];
@@ -375,6 +447,7 @@ static void set_gains(AVMutableAudioMixInputParameters *parameter, const GlintGa
             [parameter setVolume:from atTime:ticks(gain.start)];
         }
     }
+    return true;
 }
 
 static AVAssetWriterInput *project_sound_input(const char *name) {
@@ -512,7 +585,10 @@ uint32_t glint_clip_project(const char *out, const GlintProject *project, Export
                 if (!append_spans(audio, track, part->spans, part->spanCount, ticks(part->at), report, context)) return 2;
                 AVMutableAudioMixInputParameters *parameters = [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:audio];
                 parameters.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithmSpectral;
-                set_gains(parameters, sound->gain, sound->gainCount);
+                if (!set_gains(parameters, sound->gain, sound->gainCount)) {
+                    failure(report, context, nil, @"couldn't configure audio gain");
+                    return 2;
+                }
                 [groups[sound->output] addObject:audio];
                 [mixers[sound->output] addObject:parameters];
             }
@@ -708,7 +784,10 @@ void glint_clip_audio_mix(void *opaque, const GlintSound *tracks, size_t count) 
         for (size_t i = 0; i < count && i < sources.count; ++i) {
             AVMutableAudioMixInputParameters *parameter = [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:sources[i]];
             parameter.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithmSpectral;
-            set_gains(parameter, tracks[i].gain, tracks[i].gainCount);
+            if (!set_gains(parameter, tracks[i].gain, tracks[i].gainCount)) {
+                NSLog(@"glint: couldn't configure audio gain for preview");
+                return;
+            }
             [parameters addObject:parameter];
         }
         AVMutableAudioMix *mix = [AVMutableAudioMix audioMix];

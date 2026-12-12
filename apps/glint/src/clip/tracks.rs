@@ -9,6 +9,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::thread::JoinHandle;
@@ -181,6 +183,13 @@ pub(super) struct ProjectState {
     row_drag: Option<Project>,
     /// Each source's frames for the blocks, by its place in `sources`.
     stills: Vec<SourceStills>,
+}
+
+#[cfg(target_os = "macos")]
+impl ProjectState {
+    pub(super) fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.sources.iter().map(|media| media.path.as_path())
+    }
 }
 
 /// A video being read to add to the project.
@@ -727,7 +736,10 @@ impl ClipApp {
             c.edit = self.edit.clone();
         }
         let sources: Vec<Source> = (0..state.sources.len()).map(|i| state.source(i)).collect();
-        compose::plan(&project, &self.saved.export, &sources)
+        #[cfg(windows)]
+        return compose::plan(&project, &self.saved.export, &sources);
+        #[cfg(target_os = "macos")]
+        compose::plan_with(&project, &self.saved.export, &sources, export::CompressionMode::Bitrate)
     }
 
     /// The estimate under the export options for several videos: in place of the single video's.
@@ -781,9 +793,9 @@ impl ClipApp {
             None => math::unique_sibling(&first, "_edit", "mp4"),
         };
         #[cfg(target_os = "macos")]
-        let out_name = math::unique_sibling(&first, "_edit", "mp4");
+        let suggested = first.with_file_name(format!("{}_edit.mp4", first.file_stem().unwrap_or_default().to_string_lossy()));
         #[cfg(target_os = "macos")]
-        let scratch = match super::stage_export(dest.as_deref().unwrap_or(&out_name)) {
+        let scratch = match super::stage_export(dest.as_deref().unwrap_or(&suggested)) {
             Ok(scratch) => scratch,
             Err(error) => return self.toast(Note::Failed(error)),
         };
@@ -794,6 +806,8 @@ impl ClipApp {
         let cancel = Arc::new(AtomicBool::new(false));
         let (dst, effort) = (out.clone(), self.effort);
         let (pm, c) = (permille.clone(), cancel.clone());
+        #[cfg(target_os = "macos")]
+        let sources = srcs.clone();
         let thread = std::thread::spawn(move || {
             let p = Progress { permille: &pm, cancel: &c };
             backend::export_project(&srcs, &infos, &job, &dst, effort, &p)
@@ -804,11 +818,9 @@ impl ClipApp {
             #[cfg(target_os = "macos")]
             _scratch: scratch,
             #[cfg(target_os = "macos")]
-            original: first,
+            sources,
             #[cfg(target_os = "macos")]
-            suffix: "_edit",
-            #[cfg(target_os = "macos")]
-            ext: "mp4",
+            suggested,
         });
     }
 
