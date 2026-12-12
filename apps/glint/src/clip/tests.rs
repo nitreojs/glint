@@ -2652,6 +2652,101 @@ fn a_reordered_single_recording_still_saves_in_row_order_after_a_split() {
 }
 
 #[test]
+fn dragging_a_video_name_reorders_whole_tracks_without_seeking_or_hiding() {
+    let mut h = Harness::new(1);
+    h.add_video("second.mp4", 10, 1);
+    let initial = h.app.project.as_ref().unwrap().project_for_tests().clone();
+    let time = h.app.pos;
+    let path = h.app.path.clone();
+
+    h.drag(h.at("video 1"), h.at("video 2"));
+    let project = h.app.project.as_ref().unwrap().project_for_tests();
+    assert_eq!(project.tracks[0], initial.tracks[1]);
+    assert_eq!(project.tracks[1], initial.tracks[0]);
+    assert_eq!(h.app.pos, time);
+    assert_eq!(h.app.path, path);
+
+    h.undo();
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &initial);
+    h.redo();
+    h.drag(h.at("video 2"), h.at("video 1"));
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &initial);
+
+    h.click(h.at("video 2"));
+    assert!(h.app.project.as_ref().unwrap().project_for_tests().tracks[1].hidden);
+    h.click(h.widget(("clip-track-up", 1)).center());
+    assert!(h.app.project.as_ref().unwrap().project_for_tests().tracks[0].hidden);
+}
+
+#[test]
+fn raising_a_video_by_drag_or_arrow_preserves_disjoint_audio_rows() {
+    let mut first = info(1, None, None);
+    first.tracks[0].name = "voice".into();
+    let mut h = Harness::opened(first, None);
+    h.add_video("second.mp4", 10, 1);
+    let initial = h.app.project.as_ref().unwrap().project_for_tests().clone();
+    assert!(initial.sound_order.is_empty());
+    assert_eq!(h.app.sound_names(), ["voice", "desktop"]);
+
+    for drag in [true, false] {
+        if drag {
+            h.drag(h.at("video 2"), h.at("video 1"));
+        } else {
+            h.click(h.widget(("clip-track-up", 1)).center());
+        }
+
+        let project = h.app.project.as_ref().unwrap().project_for_tests();
+        assert_eq!(project.tracks[0], initial.tracks[1]);
+        assert_eq!(project.sound_order, ["voice", "desktop"]);
+        assert_eq!(h.app.sound_names(), ["voice", "desktop"]);
+
+        h.undo();
+        assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &initial);
+    }
+}
+
+#[test]
+fn dragging_an_audio_name_moves_across_sources_in_one_step_without_muting_or_seeking() {
+    let mut first = info(2, None, None);
+    first.tracks[0].name = "voice".into();
+    let mut h = Harness::opened(first, None);
+    h.add_video("second.mp4", 10, 1);
+    let time = h.app.pos;
+    let path = h.app.path.clone();
+    let order = h.app.sound_names();
+
+    h.drag(h.at("desktop"), h.at("voice"));
+    assert_eq!(h.app.sound_names(), ["desktop", "voice", "spotifast.exe"]);
+    assert_eq!(h.named_lanes("desktop"), [(false, 100)]);
+    assert_eq!(h.named_lanes("voice"), [(false, 100)]);
+    assert_eq!(h.app.pos, time);
+    assert_eq!(h.app.path, path);
+
+    h.undo();
+    assert_eq!(h.app.sound_names(), order);
+    h.redo();
+    h.drag(h.at("desktop"), h.at("spotifast.exe"));
+    assert_eq!(h.app.sound_names(), order);
+}
+
+#[test]
+fn dropping_a_track_outside_its_group_cancels_the_drag_and_adds_no_undo_step() {
+    let mut h = Harness::new(2);
+    h.add_video("second.mp4", 10, 1);
+    let before = h.app.project.as_ref().unwrap().project_for_tests().clone();
+    let time = h.app.pos;
+
+    h.drag(h.at("video 1"), h.at("spotifast.exe"));
+    h.drag(h.at("desktop"), h.at("video 2"));
+    h.drag(h.at("spotifast.exe"), pos2(0.0, h.at("desktop").y));
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &before);
+    assert_eq!(h.app.pos, time);
+
+    h.undo();
+    assert!(!h.app.multi());
+}
+
+#[test]
 fn a_sound_rows_header_mutes_sets_volume_renames_and_deletes_that_track_in_every_clip() {
     let mut h = Harness::new(2);
     h.add_video("second.mp4", 10, 1);

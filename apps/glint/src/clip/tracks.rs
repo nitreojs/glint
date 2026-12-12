@@ -1556,7 +1556,7 @@ impl ClipApp {
         }
 
         let mut hide = None;
-        let mut raise = None;
+        let mut video_move = None;
         for i in (0..tracks).filter(|_| tracks > 1) {
             let r = row(i);
             let hidden = state.project.tracks[i].hidden;
@@ -1566,12 +1566,18 @@ impl ClipApp {
             let eye = Rect::from_min_size(pos2(area.left() + 8.0, r.top() + 4.0), vec2(h + 4.0 + g.size().x + 8.0, h));
             let up = Rect::from_min_size(eye.right_top(), vec2(if i > 0 { h } else { 0.0 }, h));
             let eye_resp = ui
-                .interact(eye, Id::unique(("clip-track-eye", i)), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(if hidden { "show this track" } else { "hide this track" });
+                .interact(eye, Id::unique(("clip-track-eye", i)), Sense::click_and_drag())
+                .on_hover_cursor(CursorIcon::Grab)
+                .on_hover_text(if hidden {
+                    "click to show this track · drag to reorder"
+                } else {
+                    "click to hide this track · drag to reorder"
+                });
             eye_resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, !hidden, format!("show {text}")));
             if eye_resp.clicked() {
                 hide = Some((i, !hidden));
+            } else if let Some(to) = row_drop(&eye_resp, i, tracks, row, &lanes, p.acc) {
+                video_move = Some((i, to));
             }
             lanes.rect_filled(eye.union(up), 5, p.ctl.gamma_multiply(0.9));
             let hv = anim(ui, eye_resp.id.with("hov"), eye_resp.hovered(), 0.12);
@@ -1592,7 +1598,7 @@ impl ClipApp {
                     .on_hover_text("move this track up");
                 up_resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("move {text} up")));
                 if up_resp.clicked() {
-                    raise = Some(i);
+                    video_move = Some((i, i - 1));
                 }
                 let hu = anim(ui, up_resp.id.with("hov"), up_resp.hovered(), 0.12);
                 lanes.rect_filled(up, 5, p.line2.gamma_multiply(hu));
@@ -1815,14 +1821,18 @@ impl ClipApp {
             let shown = ease(anim(ui, pill_id.with("shown"), wanted, 0.18));
             let vol = Rect::from_min_size(full.min, vec2(pill_w * shown, h));
 
-            let sense = if renaming { Sense::hover() } else { Sense::click() };
+            let sense = if renaming { Sense::hover() } else { Sense::click_and_drag() };
+            let tip = if muted { "click to unmute" } else { "click to mute" };
+            let reorder = if sound_count > 1 { " · drag to reorder" } else { "" };
             let resp = ui
                 .interact(chip, Id::unique(("clip-sound-mute", j)), sense)
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(if muted { "muted · click to unmute · scroll for volume" } else { "click to mute · scroll for volume · right-click for more" });
+                .on_hover_cursor(if sound_count > 1 { CursorIcon::Grab } else { CursorIcon::PointingHand })
+                .on_hover_text(format!("{tip}{reorder} · scroll for volume · right-click for more"));
             resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, !muted, format!("{name} sound")));
             if resp.clicked() {
                 row_act = Some((name.clone(), RowAct::Mute(!muted)));
+            } else if let Some(to) = row_drop(&resp, j, sound_count, sound_row, &lanes, p.acc) {
+                row_act = Some((name.clone(), RowAct::Move(rows[to].clone())));
             }
             let more = ui
                 .interact(dots, Id::unique(("clip-sound-more", j)), Sense::click())
@@ -2129,8 +2139,14 @@ impl ClipApp {
         if let Some((i, hidden)) = hide {
             self.change_project(|pr| pr.set_hidden(i, hidden));
         }
-        if let Some(i) = raise {
-            self.change_project(|pr| pr.move_track(i, i - 1));
+        if let Some((from, to)) = video_move {
+            self.change_project(|pr| {
+                if rows.len() > 1 {
+                    pr.sound_order = rows;
+                }
+
+                pr.move_track(from, to)
+            });
         }
         if let Some((name, act)) = row_act {
             self.row_action(name, act);
@@ -2207,7 +2223,7 @@ impl ClipApp {
             }
         }
         let open = clips.iter().find(|(_, c)| c.key == current).map(|(_, c)| (x_of(c.at), x_of(c.end())));
-        let sound_head = (!rows.is_empty()).then_some(sound_head);
+        let sound_head = (sound_count > 0).then_some(sound_head);
         let under = Under { rect, area, adds, start, span, playhead: x, clicks: overlay_at.0, keys: overlay_at.1, sound_head, handles, open };
         self.strip_overlays(ui, look, &under);
         if self.play == Play::Paused && self.engine.is_none() && ctx.input(|i| i.pointer.primary_clicked()) && glint_ui::widgets::motion()
@@ -2635,6 +2651,43 @@ enum RowItem {
     Group,
     GroupAll,
     Delete,
+}
+
+fn row_drop(
+    response: &egui::Response,
+    from: usize,
+    count: usize,
+    row: impl Fn(usize) -> Rect,
+    painter: &egui::Painter,
+    accent: Color32,
+) -> Option<usize> {
+    let primary = egui::PointerButton::Primary;
+    let released = response.drag_stopped_by(primary);
+    if count < 2 || !(released || response.dragged_by(primary)) {
+        return None;
+    }
+
+    let at = response.ctx.input(|i| i.pointer.interact_pos())?;
+    if !released {
+        response.ctx.set_cursor_icon(CursorIcon::Grabbing);
+        painter.rect_stroke(row(from), 4, Stroke::new(1.5, accent), StrokeKind::Inside);
+    }
+
+    let to = (0..count).find(|&i| row(i).expand2(vec2(0.0, GAP / 2.0)).contains(at))?;
+    if to == from {
+        return None;
+    }
+
+    if released {
+        return Some(to);
+    }
+
+    let target = row(to);
+    let y = if to < from { target.top() - GAP / 2.0 } else { target.bottom() + GAP / 2.0 };
+    painter.hline(target.x_range(), y, Stroke::new(2.0, accent));
+    painter.circle_filled(pos2(target.left(), y), 3.0, accent);
+
+    None
 }
 
 /// How wide a button saying `text` is.
