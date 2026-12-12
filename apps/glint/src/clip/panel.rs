@@ -164,6 +164,7 @@ fn why_label(r: Reencode) -> String {
         Reencode::Keys => "keys drawn in".into(),
         Reencode::Crop => "cropped".into(),
         Reencode::Speed => "speed changed".into(),
+        Reencode::Fade => "audio fade at a cut".into(),
         Reencode::Height(h) => format!("{h}p"),
         Reencode::Fps(f) => format!("{f} fps"),
         Reencode::Compress => "compress".into(),
@@ -187,7 +188,7 @@ fn undo_label(r: Reencode) -> Option<&'static str> {
         Reencode::Bitrate => "auto bitrate",
         Reencode::Codec(_) => "same codec as the source",
         Reencode::Size(_) => "no size limit",
-        Reencode::Gif | Reencode::Unindexed => return None,
+        Reencode::Gif | Reencode::Fade | Reencode::Unindexed => return None,
     })
 }
 
@@ -421,7 +422,7 @@ impl ClipApp {
                 s.set_target(None);
                 self.custom_mb.clear();
             }
-            Reencode::Gif | Reencode::Unindexed => {}
+            Reencode::Gif | Reencode::Fade | Reencode::Unindexed => {}
         }
     }
 

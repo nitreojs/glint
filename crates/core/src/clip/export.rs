@@ -539,6 +539,7 @@ pub enum Reencode {
     Keys,
     /// A retained piece plays at a different speed.
     Speed,
+    Fade,
     Crop,
     /// Scaled down to this height.
     Height(u32),
@@ -599,7 +600,7 @@ pub fn plan_why(edit: &Edit, s: &Settings, src: &Source) -> (Job, Vec<Reencode>)
     let codec = s.codec.resolve(src.info.codec);
     let same_codec = src.info.codec.is_none_or(|c| c == codec);
     let retimed = timed.iter().any(|p| p.speed != Speed::NORMAL);
-    let why: Vec<Reencode> = [
+    let mut why: Vec<Reencode> = [
         burn.as_ref().map(|_| Reencode::Clicks),
         keys.as_ref().map(|_| Reencode::Keys),
         retimed.then_some(Reencode::Speed),
@@ -629,7 +630,18 @@ pub fn plan_why(edit: &Edit, s: &Settings, src: &Source) -> (Job, Vec<Reencode>)
                 .collect(),
         };
         let copy = VideoJob { pieces, tracks, combine, video: Video::Copy, target, burn: None, keys: None };
-        if target.is_none_or(|t| estimate_video(&copy, src) <= t) {
+        let early_fade = copy.pieces.iter().filter(|p| p.lead < p.start).any(|p| {
+            copy.tracks.iter().any(|track| {
+                let i = track.fades.partition_point(|f| f.piece.range.end <= p.lead);
+
+                track.source.is_some()
+                    && track.fades.get(i).is_some_and(|f| f.piece.range.start <= p.start)
+            })
+        });
+
+        if early_fade {
+            why.push(Reencode::Fade);
+        } else if target.is_none_or(|t| estimate_video(&copy, src) <= t) {
             return (Job::Video(copy), why);
         }
 

@@ -344,6 +344,38 @@ fn video_splits_keep_outer_fades_and_copy_the_picture_even_with_new_inner_fades(
 }
 
 #[test]
+fn a_linked_fade_starts_at_the_trim_even_between_reordered_keyframes() {
+    use crate::clip::info::Snap;
+
+    let mut source = info(1);
+    source.snap = Some(Snap::Reordered);
+    let index = export::tests::index(1);
+    let src = src(&source, Some(&index));
+    let mut edit = Edit::new(source.duration, 1);
+    edit.range.start = 5 * S / 2;
+    edit.lanes[0].fades = (S, 0);
+
+    let (job, why) = export::plan_why(&edit, &Settings::default(), &src);
+    let export::Job::Video(video) = job else { panic!("expected video") };
+    let fade = video.tracks[0].fades[0];
+    let lead = video.pieces[0].lead;
+
+    assert_eq!(why, [export::Reencode::Fade]);
+    assert!(matches!(video.video, Video::Encode { .. }));
+    assert_eq!(lead, edit.range.start);
+    assert_eq!(fade.piece.range.start, lead);
+    assert_eq!(fade.level(lead), 0.0);
+    assert_eq!(fade.level(lead + S), 1.0);
+
+    edit.range.start = 2 * S;
+    let job = export::plan(&edit, &Settings::default(), &src);
+    let export::Job::Video(video) = job else { panic!("expected video") };
+
+    assert_eq!(video.video, Video::Copy);
+    assert_eq!(video.tracks[0].fades[0].level(video.pieces[0].lead), 0.0);
+}
+
+#[test]
 fn linked_crossfades_override_only_the_overlapping_edge_and_mix_each_lane_once() {
     let source = info(2);
     let index = export::tests::index(2);
