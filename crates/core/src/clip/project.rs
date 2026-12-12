@@ -18,7 +18,7 @@ mod fades;
 pub mod file;
 mod sound;
 
-pub use fades::{SoundFades, fade_level};
+pub use fades::{FadePiece, SoundFades, fade_level};
 
 /// A video on the project's timeline.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -595,8 +595,10 @@ impl Project {
         for (k, lane) in edit.lanes.iter_mut().enumerate() {
             let mut gains = Vec::new();
             let mut cuts = Vec::new();
+            let mut fades = Vec::new();
             for c in &clips {
                 let own = &c.edit.lanes[k];
+                fades.extend_from_slice(&c.edit.fade_pieces(own, (0, 0)));
                 for r in c.edit.timed().iter().map(|p| p.range) {
                     gains.extend(own.gains.iter().filter_map(|g| {
                         let (start, end) = (g.range.start.max(r.start), g.range.end.min(r.end));
@@ -610,7 +612,10 @@ impl Project {
             cuts.dedup();
             lane.gains = gains.into();
             lane.cuts = cuts.into();
+            lane.fades = (0, 0);
+            lane.joined_fades = fades.into();
         }
+
         Some(edit)
     }
 
@@ -636,6 +641,12 @@ impl Project {
         if left.is_empty() || right.is_empty() {
             return None;
         }
+        let (left_len, right_len) = (left.len(), right.len());
+        for (a, b) in left.edit.lanes.iter_mut().zip(&mut right.edit.lanes) {
+            a.fades = (a.fades.0.min(left_len), 0);
+            b.fades = (0, b.fades.1.min(right_len));
+        }
+
         right.at = left.end();
         let right = self.keyed(right);
         let track = &mut self.tracks[id.track];
@@ -686,6 +697,11 @@ impl Project {
             *clip = c;
             return false;
         }
+        let new_len = clip.len();
+        for lane in &mut clip.edit.lanes {
+            fades::trim_fades(&mut lane.fades, start, new_len);
+        }
+
         let (changed, moved) = (clip.edit.segments != c.edit.segments, clip.end() - end);
         if !start {
             for later in self.tracks[id.track].clips.iter_mut().skip(id.clip + 1) {
@@ -752,6 +768,11 @@ impl Project {
                 return false;
             }
         }
+        let len = c.len();
+        for lane in &mut c.edit.lanes {
+            fades::trim_fades(&mut lane.fades, start, len);
+        }
+
         c.edit.range != was
     }
 }

@@ -1951,8 +1951,18 @@ fn dragging_a_clip_over_the_end_of_another_crossfades_and_covering_one_is_refuse
     // drawn as two fade curves crossing over the overlap: one falling, one rising
     let (x0, x1) = h.block_edges("second.mp4");
     let x1 = x0 + (x1 - x0) * fade_in as f32 / second.len() as f32;
-    let crossing = h.lines.iter().filter(|[a, b]| (a.x - x0).abs() < 2.0 && (b.x - x1).abs() < 2.0 && a.y != b.y).count();
-    assert_eq!(crossing, 2, "{:?}", h.lines);
+    for y in [h.block("second.mp4").y, h.at("desktop").y] {
+        let crossing = h.lines.iter().filter(|[a, b]| {
+            (a.x - x0).abs() < 2.0
+                && (b.x - x1).abs() < 2.0
+                && ((a.y + b.y) / 2.0 - y).abs() < 2.0
+        });
+
+        let falling = crossing.clone().filter(|[a, b]| a.y < b.y).count();
+        let rising = crossing.filter(|[a, b]| a.y > b.y).count();
+
+        assert_eq!((falling, rising), (1, 1), "row at {y}");
+    }
 
     // all of it over the first is refused, and nothing moves
     let from = h.block("second.mp4");

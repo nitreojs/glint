@@ -305,3 +305,29 @@ fn restores_sound_fades_and_valid_overlaps_even_after_trimming_the_video() {
         assert!(result.is_err(), "accepted invalid {field}");
     }
 }
+
+#[test]
+fn linked_fades_round_trip_and_old_lanes_open_at_full_level() {
+    let info = media();
+    let mut file = example();
+    file.project.tracks[0].clips[0].edit.lanes[0].fades = (SECOND, 2 * SECOND);
+    let bytes = file.encode(&[&info, &info]).unwrap();
+    let restored = Document::decode(&bytes).unwrap();
+
+    assert_eq!(restored.project, file.project);
+
+    let mut old = serde_json::to_value(&file).unwrap();
+    old.pointer_mut("/project/tracks/0/clips/0/edit/lanes/0")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("fades");
+    let restored = Document::decode(&serde_json::to_vec(&old).unwrap()).unwrap();
+
+    assert_eq!(restored.project.tracks[0].clips[0].edit.lanes[0].fades, (0, 0));
+
+    file.project.tracks[0].clips[0].edit.lanes[0].fades = (-1, 0);
+    let invalid = file.validate(&[&info, &info]);
+
+    assert!(invalid.is_err());
+}

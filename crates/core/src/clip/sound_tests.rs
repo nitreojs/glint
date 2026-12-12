@@ -307,3 +307,63 @@ fn sound_edits_preserve_outer_fades_and_clamp_them_to_the_kept_audio() {
     assert_eq!(project.sound(key).unwrap().sound_fades, (2 * S, 0));
     assert_eq!(project.sound(right).unwrap().sound_fades, (0, 4 * S));
 }
+
+#[test]
+fn video_splits_keep_outer_fades_and_copy_the_picture_even_with_new_inner_fades() {
+    let source = info(2);
+    let index = export::tests::index(2);
+    let mut edit = Edit::new(20 * S, 2);
+    edit.lanes[1].fades = (2 * S, 3 * S);
+    let mut project = Project::single(edit);
+    let left = ClipId { track: 0, clip: 0 };
+    let right = project.split_clip(left, 10 * S, 1).unwrap();
+
+    assert_eq!(project.clip(left).unwrap().edit.lanes[1].fades, (2 * S, 0));
+    assert_eq!(project.clip(right).unwrap().edit.lanes[1].fades, (0, 3 * S));
+
+    project.clip_mut(left).unwrap().edit.lanes[1].fades.1 = S;
+    project.clip_mut(right).unwrap().edit.lanes[1].fades.0 = S;
+    let joined = project.as_one_edit().unwrap();
+    let job = export::plan(&joined, &Settings::default(), &src(&source, Some(&index)));
+    let export::Job::Video(video) = job else { panic!("expected video") };
+    let track = &video.tracks[1];
+
+    assert_eq!(video.video, Video::Copy);
+    assert!(video.copies(&video.tracks[0]));
+    assert!(!video.copies(track));
+    assert!(!video.whole(&source));
+    assert_eq!(track.fades.len(), 2);
+    assert_eq!(track.fades[0].level(10 * S), 0.0);
+    assert_eq!(track.fades[1].level(10 * S), 0.0);
+    assert_eq!(track.fades[1].level(13 * S), 1.0);
+
+    let changed = project.trim_clip(right, true, 18 * S, 1);
+
+    assert!(changed);
+    assert_eq!(project.clip(right).unwrap().edit.lanes[1].fades, (0, 2 * S));
+}
+
+#[test]
+fn linked_crossfades_override_only_the_overlapping_edge_and_mix_each_lane_once() {
+    let source = info(2);
+    let index = export::tests::index(2);
+    let sources = [src(&source, Some(&index)), src(&source, Some(&index))];
+    let mut project = Project::single(Edit::new(20 * S, 2));
+    let mut edit = Edit::new(20 * S, 2);
+    edit.lanes[1].fades = (5 * S, 4 * S);
+    let next = project.add_track(1, edit);
+    let next = project.move_clip(next, 0, 18 * S).unwrap();
+
+    let job = plan(&project, &Settings::default(), &sources).unwrap();
+    let part = &job.parts[1];
+    let [desktop, mic] = part.lane_fades.as_slice() else { panic!("expected both tracks") };
+    let clip = project.clip(next).unwrap();
+    let preview = clip.edit.fade_pieces(&clip.edit.lanes[1], project.fades(next));
+
+    assert_eq!((desktop.fade_in, desktop.fade_out), (2 * S, 0));
+    assert_eq!((mic.fade_in, mic.fade_out), (2 * S, 4 * S));
+    assert!(mic.cross_in && !mic.cross_out);
+    assert_eq!(preview[0].level(0), 1.0);
+    assert_eq!(preview[0].level(18 * S), mic.level(clip.span(), 36 * S));
+    assert!(part.job.tracks.iter().all(|track| part.job.copies(track)));
+}

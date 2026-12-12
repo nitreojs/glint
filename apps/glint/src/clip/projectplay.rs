@@ -193,7 +193,7 @@ impl Engine {
             .filter(|(_, c)| c.at <= t + step && t - step < c.end() && !c.is_empty())
             .map(|(id, clip)| (Some(id), clip))
             .collect();
-        self.prepare(&near, media, t, false, ctx);
+        self.prepare(project, &near, media, t, false, ctx);
         for (_, c) in near {
             if let Some(v) = self.voices.get_mut(&c.key)
                 && let Some(src) = c.source_at(t.clamp(c.at, c.end() - 1))
@@ -206,6 +206,7 @@ impl Engine {
 
     fn prepare(
         &mut self,
+        project: &Project,
         near: &[(Option<ClipId>, &Clip)],
         media: &[Media],
         t: i64,
@@ -218,12 +219,12 @@ impl Engine {
         if !gone.is_empty() {
             std::thread::spawn(move || drop(gone));
         }
-        for (_, c) in near {
+        for (id, c) in near {
             if !self.voices.contains_key(&c.key)
                 && let Some(m) = media.get(c.source)
             {
                 self.epoch += 1;
-                let voice = self.voice(c, m, t, play, ctx);
+                let voice = self.voice(c, m, t, play, ctx, id.map_or((0, 0), |id| project.fades(id)));
                 self.voices.insert(c.key, voice);
             }
         }
@@ -246,7 +247,7 @@ impl Engine {
             .chain(project.sounds.iter().map(|clip| (None, clip)))
             .filter(|(_, c)| c.at - PREROLL <= t && t < c.end())
             .collect();
-        self.prepare(&near, media, t, true, ctx);
+        self.prepare(project, &near, media, t, true, ctx);
 
         // each playing clip at its own source time; its sound on once it comes on
         for (id, c) in &near {
@@ -270,7 +271,7 @@ impl Engine {
                 }
 
                 if let Some(m) = media.get(c.source) {
-                    set_track_gains(a, &c.edit, m.info.tracks.len());
+                    set_track_gains(a, &c.edit, m.info.tracks.len(), id.map_or((0, 0), |id| project.fades(id)));
                 }
 
                 if t >= c.at && !v.audio_on {
@@ -358,7 +359,7 @@ impl Engine {
 
     /// A decoder and the sound for clip `c`, started at where the clip is at `t` (its start, when
     /// it hasn't come on yet).
-    fn voice(&self, c: &Clip, m: &Media, t: i64, play: bool, ctx: &egui::Context) -> Voice {
+    fn voice(&self, c: &Clip, m: &Media, t: i64, play: bool, ctx: &egui::Context, cross: (i64, i64)) -> Voice {
         let place = fit(m.info.size, self.canvas);
         let playing = t >= c.at;
         let src = if playing { c.source_at(t.min(c.end() - 1)) } else { None }
@@ -378,7 +379,7 @@ impl Engine {
         let audio = (play && !m.info.tracks.is_empty()).then(|| {
             let streams = m.info.tracks.iter().map(|t| t.stream).collect();
             let a = Audio::start(m.path.clone(), streams, self.volume);
-            set_track_gains(&a, &c.edit, m.info.tracks.len());
+            set_track_gains(&a, &c.edit, m.info.tracks.len(), cross);
             let pieces = Playback::from_source(c.edit.timed(), src);
             a.prepare(Arc::new(pieces), self.epoch);
             a

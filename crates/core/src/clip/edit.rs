@@ -7,6 +7,7 @@ use super::crop::Crop;
 use super::info::Track;
 use super::keys::Keys;
 use super::math::Range;
+use super::project::FadePiece;
 
 
 /// Playback rate in thousandths of the recording's speed.
@@ -139,6 +140,10 @@ pub struct Lane {
     pub volume: u16,
     pub gains: Arc<[GainRange]>,
     pub cuts: Arc<[i64]>,
+    #[serde(default)]
+    pub fades: (i64, i64),
+    #[serde(skip)]
+    pub(crate) joined_fades: Arc<[FadePiece]>,
 }
 
 /// A gain relative to the lane volume, over a half-open range on the source clock.
@@ -155,7 +160,16 @@ pub const MAX_VOLUME: u16 = 200;
 
 impl Lane {
     fn of(source: Option<usize>) -> Lane {
-        Lane { source, name: None, muted: false, volume: FULL_VOLUME, gains: Arc::default(), cuts: Arc::default() }
+        Lane {
+            source,
+            name: None,
+            muted: false,
+            volume: FULL_VOLUME,
+            gains: Arc::default(),
+            cuts: Arc::default(),
+            fades: (0, 0),
+            joined_fades: Arc::default(),
+        }
     }
 
     pub fn default_name<'a>(&self, tracks: &'a [Track]) -> &'a str {

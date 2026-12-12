@@ -386,8 +386,8 @@ fn put_together(
                 let span = part.span();
                 sounds[o].push(Sound {
                     early: pcm::frames(early[i], RATE),
-                    fade_in: pcm::frames(part.fade_in, RATE),
-                    fade_out: pcm::frames(part.fade_out, RATE),
+                    fade_in: pcm::frames(part.lane_fades[k].fade_in, RATE),
+                    fade_out: pcm::frames(part.lane_fades[k].fade_out, RATE),
                     ..Sound::new(i, k, span)
                 });
             }

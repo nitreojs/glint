@@ -170,6 +170,7 @@ struct Input {
     lane: Lane,
     gain: f32,
     ranges: std::sync::Arc<[glint_core::clip::edit::GainRange]>,
+    fades: std::sync::Arc<[glint_core::clip::project::FadePiece]>,
 }
 
 /// One AAC track made from decoded sound. The lanes hold absolute source frames; the writer runs
@@ -294,6 +295,7 @@ impl Mixdown {
                 fresh.fill(0.0);
                 for i in &mut self.inputs {
                     let mut level = i.gain;
+                    i.lane.apply_fades(fresh.len(), &i.fades, self.rate);
                     i.lane.take_shaped(fresh, &mut level, i.gain, 0.0, &i.ranges, self.rate);
                 }
 
@@ -461,7 +463,13 @@ fn run(
                     }
                 };
                 let mix = &mut mixes[m];
-                mix.inputs.push(Input { channels, lane: Lane::new(0), gain: gain(t.volume), ranges: t.gains.clone() });
+                mix.inputs.push(Input {
+                    channels,
+                    lane: Lane::new(0),
+                    gain: gain(t.volume),
+                    ranges: t.gains.clone(),
+                    fades: t.fades.clone(),
+                });
                 Target::Mix(m, mix.inputs.len() - 1)
             });
         }

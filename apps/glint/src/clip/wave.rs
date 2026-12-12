@@ -93,6 +93,7 @@ impl Waveform {
         peaks: &[u8],
         source_at: impl Fn(f32) -> i64,
         ranges: &[GainRange],
+        fade_at: impl Fn(f32) -> f32,
     ) {
         // lcd panels smear a 1-pixel on/off column pattern sideways across the whole screen
         const PITCH_PX: f32 = 3.0;
@@ -141,7 +142,8 @@ impl Waveform {
             let i = ranges.partition_point(|range| range.range.end <= center);
             let local = ranges.get(i).filter(|range| range.range.start <= center)
                 .map_or(1.0, |range| if range.muted { 0.0 } else { gain(range.volume).sqrt() });
-            let level = f32::from(peak - SILENCE) / 254.0 * self.gain * local;
+            let fade = fade_at((x + pitch * 0.5).min(rect.right())).sqrt();
+            let level = f32::from(peak - SILENCE) / 254.0 * self.gain * local * fade;
             let (height, color) = if level == 0.0 {
                 if column % 3 != 0 {
                     continue;
@@ -487,3 +489,7 @@ mod tests {
         assert_eq!(p.take(true), Some((6, vec![1])));
     }
 }
+
+#[cfg(test)]
+#[path = "wave_fade_tests.rs"]
+mod fade_tests;

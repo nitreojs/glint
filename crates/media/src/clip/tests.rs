@@ -1664,3 +1664,39 @@ fn exported_sounds_fade_at_the_edges_and_crossfade_at_equal_power() {
     );
     assert!((first - 440.0).abs() < 10.0 && (second - 880.0).abs() < 10.0);
 }
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe on PATH"]
+fn linked_fades_only_change_the_chosen_lane_in_single_and_composed_exports() {
+    use glint_core::clip::project::Project;
+
+    let src = solid("linked-fades", "blue", "320x180", 3, &[("desktop", 440), ("mic", 880)]);
+    let single = src.with_extension("single.mp4");
+    let composed = src.with_extension("composed.mp4");
+    let mut edit = Edit::new(3 * SECOND, 2);
+    edit.lanes[1].fades = (SECOND, SECOND);
+    let (job, _) = export_to(&src, &edit, &export::Settings::default(), &single);
+    let Job::Video(video) = job else { panic!("expected video") };
+    let mut project = Project::single(Edit::new(3 * SECOND, 2));
+    project.add_track(0, edit);
+    let job = compose_to(std::slice::from_ref(&src), &project, &composed);
+
+    assert_eq!(video.video, Video::Copy);
+    assert!(video.copies(&video.tracks[0]) && !video.copies(&video.tracks[1]));
+    assert!(job.parts[1].job.copies(&job.parts[1].job.tracks[1]));
+    for (out, offset) in [(&single, 0.0), (&composed, 3.0)] {
+        let level = |track, at| loudness(out, track, offset + at, 0.15);
+        let full = level(1, 1.4);
+        let desktop = level(0, 1.4);
+
+        assert!(full > -30.0);
+        for at in [0.0, 2.85] {
+            assert!(level(1, at) < full - 10.0);
+            assert!((level(0, at) - desktop).abs() < 1.5);
+        }
+    }
+
+    for path in [src, single, composed] {
+        std::fs::remove_file(path).unwrap();
+    }
+}

@@ -8,6 +8,7 @@ use super::index::{Index, Samples};
 use super::info::{Info, Snap};
 use super::keys::KeyLook;
 use super::math::{Range, SECOND, gif_estimate, gif_frames};
+use super::project::FadePiece;
 use crate::record::Codec;
 use crate::record::clicks::{Click, Style};
 use crate::record::keys;
@@ -306,6 +307,7 @@ pub struct Sound {
     /// Percent, as the lane's [`crate::clip::edit::Lane::volume`].
     pub volume: u16,
     pub gains: Arc<[GainRange]>,
+    pub fades: Arc<[FadePiece]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -416,6 +418,7 @@ impl VideoJob {
         t.source.is_some()
             && !self.combine
             && t.volume == FULL_VOLUME
+            && t.fades.is_empty()
             && !t.gains.iter().any(|gain| self.pieces.iter().any(|p| gain.range.start < p.end && p.lead < gain.range.end))
             && self.pieces.iter().all(|p| p.speed == Speed::NORMAL && p.key == p.lead)
     }
@@ -436,7 +439,13 @@ impl VideoJob {
 pub(super) fn sounds(edit: &Edit, info: &Info) -> Vec<Sound> {
     (edit.lanes.iter())
         .filter(|l| !l.muted && l.source.is_none_or(|k| k < info.tracks.len()))
-        .map(|l| Sound { source: l.source, name: l.name(&info.tracks).to_string(), volume: l.volume, gains: l.gains.clone() })
+        .map(|l| Sound {
+            source: l.source,
+            name: l.name(&info.tracks).to_string(),
+            volume: l.volume,
+            gains: l.gains.clone(),
+            fades: edit.fade_pieces(l, (0, 0)),
+        })
         .collect()
 }
 
@@ -819,8 +828,8 @@ pub(super) mod tests {
         let Job::Video(v) = &job else { panic!() };
         assert_eq!(v.video, Video::Copy);
         let want = [
-            Sound { source: None, name: "empty".into(), volume: FULL_VOLUME, gains: Arc::default() },
-            Sound { source: Some(1), name: "voice".into(), volume: FULL_VOLUME, gains: Arc::default() },
+            Sound { source: None, name: "empty".into(), volume: FULL_VOLUME, gains: Arc::default(), fades: Arc::default() },
+            Sound { source: Some(1), name: "voice".into(), volume: FULL_VOLUME, gains: Arc::default(), fades: Arc::default() },
         ];
         assert_eq!(v.tracks, want);
         assert!(!v.combine);

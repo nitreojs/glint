@@ -12,7 +12,7 @@ use super::export::{
     self, AAC_BYTES_PER_SECOND, Compress, Format, KEEP_QP, MB, Settings, Source, Video, VideoJob, base_size, scaled,
 };
 use super::math::{Range, SECOND};
-use super::project::{ClipId, Project};
+use super::project::{ClipId, Project, SoundFades};
 use crate::record::Codec;
 
 /// The quality a part is encoded at when it can't be copied: well above anything the final encode
@@ -41,6 +41,7 @@ pub struct Part {
     pub place: Place,
     /// The output track each of the part's sound tracks (`job.tracks`, in order) goes into.
     pub sounds: Vec<usize>,
+    pub lane_fades: Vec<SoundFades>,
     /// How long its sound fades in at its start and out at its end: its crossfades.
     pub fade_in: i64,
     pub fade_out: i64,
@@ -187,15 +188,35 @@ pub fn plan(project: &Project, s: &Settings, sources: &[Source]) -> Result<Compo
             continue;
         }
         let src = sources.get(clip.source).ok_or("a clip's video is missing")?;
-        let job = part_job(&clip.edit, s, src);
+        let mut job = part_job(&clip.edit, s, src);
         let picture = match job.video {
             Video::Encode { size, .. } => size,
             Video::Copy => src.info.size,
         };
         let sounds = job.tracks.iter().map(|t| channel(&t.name)).collect();
         let (fade_in, fade_out) = project.fades(id);
+        let len = clip.len();
+        let lane_fades = job.tracks.iter_mut().map(|sound| {
+            let manual = clip.edit.lanes.iter().find(|l| l.source == sound.source)
+                .map_or((0, 0), |lane| lane.fades);
+            sound.fades = Default::default();
+
+            SoundFades::new(manual, (fade_in, fade_out), len)
+        }).collect();
+
         let place = fit(picture, size);
-        parts.push(Part { id, source: clip.source, at: clip.at, len: clip.len(), job, place, sounds, fade_in, fade_out });
+        parts.push(Part {
+            id,
+            source: clip.source,
+            at: clip.at,
+            len,
+            job,
+            place,
+            sounds,
+            lane_fades,
+            fade_in,
+            fade_out,
+        });
     }
     if parts.is_empty() {
         return Err("the selection has no frames".into());

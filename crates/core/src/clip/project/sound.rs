@@ -31,13 +31,7 @@ impl Clip {
             range.set_end(to.saturating_sub(zero), last.end, min_len);
         }
 
-        let (near, far) = if start {
-            (&mut self.sound_fades.0, &mut self.sound_fades.1)
-        } else {
-            (&mut self.sound_fades.1, &mut self.sound_fades.0)
-        };
-        *far = (*far).min(range.len());
-        *near = (*near).min(range.len() - *far);
+        super::fades::trim_fades(&mut self.sound_fades, start, range.len());
     }
 }
 

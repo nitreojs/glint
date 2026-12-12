@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 
 use super::edit::{GainRange, gain};
 use super::math::SECOND;
+use super::project::FadePiece;
 
 const SLACK: i64 = 2;
 /// Where [`soft_clip`] starts bending: anything quieter passes untouched.
@@ -92,6 +93,25 @@ impl Lane {
         let n = out.len().min(self.buf.len());
         self.buf.drain(..n);
         self.start += out.len() as i64 / 2;
+    }
+
+    pub fn apply_fades(&mut self, samples: usize, fades: &[FadePiece], rate: u32) {
+        let end = self.end().min(self.start + (samples / 2) as i64);
+        let first = fades.partition_point(|f| frames(f.piece.range.end, rate) <= self.start);
+        for fade in &fades[first..] {
+            let start = frames(fade.piece.range.start, rate).max(self.start);
+            if start >= end {
+                break;
+            }
+
+            let stop = frames(fade.piece.range.end, rate).min(end);
+            for frame in start..stop {
+                let level = fade.level(hns(frame, rate));
+                let i = (frame - self.start) as usize * 2;
+                self.buf[i] *= level;
+                self.buf[i + 1] *= level;
+            }
+        }
     }
 
     pub fn take_shaped(

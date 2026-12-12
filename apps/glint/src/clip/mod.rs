@@ -169,11 +169,11 @@ enum Play {
     Running { at: Instant, from: i64 },
 }
 
-fn set_track_gains(audio: &Audio, edit: &Edit, tracks: usize) {
+fn set_track_gains(audio: &Audio, edit: &Edit, tracks: usize, cross: (i64, i64)) {
     for k in 0..tracks {
         let lane = edit.lanes.iter().find(|lane| lane.source == Some(k) && !lane.muted);
         if let Some(lane) = lane {
-            audio.gains.set_ranges(k, lane.gains.clone());
+            audio.gains.set_envelope(k, lane.gains.clone(), edit.fade_pieces(lane, cross));
             audio.gains.set_track(k, lane.gain());
         } else {
             audio.gains.set_track(k, 0.0);
@@ -601,7 +601,7 @@ impl ClipApp {
     fn sync_gains(&self) {
         let Some(a) = &self.audio else { return };
         a.gains.set_volume(self.saved.volume);
-        set_track_gains(a, &self.edit, self.info().map_or(0, |i| i.tracks.len()));
+        set_track_gains(a, &self.edit, self.info().map_or(0, |i| i.tracks.len()), (0, 0));
     }
 
     fn busy(&self) -> bool {
@@ -625,6 +625,7 @@ impl ClipApp {
         self.play = if playing { Play::Starting } else { Play::Paused };
         if let Some(a) = &self.audio {
             if let Some(playback) = &playback {
+                self.sync_gains();
                 a.prepare(playback.pieces.clone(), playback.audio_epoch);
             } else if was_playing {
                 a.stop();

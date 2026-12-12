@@ -1409,7 +1409,14 @@ impl ClipApp {
             if let Some(peaks) = self.peaks.get(source).filter(|p| !p.is_empty()) {
                 let wave = Waveform::recorded(ui.ctx(), look, &self.path, source, lanes[k].volume, lanes[k].muted);
                 let rect = l.with_min_x(x_start).with_max_x(stop);
-                wave.paint(&clip, rect, peaks, t_of, &lanes[k].gains);
+                let fades = self.edit.fade_pieces(&lanes[k], (0, 0));
+                wave.paint(&clip, rect, peaks, t_of, &lanes[k].gains, |x| {
+                    let source = t_of(x);
+                    let i = fades.partition_point(|fade| fade.piece.range.end <= source);
+
+                    fades.get(i).filter(|fade| fade.piece.range.start <= source)
+                        .map_or(1.0, |fade| fade.level(source))
+                });
             }
             // pieces at their own volume: the waveform already shrinks with it (and goes flat when
             // silenced); a volume line over the track says by how much, like an editor's envelope

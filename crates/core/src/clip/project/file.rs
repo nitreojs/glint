@@ -239,6 +239,9 @@ fn valid_edit(edit: &Edit, info: &Info) -> bool {
     let mut streams = HashSet::new();
     for lane in &edit.lanes {
         if lane.volume > MAX_VOLUME
+            || !(0..=MAX_TIME).contains(&lane.fades.0)
+            || !(0..=MAX_TIME).contains(&lane.fades.1)
+            || (lane.fades != (0, 0) && (lane.source.is_none() || info.is_audio_only()))
             || lane
                 .source
                 .is_some_and(|i| i >= info.tracks.len() || !streams.insert(i))

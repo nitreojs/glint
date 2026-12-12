@@ -31,7 +31,7 @@ use glint_core::clip::index::Index;
 use glint_core::clip::info::{Info, Track};
 use glint_core::clip::keys::Keys;
 use glint_core::clip::math::{self, SECOND};
-use glint_core::clip::project::{Clip, ClipId, Project, crossfade_gain};
+use glint_core::clip::project::{Clip, ClipId, Project, SoundFades, crossfade_gain};
 use glint_ui::widgets::{Look, anim, ease, medium, mix, mono, sans, semibold};
 
 use self::sound::SoundDrag;
@@ -1903,9 +1903,12 @@ impl ClipApp {
             drag.preview(state, row, t_of(pt.x), now_t, snap, min_len)
         });
         let shown_sound = preview.as_ref().filter(|(_, valid)| *valid).map(|(clip, _)| clip);
-        let sound_clips = || clips.iter().map(|(_, c)| c).chain(
-            state.project.sounds.iter().map(|c| shown_sound.filter(|shown| shown.key == c.key).unwrap_or(c))
-        );
+        let imported_clips = || state.project.sounds.iter()
+            .map(|c| shown_sound.filter(|shown| shown.key == c.key).unwrap_or(c));
+        let sound_clips = || clips.iter().map(|(_, c)| c).chain(imported_clips());
+        let shown_project = state.shown.as_ref().unwrap_or(&state.project);
+        let sound_end = shown_sound.map_or(dur, |clip| dur.max(clip.end()));
+        let mut fade_rows = Vec::new();
         if !rows.is_empty() {
             let (header, color) = if grouped { (HEADER, p.t3) } else { (UNGROUPED, p.acct) };
             painter.text(sound_head.left_center(), Align2::LEFT_CENTER, header, sans(12.0), color);
@@ -1918,9 +1921,13 @@ impl ClipApp {
         // a sound piece clicked (its track, the source time), and one right-clicked
         let mut pick_sound: Option<(usize, i64)> = None;
         let mut piece_act: Option<(u32, usize, i64, Option<i64>)> = None;
-        for c in sound_clips() {
+        for (id, c) in clips.iter().map(|(id, c)| (Some(*id), c))
+            .chain(imported_clips().map(|c| (None, c)))
+        {
             let info = &state.sources[c.source].info;
-            let imported = info.is_audio_only();
+            let imported = id.is_none();
+            let clip_span = c.span();
+            let cross = id.map_or((0, 0), |id| shown_project.fades(id));
             let played = played(c);
             let on = c.key == current;
             for (k, lane) in c.edit.lanes.iter().enumerate() {
@@ -1939,7 +1946,7 @@ impl ClipApp {
                         lanes.rect_filled(ghost, CornerRadius::same(4), p.ctl);
                         if let Some(peaks) = peaks {
                             let wave = Waveform::new(&ctx, look, Id::unique(("clip-sound-ghost", c.key, k)), WAVES[track % WAVES.len()], lane.volume, lane.muted);
-                            wave.paint(&lanes.with_clip_rect(ghost.shrink(1.0)), ghost, peaks, |x| source_in(*span, *piece, t_of(x)), &lane.gains);
+                            wave.paint(&lanes.with_clip_rect(ghost.shrink(1.0)), ghost, peaks, |x| source_in(*span, *piece, t_of(x)), &lane.gains, |_| 1.0);
                         }
                         lanes.rect_filled(ghost, CornerRadius::same(4), TRIMMED_SHADE);
                     }
@@ -1958,7 +1965,7 @@ impl ClipApp {
                     resp.on_hover_text("click to select · shift-drag to move · drag edges to trim · drag top corners to fade · right-click to silence")
                 } else {
                     let resp = if shift { resp.on_hover_cursor(CursorIcon::Grab) } else { resp };
-                    resp.on_hover_text("click, then S to cut · right-click to silence · shift-drag to move")
+                    resp.on_hover_text("click, then S to cut · drag top corners to fade · right-click to silence · shift-drag to move")
                 };
                 if !over_header && resp.drag_started()
                     && let Some(pt) = pointer
@@ -2009,6 +2016,21 @@ impl ClipApp {
                 }
                 let inner = lanes.with_clip_rect(block.intersect(area).shrink(1.0));
                 let wave = Waveform::new(&ctx, look, Id::unique(("clip-sound-wave", c.key, k)), WAVES[track % WAVES.len()], lane.volume, lane.muted);
+                let fades = if imported {
+                    c.sound_fades_among(imported_clips(), sound_end, |i| &state.sources[i].info.tracks)
+                } else {
+                    SoundFades::new(lane.fades, cross, clip_span.len())
+                };
+
+                let fade_row = fades::FadeRow {
+                    key: c.key,
+                    lane: id.map(|_| k),
+                    row: j,
+                    span: clip_span,
+                    fades,
+                };
+                let preview = fade_row.preview(&ctx, t_of);
+                fade_rows.push((fade_row, preview));
                 let quiet = held.as_ref().filter(|d| d.key == c.key && d.lane == k).map(|d| d.range);
                 // flat at 100 % the line only hints; it says how much once it moves
                 let wanted = !lane.gains.is_empty() || quiet.is_some() || (!over_header && resp.contains_pointer()) || (on && self.apart.contains(&track));
@@ -2020,7 +2042,14 @@ impl ClipApp {
                         continue;
                     }
                     if let Some(peaks) = peaks {
-                        wave.paint(&inner, pr, peaks, |x| source_in(span, piece, t_of(x)), &lane.gains);
+                        wave.paint(
+                            &inner,
+                            pr,
+                            peaks,
+                            |x| source_in(span, piece, t_of(x)),
+                            &lane.gains,
+                            |x| preview.level(clip_span, t_of(x)),
+                        );
                     }
                     if line_shown > 0.0 {
                         volume_line(&inner, look, pr, &lane.gains, &|s| x_of(project_in(span, piece, s)), line_fade, quiet);
@@ -2095,17 +2124,8 @@ impl ClipApp {
         if line_grab.is_some() {
             state.line = line_grab;
         }
-        let (fade_pick, fade_change) = state.fade_controls(
-            ui,
-            look,
-            &lanes,
-            |name| rows.iter().position(|row| row == name).map(sound_row),
-            (x_of, t_of),
-            shown_sound,
-        );
-        sound_pick = sound_pick.or(fade_pick);
-        if let Some(key) = sound_pick {
-            state.sound_selection = Some(key);
+        for (row, preview) in &fade_rows {
+            row.curves(&lanes, look, sound_row(row.row), x_of, *preview);
         }
         let mut row_act: Option<(String, RowAct)> = None;
         let pill_w = painter.layout_no_wrap("200%".into(), mono(11.0), p.t2).size().x + 14.0;
@@ -2237,6 +2257,18 @@ impl ClipApp {
                 clip.circle_filled(dots.center() + vec2(dx, 0.0), 1.3, mix(p.t3, p.t1, hd));
             }
         }
+        let mut fade_change = None;
+        for (row, preview) in fade_rows {
+            let header = (rows[row.row].as_str(), sound_row(row.row));
+            let (picked, change) = row.handles(ui, look, &lanes, header, x_of, preview);
+            sound_pick = sound_pick.or(picked);
+            fade_change = fade_change.or(change);
+        }
+
+        if let Some(key) = sound_pick {
+            state.sound_selection = Some(key);
+        }
+
         // a sound row's menu
         let mut grouping: Option<Option<String>> = None;
         if let Some((name, at)) = state.row_menu.clone() {
@@ -2495,8 +2527,11 @@ impl ClipApp {
             });
             ctx.request_repaint();
         }
-        if let Some(change) = fade_change {
-            self.change_project(|pr| change.apply(pr));
+        if let Some(change) = fade_change
+            && self.change_project(|pr| change.apply(pr))
+        {
+            self.take_project_edit();
+            self.sync_gains();
         }
         if let Some((name, act)) = row_act {
             self.row_action(name, act);

@@ -524,3 +524,88 @@ fn fading_a_sound_keeps_split_and_delete_off_both_videos() {
     assert_ne!(sounds(&h)[0].key, key);
     assert_eq!(h.app.project.as_ref().unwrap().project_for_tests().tracks, videos);
 }
+
+#[test]
+fn fading_a_video_lane_at_zero_clears_the_trim_handles_and_the_track_header() {
+    let mut h = Harness::new(2);
+    h.app.strip_single = true;
+    h.settle();
+    let before = h.app.edit.clone();
+    let key = h.app.project.as_ref().unwrap().current_for_tests();
+    let handle = |h: &Harness, incoming| {
+        h.widget(("clip-lane-fade-knob", key, 1_usize, incoming)).center()
+    };
+    let block = h.widget(("clip-sound-block", key, 1_usize));
+    let left = handle(&h, true);
+
+    h.drag(left, pos2(block.left() + block.width() / 4.0, left.y));
+    let mut expected = before.clone();
+    let duration = h.app.edit.lanes[1].fades.0;
+    expected.lanes[1].fades.0 = duration;
+
+    assert!((duration - 21 * SECOND / 2).abs() < SECOND / 5);
+    assert_eq!(h.app.edit, expected);
+
+    let right = handle(&h, false);
+    h.drag(right, pos2(block.right() - block.width() / 2.0, right.y));
+    let end = h.app.edit.lanes[1].fades.1;
+
+    assert!((end - 21 * SECOND).abs() < SECOND / 5);
+    h.undo();
+    assert_eq!(h.app.edit, expected);
+    h.undo();
+    assert_eq!(h.app.edit, before);
+    h.redo();
+    assert_eq!(h.app.edit, expected);
+    h.double_click(handle(&h, true));
+    assert_eq!(h.app.edit, before);
+}
+
+#[test]
+fn fading_another_videos_lane_preserves_the_open_clip_and_its_playhead() {
+    let mut h = Harness::new(2);
+    h.app.strip_single = true;
+    h.settle();
+    let key = h.app.project.as_ref().unwrap().current_for_tests();
+    h.add_video("second.mp4", 10, 2);
+    let current = h.app.project.as_ref().unwrap().current_for_tests();
+    let before = h.app.edit.clone();
+    let pos = h.app.pos;
+    let original = h.app.project.as_ref().unwrap().project_for_tests().clone();
+    let start = h.widget(("clip-lane-fade-knob", key, 0_usize, false)).center();
+    let block = h.widget(("clip-sound-block", key, 0_usize));
+    h.drag(start, pos2(block.right() - block.width() / 3.0, start.y));
+
+    let state = h.app.project.as_ref().unwrap();
+    let project = state.project_for_tests();
+    let fade = project.tracks[0].clips[0].edit.lanes[0].fades.1;
+    let mut expected = original.clone();
+    expected.tracks[0].clips[0].edit.lanes[0].fades.1 = fade;
+
+    assert_ne!(key, current);
+    assert_eq!(state.current_for_tests(), current);
+    assert_eq!(h.app.pos, pos);
+    assert_eq!(h.app.edit, before);
+    assert!((fade - 14 * SECOND).abs() < SECOND / 5);
+    assert_eq!(project, &expected);
+    h.undo();
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &original);
+}
+
+#[test]
+fn an_imported_sound_can_fade_from_under_the_row_label() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    added(&mut h, "bell", 0);
+    let original = sounds(&h)[0].clone();
+    let start = h.widget(("clip-sound-fade-knob", original.key, true)).center();
+    let rect = block(&h, 0);
+    h.drag(start, pos2(rect.left() + rect.width() / 5.0, start.y));
+
+    let sound = &sounds(&h)[0];
+
+    assert!((sound.sound_fades.0 - 6 * SECOND).abs() < SECOND / 5);
+    assert_eq!(sound.edit, original.edit);
+    assert_eq!(sound.at, 0);
+}

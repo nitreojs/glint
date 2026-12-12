@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use glint_core::clip::edit::{GainRange, Speed, TimedRange};
 use glint_core::clip::math::{Range, SECOND};
 use glint_core::clip::pcm::{self, Lane};
+use glint_core::clip::project::FadePiece;
 use glint_core::log::log;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Media::MediaFoundation::IMFSourceReader;
@@ -19,10 +20,16 @@ use crate::record::Ctx;
 const BUFFER: i64 = SECOND / 12;
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 
+#[derive(Clone, Default)]
+struct Envelope {
+    ranges: Arc<[GainRange]>,
+    fades: Arc<[FadePiece]>,
+}
+
 pub struct Gains {
     volume: AtomicU32,
     tracks: Vec<AtomicU32>,
-    ranges: Mutex<Vec<Arc<[GainRange]>>>,
+    envelopes: Mutex<Vec<Envelope>>,
 }
 
 impl Gains {
@@ -30,7 +37,7 @@ impl Gains {
         Gains {
             volume: AtomicU32::new(volume.to_bits()),
             tracks: (0..tracks).map(|_| AtomicU32::new(1f32.to_bits())).collect(),
-            ranges: Mutex::new(vec![Arc::default(); tracks]),
+            envelopes: Mutex::new(vec![Envelope::default(); tracks]),
         }
     }
 
@@ -44,9 +51,9 @@ impl Gains {
         }
     }
 
-    pub fn set_ranges(&self, i: usize, ranges: Arc<[GainRange]>) {
-        if let Some(track) = self.ranges.lock().unwrap().get_mut(i) {
-            *track = ranges;
+    pub fn set_envelope(&self, i: usize, ranges: Arc<[GainRange]>, fades: Arc<[FadePiece]>) {
+        if let Some(track) = self.envelopes.lock().unwrap().get_mut(i) {
+            *track = Envelope { ranges, fades };
         }
     }
 
@@ -276,10 +283,12 @@ impl Source {
 
         out.fill(0.0);
         let step = pcm::ramp_step(self.rate);
-        let ranges = gains.ranges.lock().unwrap();
+        let envelopes = gains.envelopes.lock().unwrap();
         for (i, tr) in self.tracks.iter_mut().enumerate() {
             if let Some(tr) = tr {
-                tr.lane.take_shaped(out, &mut tr.gain, gains.get(i), step, &ranges[i], self.rate);
+                let envelope = &envelopes[i];
+                tr.lane.apply_fades(out.len(), &envelope.fades, self.rate);
+                tr.lane.take_shaped(out, &mut tr.gain, gains.get(i), step, &envelope.ranges, self.rate);
             }
         }
         Ok(())
