@@ -8,6 +8,7 @@
 //! from one clip into the next the project shows; saving puts them all into one file.
 
 mod fades;
+mod markers;
 mod sound;
 
 use std::collections::HashMap;
@@ -1503,18 +1504,30 @@ impl ClipApp {
             state.view = Some((start, span));
             state.easing = None;
         }
-        state.drawn = Some(View { start, span });
+        let view = View { start, span };
+        state.drawn = Some(view);
 
         let x_of = move |t: i64| area.left() + ((t - start) as f64 / span as f64) as f32 * area.width();
         let t_of = move |x: f32| start + (((x - area.left()) / area.width()) as f64 * span as f64).round() as i64;
         let per_px = span as f64 / area.width().max(1.0) as f64;
         let (ctrl, shift) = ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
         let pointer = ctx.input(|i| i.pointer.interact_pos());
+        let within = (SNAP_PX as f64 * per_px) as i64;
+        let markers = markers::visible(&state.project, view);
+        let snap_trim = |t: i64, id: ClipId, ed: Edging| {
+            if ctrl {
+                return t;
+            }
+
+            let mut targets = state.project.edges(Some(id));
+            targets.push(now_t);
+            targets.extend(markers.iter().filter(|m| !ed.stretch || m.key != ed.key).map(|m| m.at));
+
+            glint_core::clip::edit::snap_to(t, targets, within)
+        };
         state.shown = match (state.edging, pointer) {
             (Some(ed), Some(pt)) => state.project.find(ed.key).map(|id| {
-                let mut targets = state.project.edges(Some(id));
-                targets.push(now_t);
-                let to = if ctrl { t_of(pt.x) } else { glint_core::clip::edit::snap_to(t_of(pt.x), targets, (SNAP_PX as f64 * per_px) as i64) };
+                let to = snap_trim(t_of(pt.x), id, ed);
                 let mut shown = state.project.clone();
                 if ed.stretch {
                     shown.stretch_clip(id, ed.start, to, min_len);
@@ -1564,43 +1577,36 @@ impl ClipApp {
         // every clip's markers (M adds one to the clip in the editor) on the ruler, where they play:
         // click jumps there, right-click removes it, as on the editor's own timeline
         let mut unmark: Option<(u32, i64)> = None;
-        let settled = state.shown.is_none();
-        for (_, c) in state.shown.as_ref().unwrap_or(&state.project).clips() {
-            let edit = if settled && c.key == state.current { &self.edit } else { &c.edit };
-            if edit.markers.is_empty() {
-                continue;
+        let preview_markers = state.shown.as_ref().map(|shown| markers::visible(shown, view));
+        for marker in preview_markers.as_ref().unwrap_or(&markers) {
+            let at = marker.at;
+            let dot = Rect::from_center_size(pos2(x_of(at), ruler.top() + 7.0), vec2(14.0, 14.0));
+            let resp = ui
+                .interact(dot, Id::unique(("clip-strip-marker", marker.key, marker.source)), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("click jumps here · right-click removes");
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("marker at {}", math::fmt_clock(at))));
+            lanes.circle_filled(dot.center(), if resp.hovered() { 6.0 } else { 5.0 }, super::timeline::MARKER);
+            if resp.clicked() {
+                scrub_to = Some(at);
             }
-
-            let mut pieces = edit.timed().into_iter().peekable();
-            let mut offset = c.at;
-            for &m in &edit.markers {
-                while let Some(piece) = pieces.next_if(|piece| piece.range.end <= m) {
-                    offset += piece.len();
-                }
-                let Some(piece) = pieces.peek().filter(|p| p.range.start <= m) else {
-                    continue;
-                };
-
-                let at = offset + piece.speed.output_delta(m - piece.range.start);
-                let x = x_of(at);
-                if x < area.left() || x > area.right() {
-                    continue;
-                }
-                let dot = Rect::from_center_size(pos2(x, ruler.top() + 7.0), vec2(14.0, 14.0));
-                let resp = ui
-                    .interact(dot, Id::unique(("clip-strip-marker", c.key, m)), Sense::click())
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("click jumps here · right-click removes");
-                resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("marker at {}", math::fmt_clock(at))));
-                lanes.circle_filled(dot.center(), if resp.hovered() { 6.0 } else { 5.0 }, super::timeline::MARKER);
-                if resp.clicked() {
-                    scrub_to = Some(at);
-                }
-                if resp.secondary_clicked() {
-                    unmark = Some((c.key, m));
-                }
+            if resp.secondary_clicked() {
+                unmark = Some((marker.key, marker.source));
             }
         }
+
+        let guide = |t| {
+            lanes.vline(x_of(t), area.y_range(), Stroke::new(1.0, p.acc));
+        };
+        let marker_guide = |t: i64, moving: Option<u32>| {
+            if !ctrl
+                && let Some(m) = markers.iter().find(|m| {
+                    Some(m.key) != moving && (x_of(m.at) - x_of(t)).abs() < 0.5
+                })
+            {
+                guide(m.at);
+            }
+        };
 
         let tracks = state.project.tracks.len();
         let trimmed_off = ghosts(state.shown.as_ref().unwrap_or(&state.project), state.current, &state.sources);
@@ -1635,14 +1641,6 @@ impl ClipApp {
         let mut dragging = state.drag;
         let mut handles: Vec<Rect> = Vec::new();
         let mut edging = state.edging;
-        let snap = |t: i64, except: ClipId| {
-            if ctrl {
-                return t;
-            }
-            let mut targets = state.project.edges(Some(except));
-            targets.push(now_t);
-            glint_core::clip::edit::snap_to(t, targets, (SNAP_PX as f64 * per_px) as i64)
-        };
         for (id, c) in &clips {
             let r = row(id.track);
             let block = Rect::from_min_max(pos2(x_of(c.at), r.top()), pos2(x_of(c.end()).max(x_of(c.at) + 4.0), r.bottom()));
@@ -1895,9 +1893,9 @@ impl ClipApp {
         let along = sound_drag.and_then(|drag| drag.along(target));
         let preview = sound_drag.filter(|_| along.is_none()).and_then(|drag| {
             let pt = pointer?;
-            let snap = if ctrl { 0 } else { (SNAP_PX as f64 * per_px) as i64 };
+            let snap = if ctrl { 0 } else { within };
 
-            drag.preview(state, (&rows, target), t_of(pt.x), now_t, snap, min_len)
+            drag.preview(state, (&rows, target), t_of(pt.x), now_t, (snap, &markers), min_len)
         });
         let shown_sound = preview.as_ref().map(|drop| &drop.clip);
         let imported_clips = || state.project.sounds.iter()
@@ -2343,7 +2341,7 @@ impl ClipApp {
 
         if let (Some(ed), Some(pt), true) = (edging, pointer, ctx.input(|i| i.pointer.any_released())) {
             if let Some(id) = state.project.find(ed.key) {
-                trim_to = Some((ed, snap(t_of(pt.x), id)));
+                trim_to = Some((ed, snap_trim(t_of(pt.x), id, ed)));
             }
             edging = None;
         }
@@ -2354,6 +2352,7 @@ impl ClipApp {
             if let (Some(c), Some(pt)) = (shown.clip(id), pointer) {
                 let r = row(id.track);
                 let edge = if ed.start { c.at } else { c.end() };
+                marker_guide(edge, ed.stretch.then_some(ed.key));
                 let label = match (ed.stretch, clip_speed(c)) {
                     (true, Some(speed)) => format!("{} · {}", speed.label(), math::fmt_time(c.len())),
                     (true, None) => format!("mixed speeds · {}", math::fmt_time(c.len())),
@@ -2370,7 +2369,22 @@ impl ClipApp {
         }
         state.edging = edging;
 
+        if let (Some(drag), Some(clip)) = (sound_drag, shown_sound) {
+            match drag {
+                SoundDrag::Trim { start, .. } => marker_guide(if start { clip.at } else { clip.end() }, None),
+                SoundDrag::Move { .. } | SoundDrag::Linked { .. } => {
+                    marker_guide(clip.at, None);
+                    marker_guide(clip.end(), None);
+                }
+            }
+        }
+
         // a clip being dragged: where it lands, snapped to the others' edges and kept off them
+        let mut edges = Vec::new();
+        if !ctrl && let Some(drag) = dragging {
+            edges = state.project.edges(state.project.find(drag.key));
+            edges.extend(markers.iter().filter(|m| m.key != drag.key).map(|m| m.at));
+        }
         if let (Some(d), Some(pt), true) = (dragging, pointer, ctx.input(|i| i.pointer.any_released())) {
             if let (true, Some(id)) = (d.moved, state.project.find(d.key)) {
                 let target = if d.along { Target::Track(id.track) } else { target_at(pt.y) };
@@ -2403,9 +2417,9 @@ impl ClipApp {
                     painter.text(at, align, text, sans(12.0), if lit { p.t1 } else { p.t3 });
                 }
                 let (at, r) = match target {
-                    Target::Track(track) => (place(&state.project, id, track, t_of(pt.x) - grab, ctrl, per_px), row(track)),
+                    Target::Track(track) => (place(&state.project, id, track, t_of(pt.x) - grab, &edges, within), row(track)),
                     Target::New { top } => {
-                        (Some(snap_start(&state.project, id, t_of(pt.x) - grab, ctrl, per_px)), if top { over } else { under })
+                        (Some(snap_start(&state.project, id, t_of(pt.x) - grab, &edges, within)), if top { over } else { under })
                     }
                 };
                 let len = c.len();
@@ -2426,10 +2440,9 @@ impl ClipApp {
                     }
                 }
                 // the edge it locked onto
-                let edges = state.project.edges(Some(id));
                 for t in [at, at + len] {
-                    if !ctrl && edges.contains(&t) {
-                        lanes.vline(x_of(t), area.top()..=area.bottom(), Stroke::new(1.0, p.acc));
+                    if fits && edges.contains(&t) {
+                        guide(t);
                     }
                 }
                 ctx.set_cursor_icon(CursorIcon::Grabbing);
@@ -2576,12 +2589,12 @@ impl ClipApp {
                 let Some(id) = pr.find(key) else { return false };
                 match target {
                     Target::Track(track) => {
-                        let Some(at) = place(pr, id, track, at, ctrl, per_px) else { return false };
+                        let Some(at) = place(pr, id, track, at, &edges, within) else { return false };
                         pr.move_clip(id, track, at).is_some()
                     }
                     Target::New { top } => {
                         let before = pr.clone();
-                        let at = snap_start(pr, id, at, ctrl, per_px);
+                        let at = snap_start(pr, id, at, &edges, within);
                         // the only clip of the end track dropped past it, where it was: no step
                         pr.move_to_new_track(id, at, top).is_some() && *pr != before
                     }
@@ -3327,23 +3340,20 @@ fn snapped(at: i64, len: i64, edges: &[i64], within: i64) -> Option<i64> {
 
 /// Where clip `id` lands on `track` near `at`: snapped to other clips' edges within a few pixels
 /// (not with ctrl held), then moved off any clip it would cover; none when nothing near fits.
-fn place(project: &Project, id: ClipId, track: usize, at: i64, ctrl: bool, per_px: f64) -> Option<i64> {
-    let within = (SNAP_PX as f64 * per_px) as i64;
+fn place(project: &Project, id: ClipId, track: usize, at: i64, edges: &[i64], within: i64) -> Option<i64> {
     let len = project.clip(id)?.len();
-    let at = snap_start(project, id, at, ctrl, per_px);
+    let at = snap_start(project, id, at, edges, within);
+
     project.nearest_fit(id, track, at, len.max(within * 4))
 }
 
 /// Where clip `id` starts dropped at `at`: snapped to other clips' edges within a few pixels
 /// (not with ctrl held), never before 0.
-fn snap_start(project: &Project, id: ClipId, at: i64, ctrl: bool, per_px: f64) -> i64 {
+fn snap_start(project: &Project, id: ClipId, at: i64, edges: &[i64], within: i64) -> i64 {
     let at = at.max(0);
     let Some(len) = project.clip(id).map(Clip::len) else { return at };
-    if ctrl {
-        return at;
-    }
-    let within = (SNAP_PX as f64 * per_px) as i64;
-    snapped(at, len, &project.edges(Some(id)), within).unwrap_or(at).max(0)
+
+    snapped(at, len, edges, within).unwrap_or(at).max(0)
 }
 
 #[cfg(test)]

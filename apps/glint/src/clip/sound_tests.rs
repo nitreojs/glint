@@ -731,3 +731,36 @@ fn an_imported_sound_can_fade_from_under_the_row_label() {
     assert_eq!(sound.edit, original.edit);
     assert_eq!(sound.at, 0);
 }
+
+#[test]
+fn imported_sound_moves_and_trims_to_video_markers() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.app.edit.markers = vec![8 * SECOND, 16 * SECOND, 28 * SECOND, 34 * SECOND];
+    h.settle();
+    added(&mut h, "bell", 5 * SECOND);
+    let key = h.project_clip(0).key;
+    let dot = |h: &Harness, t| h.widget(("clip-strip-marker", key, t)).center().x;
+    let rect = block(&h, 0);
+    let from = rect.center() + vec2(0.0, 5.0);
+
+    for (edge, marker) in [(rect.left(), 8 * SECOND), (rect.right(), 34 * SECOND)] {
+        let to = from + vec2(dot(&h, marker) + 6.0 - edge, 0.0);
+        h.shift_drag(from, to);
+        let moved = &sounds(&h)[0];
+
+        assert_eq!(moved.at, if edge == rect.left() { 8 * SECOND } else { 4 * SECOND });
+        h.undo();
+    }
+
+    let to = pos2(dot(&h, 16 * SECOND) + 6.0, rect.center().y);
+    h.drag(rect.left_center() + vec2(2.0, 0.0), to);
+    let trimmed = &sounds(&h)[0];
+
+    assert_eq!(trimmed.at, 16 * SECOND);
+    let to = pos2(dot(&h, 28 * SECOND) - 6.0, rect.center().y);
+    h.drag(rect.right_center() - vec2(2.0, 0.0), to);
+    let trimmed = &sounds(&h)[0];
+
+    assert_eq!(trimmed.end(), 28 * SECOND);
+}

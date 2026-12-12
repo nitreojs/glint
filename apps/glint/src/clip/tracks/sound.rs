@@ -3,6 +3,7 @@ use glint_core::clip::edit::{EMPTY_TRACK, snap_to};
 use glint_core::clip::project::{Clip, Project};
 use glint_ui::widgets::Look;
 
+use super::markers::Marker;
 use super::{
     ClipApp, Dragging, EDGE_PX, Id, Media, Note, ProjectState, Sense, set_sound_order, snapped,
 };
@@ -165,7 +166,7 @@ impl SoundDrag {
         (rows, target): (&[String], Option<usize>),
         time: i64,
         now: i64,
-        snap: i64,
+        (snap, markers): (i64, &[Marker]),
         min_len: i64,
     ) -> Option<SoundDrop> {
         let project = &state.project;
@@ -199,6 +200,8 @@ impl SoundDrag {
                     .filter(|c| c.key != key)
                     .flat_map(|c| [c.at, c.end()]),
             );
+
+            edges.extend(markers.iter().map(|m| m.at));
 
             edges
         };

@@ -3174,5 +3174,8 @@ fn one_video_is_edited_on_the_strip_and_still_saves_losslessly_when_it_can() {
     assert_eq!(kept, [(0, 10 * SECOND), (20 * SECOND, 42 * SECOND)], "the cut-out stretch is a removed piece");
 }
 
+#[path = "marker_snap_tests.rs"]
+mod marker_snap_tests;
+
 #[path = "sound_tests.rs"]
 mod sound_tests;
