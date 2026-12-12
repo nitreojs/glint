@@ -16,8 +16,8 @@ use std::time::Instant;
 use eframe::egui::{self, Color32, ColorImage};
 use glint_core::clip::compose::{Place, fit};
 use glint_core::clip::info::Info;
-use glint_core::clip::math::SECOND;
-use glint_core::clip::project::{Clip, ClipId, Project};
+use glint_core::clip::math::{Range, SECOND};
+use glint_core::clip::project::{Clip, ClipId, Project, fade_level};
 use super::backend::Audio;
 
 use super::{Playback, set_track_gains};
@@ -174,7 +174,17 @@ impl Engine {
         for (id, c) in &near {
             let Some(v) = self.voices.get_mut(&c.key) else { continue };
             // its crossfades' level, set before its sound comes on silent
-            let level = id.map_or(1.0, |id| project.level_at(id, t.max(c.at)));
+            let level = if let Some(id) = id {
+                project.level_at(*id, t.max(c.at))
+            } else {
+                let fades = c.sound_fades_among(&project.sounds, end, |i| &media[i].info.tracks);
+                let span = Range {
+                    start: c.at,
+                    end: c.end().min(end),
+                };
+
+                fade_level(span, t.max(c.at), fades.fade_in, fades.fade_out)
+            };
             if let Some(a) = &v.audio {
                 if v.level != level {
                     v.level = level;

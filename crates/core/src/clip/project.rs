@@ -12,7 +12,10 @@
 use super::edit::{Edit, Speed, TimedRange};
 use super::math::Range;
 
+mod fades;
 mod sound;
+
+pub use fades::{SoundFades, fade_level};
 
 /// A video on the project's timeline.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,11 +28,18 @@ pub struct Clip {
     pub at: i64,
     /// What's kept of the source and how it plays.
     pub edit: Edit,
+    pub sound_fades: (i64, i64),
 }
 
 impl Clip {
     pub fn new(source: usize, at: i64, edit: Edit) -> Self {
-        Clip { key: 0, source, at: at.max(0), edit }
+        Clip {
+            key: 0,
+            source,
+            at: at.max(0),
+            edit,
+            sound_fades: (0, 0),
+        }
     }
 
     /// How long it plays.
@@ -358,14 +368,8 @@ impl Project {
     /// How loud clip `id`'s sound plays at `t` with its crossfades (1 outside them).
     pub fn level_at(&self, id: ClipId, t: i64) -> f32 {
         let (Some(c), (fade_in, fade_out)) = (self.clip(id), self.fades(id)) else { return 1.0 };
-        let mut level = 1.0;
-        if fade_in > 0 && t < c.at + fade_in {
-            level *= crossfade_gain(fade_k(Range { start: c.at, end: c.at + fade_in }, t));
-        }
-        if fade_out > 0 && t >= c.end() - fade_out {
-            level *= crossfade_gain(1.0 - fade_k(Range { start: c.end() - fade_out, end: c.end() }, t));
-        }
-        level
+
+        fade_level(c.span(), t, fade_in, fade_out)
     }
 
     /// The timeline cut where what's on view changes, from 0 to the end; gaps are black.

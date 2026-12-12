@@ -372,3 +372,76 @@ fn losing_a_sound_selection_never_arms_delete_for_the_video() {
     h.settle();
     assert_eq!(h.app.project.as_ref().unwrap().project_for_tests().clips().count(), 1);
 }
+
+#[test]
+fn dragging_the_top_sound_handles_sets_each_fade_as_one_undo_step() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    added(&mut h, "bell", 10 * SECOND);
+    let sound = |h: &Harness| h.app.project.as_ref().unwrap().project_for_tests().sounds[0].clone();
+    let before = sound(&h);
+    let position = h.app.pos;
+    let handle = |h: &Harness, incoming| {
+        h.widget(("clip-sound-fade-knob", before.key, incoming))
+            .center()
+    };
+    let block = h.widget(("clip-sound-block", before.key, 0_usize));
+    let left = handle(&h, true);
+    h.drag(left, pos2(block.left() + block.width() / 3.0, left.y));
+    let first = sound(&h);
+
+    assert!((first.sound_fades.0 - 10 * SECOND).abs() < SECOND / 5);
+    assert_eq!(first.sound_fades.1, 0);
+    assert_eq!(first.at, before.at);
+    assert_eq!(first.edit, before.edit);
+    assert_eq!(h.app.pos, position);
+
+    let right = handle(&h, false);
+    h.drag(right, pos2(block.right() - block.width() / 4.0, right.y));
+    let both = sound(&h);
+    assert!((both.sound_fades.1 - 15 * SECOND / 2).abs() < SECOND / 5);
+    assert_eq!(both.sound_fades.0, first.sound_fades.0);
+    h.undo();
+    assert_eq!(sound(&h), first);
+    h.undo();
+    assert_eq!(sound(&h), before);
+    h.redo();
+    assert_eq!(sound(&h), first);
+    h.double_click(handle(&h, true));
+    assert_eq!(sound(&h), before);
+}
+
+#[test]
+fn fading_a_sound_keeps_split_and_delete_off_both_videos() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    h.add_video("second.mp4", 10, 1);
+    added(&mut h, "bell", 12 * SECOND);
+    let videos = h.app.project.as_ref().unwrap().project_for_tests().tracks.clone();
+    let key = sounds(&h)[0].key;
+    let handle = |h: &Harness| h.widget(("clip-sound-fade-knob", key, true)).center();
+    let rect = block(&h, 0);
+    h.click(rect.center());
+    let left = handle(&h);
+    h.drag(left, left + vec2(rect.width() / 4.0, 0.0));
+    let fade = sounds(&h)[0].sound_fades.0;
+    assert!(fade > 0);
+
+    h.key(Key::S, true);
+    h.key(Key::S, false);
+    h.settle();
+    assert_eq!(sounds(&h).len(), 2);
+    assert_eq!(sounds(&h)[0].sound_fades, (fade, 0));
+    assert_eq!(sounds(&h)[1].sound_fades, (0, 0));
+    h.double_click(handle(&h));
+    assert_eq!(sounds(&h)[0].sound_fades, (0, 0));
+
+    h.key(Key::Delete, true);
+    h.key(Key::Delete, false);
+    h.settle();
+    assert_eq!(sounds(&h).len(), 1);
+    assert_ne!(sounds(&h)[0].key, key);
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests().tracks, videos);
+}

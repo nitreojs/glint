@@ -14,7 +14,7 @@ use glint_core::clip::export::{AAC_BYTES_PER_SECOND, Job, Video};
 use glint_core::clip::info::Info;
 use glint_core::clip::math::{Range, SECOND};
 use glint_core::clip::pcm;
-use glint_core::clip::project::{crossfade_gain, fade_k};
+use glint_core::clip::project::{fade_k, fade_level};
 use glint_core::log::log;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::core::HSTRING;
@@ -309,14 +309,13 @@ impl Sound<'_> {
 
     /// How loud output frame `f` plays, through its crossfades.
     fn level(&self, f: i64) -> f32 {
-        let mut level = self.imported.map_or(1.0, |part| part.lane.gain());
-        if f < self.from + self.fade_in {
-            level *= crossfade_gain(fade_k(Range { start: self.from, end: self.from + self.fade_in }, f));
-        }
-        if f >= self.to - self.fade_out {
-            level *= crossfade_gain(1.0 - fade_k(Range { start: self.to - self.fade_out, end: self.to }, f));
-        }
-        level
+        let gain = self.imported.map_or(1.0, |part| part.lane.gain());
+        let span = Range {
+            start: self.from,
+            end: self.to,
+        };
+
+        gain * fade_level(span, f, self.fade_in, self.fade_out)
     }
 
     /// Adds frames `[a, b)` of the output into `mix` (stereo, starting at `a`) and lets go of them.
@@ -397,6 +396,8 @@ fn put_together(
             let span = Range { start: part.at, end: part.at + part.range.len() };
             sounds[part.output].push(Sound {
                 imported: Some(part),
+                fade_in: pcm::frames(part.fade_in, RATE),
+                fade_out: pcm::frames(part.fade_out, RATE),
                 ..Sound::new(job.parts.len() + i, 0, span)
             });
         }

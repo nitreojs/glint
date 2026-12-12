@@ -7,6 +7,7 @@
 //! the end of another on its track crossfades into it, drawn as a cross over the overlap. Playing runs on
 //! from one clip into the next the project shows; saving puts them all into one file.
 
+mod fades;
 mod sound;
 
 use std::collections::HashMap;
@@ -30,7 +31,7 @@ use glint_core::clip::index::Index;
 use glint_core::clip::info::{Info, Track};
 use glint_core::clip::keys::Keys;
 use glint_core::clip::math::{self, SECOND};
-use glint_core::clip::project::{Clip, ClipId, Project};
+use glint_core::clip::project::{Clip, ClipId, Project, crossfade_gain};
 use glint_ui::widgets::{Look, anim, ease, medium, mix, mono, sans, semibold};
 
 use self::sound::SoundDrag;
@@ -1815,7 +1816,7 @@ impl ClipApp {
                     resp
                 } else if imported {
                     let resp = if shift { resp.on_hover_cursor(CursorIcon::Grab) } else { resp };
-                    resp.on_hover_text("click to select · shift-drag to move · drag edges to trim · right-click to silence")
+                    resp.on_hover_text("click to select · shift-drag to move · drag edges to trim · drag top corners to fade · right-click to silence")
                 } else {
                     let resp = if shift { resp.on_hover_cursor(CursorIcon::Grab) } else { resp };
                     resp.on_hover_text("click, then S to cut · right-click to silence · shift-drag to move")
@@ -1952,11 +1953,20 @@ impl ClipApp {
             }
         }
         state.sound_drag = sound_drag;
-        if let Some(key) = sound_pick {
-            state.sound_selection = Some(key);
-        }
         if line_grab.is_some() {
             state.line = line_grab;
+        }
+        let (fade_pick, fade_change) = state.fade_controls(
+            ui,
+            look,
+            &lanes,
+            |name| rows.iter().position(|row| row == name).map(sound_row),
+            (x_of, t_of),
+            shown_sound,
+        );
+        sound_pick = sound_pick.or(fade_pick);
+        if let Some(key) = sound_pick {
+            state.sound_selection = Some(key);
         }
         let mut row_act: Option<(String, RowAct)> = None;
         let pill_w = painter.layout_no_wrap("200%".into(), mono(11.0), p.t2).size().x + 14.0;
@@ -2343,6 +2353,9 @@ impl ClipApp {
 
                 pr.move_track(from, to)
             });
+        }
+        if let Some(change) = fade_change {
+            self.change_project(|pr| change.apply(pr));
         }
         if let Some((name, act)) = row_act {
             self.row_action(name, act);
@@ -3058,7 +3071,6 @@ fn stretches(lane: &glint_core::clip::edit::Lane, duration: i64) -> Vec<math::Ra
 /// the outgoing clip's level falling and the incoming one's rising along the equal-power curves
 /// the sound follows, crossing in the middle.
 fn fade_curves(painter: &egui::Painter, row: Rect, left: f32, right: f32, color: egui::Color32, shade: bool) {
-    let (top, bottom) = (row.top() + 3.0, row.bottom() - 3.0);
     if right - left < 2.0 {
         return;
     }
@@ -3066,16 +3078,22 @@ fn fade_curves(painter: &egui::Painter, row: Rect, left: f32, right: f32, color:
         let r = Rect::from_x_y_ranges(left..=right, row.y_range());
         painter.rect_filled(r, CornerRadius::ZERO, egui::Color32::from_black_alpha(90));
     }
+    fade_curve(painter, row, left, right, color.gamma_multiply(0.6), false);
+    fade_curve(painter, row, left, right, color, true);
+}
+
+fn fade_curve(painter: &egui::Painter, row: Rect, left: f32, right: f32, color: Color32, rising: bool) {
+    let (top, bottom) = (row.top() + 3.0, row.bottom() - 3.0);
     let n = ((right - left) / 3.0).clamp(8.0, 48.0) as usize;
-    let point = |i: usize, rising: bool| {
-        let k = i as f32 / n as f32;
-        let level = if rising { (k * std::f32::consts::FRAC_PI_2).sin() } else { (k * std::f32::consts::FRAC_PI_2).cos() };
-        pos2(left + (right - left) * k, bottom - (bottom - top) * level)
-    };
-    for rising in [false, true] {
-        let line: Vec<_> = (0..=n).map(|i| point(i, rising)).collect();
-        painter.add(egui::Shape::line(line, Stroke::new(1.5, if rising { color } else { color.gamma_multiply(0.6) })));
-    }
+    let line = (0..=n)
+        .map(|i| {
+            let k = i as f32 / n as f32;
+            let level = crossfade_gain(if rising { k } else { 1.0 - k });
+
+            pos2(left + (right - left) * k, bottom - (bottom - top) * level)
+        })
+        .collect();
+    painter.add(egui::Shape::line(line, Stroke::new(1.5, color)));
 }
 
 /// The one speed every kept piece of `c` plays at; none when they differ.

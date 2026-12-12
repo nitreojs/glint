@@ -24,6 +24,14 @@ impl Clip {
         } else {
             range.set_end(to.min(duration) - zero, last.end, min_len);
         }
+
+        let (near, far) = if start {
+            (&mut self.sound_fades.0, &mut self.sound_fades.1)
+        } else {
+            (&mut self.sound_fades.1, &mut self.sound_fades.0)
+        };
+        *far = (*far).min(range.len());
+        *near = (*near).min(range.len() - *far);
     }
 }
 
@@ -70,6 +78,8 @@ impl Project {
         left.edit.range.end = time;
         right.edit.range.start = time;
         right.at = at;
+        left.sound_fades = (clip.sound_fades.0.min(left.edit.range.len()), 0);
+        right.sound_fades = (0, clip.sound_fades.1.min(right.edit.range.len()));
         if !self.sound_fits(&left, tracks) || !self.sound_fits(&right, tracks) {
             return None;
         }

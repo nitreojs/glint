@@ -192,3 +192,95 @@ fn sound_clips_accept_only_partial_overlaps_and_split_clear_of_the_crossing() {
     assert_eq!(project, original);
     assert!(project.split_sound(a, 5 * S, 1, source).is_some());
 }
+
+#[test]
+fn same_row_crossfades_are_equal_power_and_leave_manual_outer_fades_alone() {
+    use crate::clip::project::fade_level;
+
+    let video = info(0);
+    let mut music = info(1);
+    music.size = (0, 0);
+    let sources = [src(&video, None), src(&music, None)];
+    let mut project = Project::single(Edit::new(8 * S, 0));
+    let mut first = Edit::new(6 * S, 1);
+    first.range.start = 2 * S;
+    project.add_sound(1, S, first).unwrap();
+    project.add_sound(1, 3 * S, Edit::new(5 * S, 1)).unwrap();
+    project.sounds[0].sound_fades = (S, S / 2);
+    project.sounds[1].sound_fades = (S / 2, S);
+
+    let job = plan(&project, &Settings::default(), &sources).unwrap();
+    let (a, b) = (&job.sounds[0], &job.sounds[1]);
+    assert_eq!((a.fade_in, a.fade_out), (S, 2 * S));
+    assert_eq!((b.fade_in, b.fade_out), (2 * S, S));
+    let level = |part: &SoundPart, t| {
+        let span = Range {
+            start: part.at,
+            end: part.at + part.range.len(),
+        };
+
+        fade_level(span, t, part.fade_in, part.fade_out)
+    };
+    assert_eq!(level(a, S), 0.0);
+    assert_eq!(level(b, 8 * S), 0.0);
+    for step in 0..=20 {
+        let t = 3 * S + step * S / 10;
+        let power = level(a, t).powi(2) + level(b, t).powi(2);
+
+        assert!((power - 1.0).abs() < 0.0001);
+    }
+
+    project.sounds[1].edit.rename(0, "other", &music.tracks);
+    let settings = Settings {
+        combine: true,
+        ..Settings::default()
+    };
+    let mixed = plan(&project, &settings, &sources).unwrap();
+    assert_eq!(mixed.sounds[0].fade_out, S / 2);
+    assert_eq!(mixed.sounds[1].fade_in, S / 2);
+}
+
+#[test]
+fn crossfades_stop_at_the_video_end_and_ignore_muted_neighbors() {
+    let video = info(0);
+    let mut music = info(1);
+    music.size = (0, 0);
+    let sources = [src(&video, None), src(&music, None)];
+    let mut project = Project::single(Edit::new(10 * S, 0));
+    project.add_sound(1, 0, Edit::new(5 * S, 1)).unwrap();
+    project.add_sound(1, 3 * S, Edit::new(6 * S, 1)).unwrap();
+    project.tracks[0].clips[0].edit.range.end = 4 * S;
+    project.sounds[1].sound_fades = (0, S);
+
+    let shortened = plan(&project, &Settings::default(), &sources).unwrap();
+    assert_eq!(shortened.sounds[0].fade_out, S);
+    assert_eq!(shortened.sounds[1].fade_in, S);
+    assert_eq!(shortened.sounds[1].fade_out, 0);
+
+    project.sounds[1].edit.set_muted(0, true);
+    let muted = plan(&project, &Settings::default(), &sources).unwrap();
+    assert_eq!(muted.sounds.len(), 1);
+    assert_eq!(muted.sounds[0].fade_out, 0);
+}
+
+#[test]
+fn sound_edits_preserve_outer_fades_and_clamp_them_to_the_kept_audio() {
+    let tracks = info(1);
+    let source = |_: usize| tracks.tracks.as_slice();
+    let mut project = Project::single(Edit::new(22 * S, 0));
+    let key = project.add_sound(1, S, Edit::new(10 * S, 1)).unwrap();
+    project.sounds[0].sound_fades = (3 * S, 4 * S);
+
+    let copy = project.duplicate_sound(key, source).unwrap();
+    assert_eq!(project.sound(copy).unwrap().sound_fades, (3 * S, 4 * S));
+
+    let mut trimmed = project.sound(copy).unwrap().clone();
+    trimmed.trim_sound(true, 16 * S, 22 * S, 1);
+    assert_eq!(trimmed.sound_fades, (S, 4 * S));
+    trimmed.trim_sound(false, 18 * S, 22 * S, 1);
+    assert_eq!(trimmed.sound_fades, (S, S));
+
+    let right = project.split_sound(key, 3 * S, 1, source).unwrap();
+    assert_eq!(project.sound(key).unwrap().sound_fades, (2 * S, 0));
+    assert_eq!(project.sound(right).unwrap().sound_fades, (0, 4 * S));
+}

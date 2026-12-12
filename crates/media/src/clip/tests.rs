@@ -1570,3 +1570,87 @@ fn imported_wav_and_mp3_sound_only_at_their_place_in_the_export() {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe on PATH"]
+fn exported_sounds_fade_at_the_edges_and_crossfade_at_equal_power() {
+    use glint_core::clip::project::Project;
+
+    let _com = Com::init();
+    let video = solid("sound-fades", "red", "320x180", 5, &[]);
+    let output = video.with_extension("fade.mp4");
+    let files = [
+        video.clone(),
+        video.with_extension("a.wav"),
+        video.with_extension("b.wav"),
+    ];
+    for (path, hz) in files[1..].iter().zip([440, 880]) {
+        let tone = format!("sine=frequency={hz}:sample_rate=48000:duration=4");
+        tool(
+            "ffmpeg",
+            &[
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &tone,
+                path.to_str().unwrap(),
+            ],
+        );
+    }
+
+    let infos = [
+        media::probe(&video).unwrap(),
+        media::probe_sound(&files[1]).unwrap(),
+        media::probe_sound(&files[2]).unwrap(),
+    ];
+    let index = index::read(&video).unwrap();
+    let sources: Vec<_> = infos
+        .iter()
+        .enumerate()
+        .map(|(i, info)| Source {
+            info,
+            index: (i == 0).then_some(&index),
+            bytes: std::fs::metadata(&files[i]).unwrap().len(),
+            accent: ACCENT,
+        })
+        .collect();
+    let mut project = Project::single(Edit::new(5 * SECOND, 0));
+    for (i, info) in infos.iter().enumerate().skip(1) {
+        let mut edit = Edit::new(info.duration, 1);
+        edit.range.start = SECOND;
+        edit.rename(0, "music", &info.tracks);
+        let at = if i == 1 { 0 } else { 2 * SECOND };
+        project.add_sound(i, at, edit).unwrap();
+    }
+    project.sounds[0].sound_fades.0 = SECOND;
+    project.sounds[1].sound_fades.1 = SECOND;
+    let job =
+        glint_core::clip::compose::plan(&project, &export::Settings::default(), &sources).unwrap();
+    let progress = Progress {
+        permille: &AtomicU32::new(0),
+        cancel: &AtomicBool::new(false),
+    };
+    let exported = super::compose::export(&files, &infos, &job, &output, 60, &progress);
+
+    assert_eq!(exported, Ok(true));
+    let full = loudness(&output, 0, 1.2, 0.6);
+    let mid = loudness(&output, 0, 2.3, 0.4);
+    let start = loudness(&output, 0, 0.0, 0.2);
+    let end = loudness(&output, 0, 4.8, 0.2);
+    let first = tone_frequency(&output, 1.1);
+    let second = tone_frequency(&output, 3.1);
+    for file in files.iter().chain([&output]) {
+        std::fs::remove_file(file).unwrap();
+    }
+
+    assert!(full > -30.0);
+    assert!((mid - full).abs() < 1.0, "{mid} vs {full}");
+    assert!(
+        start < full - 10.0 && end < full - 10.0,
+        "{start}, {full}, {end}"
+    );
+    assert!((first - 440.0).abs() < 10.0 && (second - 880.0).abs() < 10.0);
+}

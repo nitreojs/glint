@@ -69,6 +69,8 @@ pub struct SoundPart {
     pub at: i64,
     pub range: Range,
     pub lane: Lane,
+    pub fade_in: i64,
+    pub fade_out: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -226,12 +228,17 @@ pub fn plan(project: &Project, s: &Settings, sources: &[Source]) -> Result<Compo
 
         let mut range = piece.range;
         range.end = range.end.min(range.start.saturating_add(len - clip.at));
+        let fades = clip.sound_fades_among(&project.sounds, len, |i| {
+            sources.get(i).map_or(&[][..], |s| s.info.tracks.as_slice())
+        });
         sounds.push(SoundPart {
             source: clip.source,
             output: channel(lane.name(&src.info.tracks)),
             at: clip.at,
             range,
             lane: lane.clone(),
+            fade_in: fades.fade_in,
+            fade_out: fades.fade_out,
         });
     }
 
