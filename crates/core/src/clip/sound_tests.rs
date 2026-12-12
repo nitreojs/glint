@@ -1,7 +1,7 @@
 use super::super::{
     edit::Edit,
     export::tests::{info, src},
-    project::ClipId,
+    project::{Clip, ClipId},
 };
 use super::*;
 
@@ -127,4 +127,68 @@ fn reordered_imports_retain_their_channels_across_mute_and_mix_down() {
     assert_eq!(mixed.tracks, ["echo + t1 + bell + t0"]);
     assert_eq!(mixed.parts[0].sounds, [0, 0]);
     assert!(mixed.sounds.iter().all(|sound| sound.output == 0));
+}
+
+#[test]
+fn sound_trim_split_and_duplicate_keep_the_source_mix_and_video_intact() {
+    let tracks = [info(1), info(1)];
+    let source = |i: usize| tracks[i].tracks.as_slice();
+    let mut project = Project::single(Edit::new(12 * S, 1));
+    let video = project.tracks.clone();
+    let mut edit = Edit::new(8 * S, 1);
+    edit.rename(0, "music", source(1));
+    edit.set_volume(0, 57);
+    edit.set_range_mix(0, Range { start: 3 * S, end: 4 * S }, 65, false);
+    let key = project.add_sound(1, S, edit).unwrap();
+    let sound = &mut project.sounds[0];
+    sound.trim_sound(true, 3 * S, 12 * S, 1);
+    sound.trim_sound(false, 8 * S, 12 * S, 1);
+    assert_eq!(sound.at, 3 * S);
+    assert_eq!(sound.edit.range, Range { start: 2 * S, end: 7 * S });
+
+    let right = project.split_sound(key, 6 * S, 1, source).unwrap();
+    let left = project.sound(key).unwrap();
+    assert_eq!(left.end(), 6 * S);
+    assert_eq!(left.edit.range.end, 5 * S);
+    assert_eq!(left.edit.lanes[0].piece_mix(3 * S), (65, false));
+    assert_eq!(project.sound(right).unwrap().source_at(6 * S), Some(5 * S));
+
+    let next = project.duplicate_sound(right, source).unwrap();
+    let copy = project.sound(next).unwrap();
+    assert_eq!(copy.at, 8 * S);
+    assert_eq!(copy.sound_name(source), Some("music"));
+    assert_eq!(copy.edit, project.sound(right).unwrap().edit);
+    assert_ne!(right, next);
+
+    let separate = project.duplicate_sound(key, source).unwrap();
+    let other = project.sound(separate).unwrap();
+    assert_eq!(other.at, 3 * S);
+    assert_eq!(other.sound_name(source), Some("music 2"));
+    assert_eq!(other.edit.lanes[0].volume, 57);
+    assert_eq!(project.tracks, video);
+}
+
+#[test]
+fn sound_clips_accept_only_partial_overlaps_and_split_clear_of_the_crossing() {
+    let tracks = info(1);
+    let source = |_: usize| tracks.tracks.as_slice();
+    let mut project = Project::single(Edit::new(22 * S, 0));
+    let a = project.add_sound(1, 0, Edit::new(8 * S, 1)).unwrap();
+    let b = project.add_sound(1, 6 * S, Edit::new(8 * S, 1)).unwrap();
+    let mut third = Clip::new(1, 7 * S, Edit::new(9 * S, 1));
+    assert!(!project.sound_fits(&third, source));
+    third.at = 12 * S;
+    assert!(project.sound_fits(&third, source));
+    third.at = 0;
+    assert!(!project.sound_fits(&third, source));
+    third.edit.rename(0, "other", source(1));
+    assert!(project.sound_fits(&third, source));
+    third.at = 19 * S;
+    assert!(!project.sound_fits(&third, source));
+
+    let original = project.clone();
+    assert_eq!(project.split_sound(a, 7 * S, 1, source), None);
+    assert_eq!(project.split_sound(b, 7 * S, 1, source), None);
+    assert_eq!(project, original);
+    assert!(project.split_sound(a, 5 * S, 1, source).is_some());
 }

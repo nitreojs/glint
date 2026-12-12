@@ -1517,7 +1517,7 @@ impl eframe::App for ClipApp {
                 self.menu = false;
             } else if self.cropping.is_some() {
                 self.toggle_crop();
-            } else if matches!(self.selected, Some(Selected::Audio { .. })) {
+            } else if self.deselect_sound() || matches!(self.selected, Some(Selected::Audio { .. })) {
                 self.select_timeline(None);
             } else if !self.busy() {
                 self.request_close(&ctx);

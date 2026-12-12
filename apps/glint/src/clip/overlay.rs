@@ -27,11 +27,13 @@ const ITEMS: [(Item, &str, &str); 5] = [
 ];
 
 /// The keys sheet: caps, what follows them, what they do.
-const KEYS: [(&[&str], &str, &str); 20] = [
+const KEYS: [(&[&str], &str, &str); 22] = [
     (&["space"], "", "play / pause"),
     (&["←", "→"], "", "step a frame"),
     (&["I", "O"], "", "trim start / end here"),
     (&["S"], "", "cut here"),
+    (&["shift"], "+ drag", "move a clip"),
+    (&["ctrl", "D"], "", "duplicate a sound clip"),
     (&["G"], "", "group / ungroup tracks"),
     (&["delete"], "", "remove the selected piece or clicks"),
     (&["M"], "", "add marker"),

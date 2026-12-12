@@ -194,3 +194,181 @@ fn rejected_sounds_at_or_beyond_the_end_do_not_register_sources() {
     assert_eq!(project.sounds.len(), 1);
     assert_eq!(project.sounds[0].source, 1);
 }
+
+fn sounds(h: &Harness) -> &[glint_core::clip::project::Clip] {
+    &h.app.project.as_ref().unwrap().project_for_tests().sounds
+}
+
+fn block(h: &Harness, i: usize) -> Rect {
+    h.widget(("clip-sound-block", sounds(h)[i].key, 0_usize))
+}
+
+#[test]
+fn imported_sound_drag_and_trim_use_the_sound_clock_and_leave_video_intact() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    let video = h.project_clip(0);
+    added(&mut h, "bell", 5 * SECOND);
+    let start = sounds(&h)[0].clone();
+    let rect = block(&h, 0);
+    let at = rect.center() + vec2(0.0, 5.0);
+    let shift = vec2(rect.width() / 6.0, 0.0);
+    h.drag(at, at + shift);
+    assert!((h.app.pos - 25 * SECOND).abs() < SECOND);
+    assert_eq!(sounds(&h), std::slice::from_ref(&start));
+
+    h.shift_drag(at, at + shift);
+    let moved = sounds(&h)[0].clone();
+    assert!((moved.at - 10 * SECOND).abs() < SECOND / 5);
+    assert_eq!(moved.edit, start.edit);
+    assert_eq!(h.project_clip(0), video);
+    let l = block(&h, 0).left_center() + vec2(2.0, 0.0);
+    h.drag(l, l + shift);
+    let trim = sounds(&h)[0].clone();
+    assert!((trim.edit.range.start - 5 * SECOND).abs() < SECOND / 2);
+    assert_eq!(trim.end(), moved.end());
+
+    let r = block(&h, 0).right_center() - vec2(2.0, 0.0);
+    h.drag(r, r - shift);
+    assert_eq!(sounds(&h)[0].at, trim.at);
+    assert!((sounds(&h)[0].edit.range.end - 25 * SECOND).abs() < SECOND / 2);
+    assert_eq!(h.project_clip(0), video);
+    h.undo();
+    assert_eq!(sounds(&h), [trim]);
+    h.undo();
+    assert_eq!(sounds(&h), [moved]);
+    h.undo();
+    assert_eq!(sounds(&h), [start]);
+}
+
+#[test]
+fn imported_sound_split_duplicate_delete_and_escape_target_the_selected_clip() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    let video = h.project_clip(0);
+    added(&mut h, "bell", 5 * SECOND);
+    let bell = block(&h, 0);
+    h.click(bell.center());
+    h.key(Key::S, true);
+    h.key(Key::S, false);
+    h.settle();
+    let split = sounds(&h).to_vec();
+    assert_eq!(split.len(), 2);
+    assert_eq!(split[0].end(), split[1].at);
+    assert_eq!(split[0].edit.range.end, split[1].edit.range.start);
+
+    h.chord(Key::D, Modifiers::COMMAND, true);
+    h.chord(Key::D, Modifiers::COMMAND, false);
+    h.settle();
+    assert_eq!(sounds(&h).len(), 3);
+    assert_eq!(h.app.sound_names(), ["desktop", "bell", "bell 2"]);
+    h.key(Key::Delete, true);
+    h.key(Key::Delete, false);
+    h.settle();
+    assert_eq!(sounds(&h), split);
+    h.undo();
+    assert_eq!(sounds(&h).len(), 3);
+    h.redo();
+    assert_eq!(sounds(&h), split);
+
+    h.click(block(&h, 0).center());
+    h.key(Key::Escape, true);
+    h.key(Key::Escape, false);
+    assert!(!h.app.closing);
+    assert_eq!(h.project_clip(0), video);
+    h.click(h.widget(("clip-block", video.key)).center());
+    h.key(Key::S, true);
+    h.key(Key::S, false);
+    h.settle();
+    assert_eq!(sounds(&h), split);
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests().clips().count(), 2);
+}
+
+#[test]
+fn imported_sound_moves_to_a_different_sound_row_without_covering_a_clip() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    added(&mut h, "bell", 0);
+    added(&mut h, "music", 10 * SECOND);
+    let before = sounds(&h).to_vec();
+    let from = block(&h, 1).center() + vec2(0.0, 5.0);
+    let to = block(&h, 0).center();
+    h.shift_drag(from, to);
+    assert_eq!(sounds(&h), before);
+    h.shift_drag(from, pos2(from.x, to.y));
+    assert_eq!(h.app.sound_names(), ["desktop", "bell"]);
+    assert_eq!(sounds(&h)[1].edit.lanes[0].name.as_deref(), Some("bell"));
+    assert_eq!(sounds(&h)[1].at, 10 * SECOND);
+    h.undo();
+    assert_eq!(sounds(&h), before);
+}
+
+#[test]
+fn merging_sound_rows_refuses_hidden_clips_and_triples_but_accepts_a_partial_overlap() {
+    fn rename(h: &mut Harness, name: &str) {
+        h.right_click(h.at(name));
+        h.click(h.at("rename"));
+        h.chord(Key::A, Modifiers::COMMAND, true);
+        h.frame(vec![Event::Text("bell".into())]);
+        h.key(Key::Enter, true);
+        h.settle();
+    }
+
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    added(&mut h, "bell", 0);
+    added(&mut h, "music", 0);
+    let initial = sounds(&h).to_vec();
+
+    rename(&mut h, "music");
+    assert_eq!(sounds(&h), initial);
+    h.undo();
+    assert_eq!(sounds(&h).len(), 1);
+    added(&mut h, "music", 6 * SECOND);
+    rename(&mut h, "music");
+    assert_eq!(h.app.sound_names(), ["desktop", "bell"]);
+
+    added(&mut h, "voice", 10 * SECOND);
+    let before = sounds(&h).to_vec();
+    rename(&mut h, "voice");
+    assert_eq!(sounds(&h), before);
+    assert_eq!(h.app.sound_names(), ["desktop", "bell", "voice"]);
+}
+
+#[test]
+fn losing_a_sound_selection_never_arms_delete_for_the_video() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    h.add_video("second.mp4", 10, 1);
+    added(&mut h, "bell", 5 * SECOND);
+    let original = h.app.project.as_ref().unwrap().project_for_tests().clone();
+
+    for (key, modifiers) in [
+        (Key::S, Modifiers::NONE),
+        (Key::D, Modifiers::COMMAND),
+        (Key::Escape, Modifiers::NONE),
+    ] {
+        h.click(block(&h, 0).center());
+        h.chord(key, modifiers, true);
+        h.chord(key, modifiers, false);
+        if key != Key::Escape {
+            assert_eq!(sounds(&h).len(), 2);
+            h.undo();
+        }
+        h.key(Key::Delete, true);
+        h.key(Key::Delete, false);
+        h.settle();
+        assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &original);
+    }
+
+    h.click(h.widget(("clip-block", original.tracks[0].clips[0].key)).center());
+    h.key(Key::Delete, true);
+    h.key(Key::Delete, false);
+    h.settle();
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests().clips().count(), 1);
+}

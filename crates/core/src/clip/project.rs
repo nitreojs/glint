@@ -12,6 +12,8 @@
 use super::edit::{Edit, Speed, TimedRange};
 use super::math::Range;
 
+mod sound;
+
 /// A video on the project's timeline.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clip {
@@ -90,9 +92,17 @@ impl VideoTrack {
     /// before it and one after it. A crossfade overlaps part of a clip, never covers it, and the
     /// clips either side of `span` can't overlap each other, so no more than two ever play at once.
     fn fits(&self, span: Range, except: Option<usize>) -> bool {
+        let others = self.clips.iter().enumerate().filter_map(|(i, clip)| {
+            (Some(i) != except).then_some(clip)
+        });
+
+        Self::fits_among(span, others)
+    }
+
+    fn fits_among<'a>(span: Range, others: impl Iterator<Item = &'a Clip>) -> bool {
         let (mut before, mut after): (Option<&Clip>, Option<&Clip>) = (None, None);
-        for (i, c) in self.clips.iter().enumerate() {
-            if Some(i) == except || c.is_empty() || span.end <= c.at || c.end() <= span.start {
+        for c in others {
+            if c.is_empty() || span.end <= c.at || c.end() <= span.start {
                 continue;
             }
             let side = if c.at < span.start && c.end() < span.end {
