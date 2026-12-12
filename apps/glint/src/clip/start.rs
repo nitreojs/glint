@@ -273,6 +273,7 @@ impl ClipApp {
         fresh.trimmed = std::mem::take(&mut self.trimmed);
         fresh.project_media = std::mem::take(&mut self.project_media);
         if self.switching {
+            fresh.other_size = std::mem::take(&mut self.other_size);
             fresh.adding = self.adding.take();
             fresh.row_motion = std::mem::take(&mut self.row_motion);
             fresh.tex = self.tex.take();
@@ -280,6 +281,8 @@ impl ClipApp {
             fresh.still = self.still.take();
             fresh.nearest = self.nearest;
             fresh.viewer = std::mem::take(&mut self.viewer);
+        } else {
+            fresh.saved.export.exact_start = false;
         }
         fresh.strip_single = self.strip_single;
         (fresh.hwnd, fresh.live, fresh.hevc, fresh.light, fresh.keyboard, fresh.now) =

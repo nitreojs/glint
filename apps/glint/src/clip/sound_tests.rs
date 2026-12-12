@@ -195,7 +195,8 @@ fn sounds_can_start_at_and_beyond_the_project_end() {
     assert_eq!(project.duration(), 103 * SECOND);
     assert_eq!(project.sounds[1].at, 73 * SECOND);
     assert_eq!(project.shots().len(), 2);
-    assert!(h.has("1:43 · 1 video · 3 sound tracks"));
+    assert!(h.has("1:43 · mp4") && h.starts("1 video · ").is_some());
+    assert!(h.has("full re-encode") && h.has("re-encode · 3 tracks"));
 
     h.undo();
     assert_eq!(h.app.transport_times().1, 72 * SECOND);
@@ -636,7 +637,8 @@ fn moving_a_merged_sound_to_an_empty_row_replaces_every_placeholder_in_one_step(
             .all(|c| c.edit.lanes.iter().all(|lane| lane.source.is_some()))
     );
     assert_eq!(h.lanes(), ["desktop"]);
-    assert!(h.has("0:52 · 2 videos · 3 sound tracks"));
+    assert!(h.has("0:52 · mp4") && h.starts("2 videos · ").is_some());
+    assert!(h.has("full re-encode") && h.has("re-encode · 3 tracks"));
 
     h.undo();
     assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &before);

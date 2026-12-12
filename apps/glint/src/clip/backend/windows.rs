@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::Context;
 use glint_core::clip::edit::Edit;
-use glint_core::clip::export::{Job, Reencode, Settings, Source, VideoJob};
+use glint_core::clip::export::{Job, Reencode, Settings, Sound, Source, VideoJob};
 use glint_core::clip::info::Info;
 use glint_media::clip::media::{self, Com};
 use raw_window_handle::RawWindowHandle;
@@ -60,6 +60,10 @@ pub(crate) fn hevc() -> bool {
 
 pub(crate) fn plan(edit: &Edit, settings: &Settings, src: &Source<'_>) -> (Job, Vec<Reencode>) {
     glint_core::clip::export::plan_why(edit, settings, src)
+}
+
+pub(crate) fn copies_audio(video: &VideoJob, track: &Sound) -> bool {
+    video.copies(track)
 }
 
 pub(crate) fn can_copy(_: &Path, _: &VideoJob) -> bool {

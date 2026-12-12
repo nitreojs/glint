@@ -369,6 +369,7 @@ struct ClipApp {
     space: Space,
     cropping: Option<Cropping>,
     saved: Saved,
+    other_size: panel::SizeOptions,
     custom_mb: String,
     custom_mbps: String,
     /// Windows can encode hevc.
@@ -554,6 +555,7 @@ impl ClipApp {
             space: Space::default(),
             cropping: None,
             saved,
+            other_size: Default::default(),
             custom_mb,
             custom_mbps,
             hevc: false,

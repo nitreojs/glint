@@ -132,6 +132,8 @@ pub struct Settings {
     pub compress: Option<Compress>,
     pub codec: CodecChoice,
     pub combine: bool,
+    #[serde(skip)]
+    pub exact_start: bool,
     pub clicks: ClickLook,
     pub keys: KeyLook,
 }
@@ -148,6 +150,7 @@ impl Default for Settings {
             compress: None,
             codec: CodecChoice::Same,
             combine: false,
+            exact_start: false,
             clicks: ClickLook::default(),
             keys: KeyLook::default(),
         }
@@ -442,6 +445,12 @@ impl VideoJob {
         self.pieces.first().map_or(0, |p| p.start - p.lead)
     }
 
+    pub fn needs_exact_start(&self, src: &Source) -> bool {
+        self.video == Video::Copy
+            && snap(src).is_some()
+            && self.pieces.iter().any(|p| p.lead < p.start)
+    }
+
     /// How much of a copied picture is encoded again so its pieces start on their own frames.
     pub fn cut_anew(&self) -> i64 {
         self.pieces.iter().map(|p| p.key - p.lead).sum()
@@ -553,6 +562,7 @@ pub enum Reencode {
     /// A retained piece plays at a different speed.
     Speed,
     Fade,
+    ExactStart,
     Crop,
     /// Scaled down to this height.
     Height(u32),
@@ -658,7 +668,13 @@ pub fn plan_why_with(edit: &Edit, s: &Settings, src: &Source, mode: CompressionM
 
         if early_fade {
             why.push(Reencode::Fade);
-        } else if target.is_none_or(|t| estimate_video(&copy, src) <= t) {
+        } else if let Some(mb) = s.target_mb
+            && estimate_video(&copy, src) > u64::from(mb) * MB
+        {
+            why.push(Reencode::Size(mb));
+        } else if s.exact_start && copy.needs_exact_start(src) {
+            why.push(Reencode::ExactStart);
+        } else {
             return (Job::Video(copy), why);
         }
 
@@ -666,7 +682,6 @@ pub fn plan_why_with(edit: &Edit, s: &Settings, src: &Source, mode: CompressionM
     } else {
         tracks
     };
-    let why = if why.is_empty() { vec![Reencode::Size(s.target_mb.unwrap_or_default())] } else { why };
     let out = scaled(base, height);
     let pieces = timed
         .into_iter()
@@ -1325,6 +1340,10 @@ pub(super) mod tests {
         assert_eq!(saved_size(Some(0), 420_000), ("420 KB".into(), None));
     }
 }
+
+#[cfg(test)]
+#[path = "export_exact_start_tests.rs"]
+mod exact_start_tests;
 
 #[cfg(test)]
 #[path = "export_speed_tests.rs"]

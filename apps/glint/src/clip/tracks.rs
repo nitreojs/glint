@@ -25,15 +25,14 @@ use eframe::egui::{
 use glint_core::clip::clicks::Clicks;
 use glint_core::clip::compose::{self, ComposeJob};
 use glint_core::clip::edit::{EMPTY_TRACK, Edit, MAX_VOLUME, TimedRange, Undo};
-use glint_core::clip::export::{self, Source};
-use glint_core::clip::export::Format;
+use glint_core::clip::export::{Format, Source};
 use glint_core::clip::glide::Glide;
 use glint_core::clip::index::Index;
 use glint_core::clip::info::{Info, Track};
 use glint_core::clip::keys::Keys;
 use glint_core::clip::math::{self, SECOND};
 use glint_core::clip::project::{Clip, ClipId, Project, SoundFades, crossfade_gain};
-use glint_ui::widgets::{Look, anim, ease, medium, mix, mono, sans, semibold};
+use glint_ui::widgets::{Look, anim, ease, medium, mix, mono, sans};
 
 use self::sound::{SoundDrag, SoundSelection};
 use super::clicklane::{Axis, Clock};
@@ -277,21 +276,25 @@ impl ProjectState {
         (&self.sources[0].info, crop)
     }
 
-    pub(super) fn output_sound_choices(&self, current: &Edit) -> usize {
-        let mut first = None;
+    pub(super) fn output_sound_choices<'a>(&'a self, current: &'a Edit) -> Vec<&'a str> {
+        let mut names = Vec::new();
         for clip in self.project.all_clips() {
             let edit = if clip.key == self.current { current } else { &clip.edit };
+            if edit.playback_piece(0).is_none() {
+                continue;
+            }
+
             let tracks = &self.sources[clip.source].info.tracks;
             for lane in edit.lanes.iter().filter(|lane| !lane.muted && lane.source.is_some()) {
                 let name = lane.name(tracks);
-                if first.is_some_and(|other| other != name) {
-                    return 2;
+                if !names.contains(&name) {
+                    names.push(name);
                 }
-                first = Some(name);
             }
         }
+        names.sort_by_key(|name| self.project.sound_rank(name));
 
-        usize::from(first.is_some())
+        names
     }
 
     #[cfg(all(test, windows))]
@@ -990,7 +993,7 @@ impl ClipApp {
     }
 
     /// The export of all the clips together.
-    fn compose_job(&self) -> Result<ComposeJob, String> {
+    pub(super) fn compose_job(&self) -> Result<ComposeJob, String> {
         let state = self.project.as_ref().ok_or("no project")?;
         let mut project = state.project.clone();
         if let Some(id) = project.find(state.current)
@@ -1002,40 +1005,7 @@ impl ClipApp {
         #[cfg(windows)]
         return compose::plan(&project, &self.saved.export, &sources);
         #[cfg(target_os = "macos")]
-        compose::plan_with(&project, &self.saved.export, &sources, export::CompressionMode::Bitrate)
-    }
-
-    /// The estimate under the export options for several videos: in place of the single video's.
-    pub(super) fn project_estimate(&mut self, ui: &mut Ui, look: &Look, est: Rect) {
-        let p = look.p;
-        let painter = ui.painter();
-        let count = self.project.as_ref().map_or(0, |s| s.project.clips().count());
-        match self.compose_job() {
-            Ok(job) => {
-                if job.qp.is_some() {
-                    painter.text(est.left_top(), Align2::LEFT_TOP, "size varies", semibold(26.0), p.t1);
-                } else {
-                    let bytes = job.estimate();
-                    let over = job.target.is_some_and(|t| bytes > t);
-                    let color = if over { p.warn } else { p.t1 };
-                    painter.text(est.left_top(), Align2::LEFT_TOP, format!("≈ {}", export::size_label(bytes)), semibold(26.0), color);
-                }
-                let sound = match job.tracks.len() {
-                    0 => "no sound".to_string(),
-                    1 => "1 sound track".to_string(),
-                    n => format!("{n} sound tracks"),
-                };
-                let videos = if count == 1 { "1 video".into() } else { format!("{count} videos") };
-                let sub = format!("{} · {videos} · {sound}", math::fmt_short(job.len));
-                painter.text(est.left_top() + vec2(0.0, 52.0), Align2::LEFT_BOTTOM, sub, sans(12.0), p.t3);
-                let line = format!("re-encodes · {}×{} at {:.0} fps", job.size.0, job.size.1, job.fps);
-                painter.text(est.left_top() + vec2(0.0, 58.0), Align2::LEFT_TOP, line, sans(12.0), p.t3);
-            }
-            Err(e) => {
-                painter.text(est.left_top(), Align2::LEFT_TOP, "can't save", semibold(26.0), p.warn);
-                painter.text(est.left_top() + vec2(0.0, 52.0), Align2::LEFT_BOTTOM, e, sans(12.0), p.t3);
-            }
-        }
+        compose::plan_with(&project, &self.saved.export, &sources, glint_core::clip::export::CompressionMode::Bitrate)
     }
 
     /// Saves all the clips together (or to `dest`), then does `then` with the file.

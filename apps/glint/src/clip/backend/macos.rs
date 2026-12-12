@@ -88,6 +88,10 @@ pub(crate) fn plan(edit: &Edit, settings: &Settings, src: &Source<'_>) -> (Job, 
     (job, why)
 }
 
+pub(crate) fn copies_audio(video: &VideoJob, track: &Sound) -> bool {
+    video.video == Video::Copy && video.copies(track)
+}
+
 pub(crate) fn can_copy(path: &Path, job: &VideoJob) -> bool {
     path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
         && job.pieces.iter().all(|piece| piece.speed == Speed::NORMAL)

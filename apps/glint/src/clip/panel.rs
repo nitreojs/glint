@@ -1,3 +1,5 @@
+mod summary;
+
 use std::sync::atomic::Ordering;
 
 use eframe::egui::{
@@ -6,9 +8,8 @@ use eframe::egui::{
 };
 use glint_core::clip::clicks::{ClickColor, ClickSize};
 use glint_core::clip::keys::KeySize;
-use glint_core::clip::export::{self, CodecChoice, Compress, Format, Job, MB, Reencode, TARGETS_MB, Video, VideoJob};
-use glint_core::clip::info::Snap;
-use glint_core::clip::math::{GIF_FPS, GIF_WARN_BYTES, SECOND, fmt_short};
+use glint_core::clip::export::{self, CodecChoice, Compress, Format, TARGETS_MB};
+use glint_core::clip::math::GIF_FPS;
 use glint_core::record::Codec;
 use glint_core::record::keys::Position;
 use glint_ui::widgets::{self, Look, anim, ease, glide, mix, sans, semibold};
@@ -18,11 +19,6 @@ use super::{ClipApp, Note, PAD};
 const ROW_GAP: f32 = 14.0;
 const SAVE_H: f32 = 44.0;
 const MORE_W: f32 = 40.0;
-/// The size estimate and the line under it.
-const EST_H: f32 = 52.0;
-/// The lossless / re-encodes lines under the estimate.
-const WHY_GAP: f32 = 6.0;
-const WHY_LINE: f32 = 18.0;
 const CLICK_COLORS: [([u8; 3], &str); 3] = [([0xFF, 0xD6, 0x0A], "yellow"), ([0x34, 0xC7, 0x59], "green"), ([0x0A, 0x84, 0xFF], "blue")];
 const HEVC_TIP: &str = "hevc makes smaller files, but some pcs need the free “hevc video extensions” to play them";
 
@@ -41,6 +37,22 @@ enum Section {
     Sound,
 }
 
+fn video_icon(painter: &egui::Painter, c: egui::Pos2, color: Color32) {
+    let stroke = Stroke::new(1.35, color);
+    painter.rect_stroke(Rect::from_center_size(c, vec2(14.0, 11.0)), 2, stroke, StrokeKind::Inside);
+    painter.add(Shape::closed_line(vec![c + vec2(-2.0, -3.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 3.0)], stroke));
+}
+
+#[derive(Default)]
+pub(super) struct SizeOptions {
+    height: Option<u32>,
+    target_mb: Option<u32>,
+    kbps: Option<u32>,
+    compress: Option<Compress>,
+    custom_mb: String,
+    custom_mbps: String,
+}
+
 fn section(ui: &mut Ui, look: &Look, section: Section) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
     let painter = ui.painter();
@@ -48,8 +60,7 @@ fn section(ui: &mut Ui, look: &Look, section: Section) {
     let stroke = Stroke::new(1.35, look.p.t2);
     let label = match section {
         Section::Output => {
-            painter.rect_stroke(Rect::from_center_size(c, vec2(14.0, 11.0)), 2, stroke, StrokeKind::Inside);
-            painter.add(Shape::closed_line(vec![c + vec2(-2.0, -3.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 3.0)], stroke));
+            video_icon(painter, c, look.p.t2);
             "output"
         }
         Section::Picture => {
@@ -127,19 +138,6 @@ fn pill_field(ui: &mut Ui, look: &Look, text: &mut String, hint: &str, name: &st
     resp
 }
 
-fn sound_line(job: &Job, tracks: usize) -> String {
-    match job {
-        Job::Gif(_) => "no sound (gif)".into(),
-        Job::Video(v) if v.tracks.is_empty() => "no sound".into(),
-        Job::Video(v) if v.combine => match v.tracks.iter().filter(|t| t.source.is_none()).count() {
-            0 => "sound combined into 1 track".into(),
-            n => format!("sound combined into 1 track + {n} empty"),
-        },
-        Job::Video(v) if v.tracks.len() == 1 && v.tracks[0].source.is_some() && tracks == 1 => "with sound".into(),
-        Job::Video(v) => format!("{} sound track{}", v.tracks.len(), if v.tracks.len() == 1 { "" } else { "s" }),
-    }
-}
-
 fn fps_label(fps: f64) -> String {
     if (fps - fps.round()).abs() < 0.01 { format!("{fps:.0} fps") } else { format!("{fps:.2} fps") }
 }
@@ -156,306 +154,100 @@ fn codec_name(c: Codec) -> &'static str {
     }
 }
 
-/// A reason the picture is made anew, in a few words.
-fn why_label(r: Reencode) -> String {
-    match r {
-        Reencode::Gif => "gif".into(),
-        Reencode::Clicks => "clicks drawn in".into(),
-        Reencode::Keys => "keys drawn in".into(),
-        Reencode::Crop => "cropped".into(),
-        Reencode::Speed => "speed changed".into(),
-        Reencode::Fade => "audio fade at a cut".into(),
-        Reencode::Height(h) => format!("{h}p"),
-        Reencode::Fps(f) => format!("{f} fps"),
-        Reencode::Compress => "compress".into(),
-        Reencode::Bitrate => "custom bitrate".into(),
-        Reencode::Codec(c) => codec_name(c).into(),
-        Reencode::Size(mb) => format!("≤ {mb} MB"),
-        Reencode::Unindexed => "can't copy this file".into(),
-    }
-}
-
-/// What undoing a reason does, for the ones a click undoes.
-fn undo_label(r: Reencode) -> Option<&'static str> {
-    Some(match r {
-        Reencode::Clicks => "hide clicks",
-        Reencode::Keys => "hide keys",
-        Reencode::Crop => "reset the crop",
-        Reencode::Speed => "reset pieces to 1× speed",
-        Reencode::Height(_) => "original resolution",
-        Reencode::Fps(_) => "original frame rate",
-        Reencode::Compress => "don't compress",
-        Reencode::Bitrate => "auto bitrate",
-        Reencode::Codec(_) => "same codec as the source",
-        Reencode::Size(_) => "no size limit",
-        Reencode::Gif | Reencode::Fade | Reencode::Unindexed => return None,
-    })
-}
-
-/// Why a copy starts on the keyframe before the trim, in a few words.
-fn snap_label(s: Snap) -> &'static str {
-    match s {
-        Snap::Setup => "its encoding can't be matched",
-        Snap::Reordered => "it has b-frames",
-        Snap::Codec => "windows lacks its codec",
-    }
-}
-
-/// `t` in seconds, with a tenth (a hundredth under 0.1 s).
-fn secs(t: i64) -> String {
-    let s = t as f64 / SECOND as f64;
-    if s < 0.1 { format!("{s:.2} s") } else { format!("{s:.1} s") }
-}
-
-/// What a copied picture does at its cuts, for the line under the estimate.
-#[derive(Clone, Copy)]
-struct Cuts {
-    /// How much sooner than the trim start it starts, on a keyframe.
-    early: i64,
-    /// How much is encoded again at the cuts, and at how many.
-    anew: i64,
-    at: usize,
-    /// All of it: no keyframe falls inside the cut.
-    all: bool,
-    snap: Option<Snap>,
-}
-
 impl ClipApp {
     pub(super) fn panel(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
         let p = look.p;
         ui.painter().vline(rect.left() + 0.5, rect.y_range(), Stroke::new(1.0, p.line));
         let inner = rect.shrink(PAD);
-        let gif = self.saved.export.format == Format::Gif;
-        let save_row = Rect::from_min_max(pos2(inner.left(), inner.bottom() - SAVE_H), inner.max);
-        let est_h = if gif { EST_H } else { EST_H + WHY_GAP + 3.0 * WHY_LINE };
-        let est = Rect::from_min_max(pos2(inner.left(), save_row.top() - 14.0 - est_h), pos2(inner.right(), save_row.top() - 14.0));
-        let top = Rect::from_min_max(inner.min, pos2(inner.right(), est.top() - ROW_GAP));
-        ui.painter().hline(est.x_range(), est.top() - 8.0, Stroke::new(1.0, p.line2));
         if self.info().is_none() {
             ui.painter().text(inner.left_top(), Align2::LEFT_TOP, "export", semibold(15.0), p.t1);
+
             return;
         }
+
+        let save = Rect::from_min_max(pos2(inner.left(), inner.bottom() - SAVE_H), inner.max);
+        let height = Id::unique("clip-summary-height");
+        let reserved = ui.data(|d| d.get_temp::<f32>(height)).unwrap_or(112.0);
+        let end = save.top() - 13.0;
+        let summary = Rect::from_min_max(pos2(inner.left(), end - reserved), pos2(inner.right(), end));
+        let top = Rect::from_min_max(inner.min, pos2(inner.right(), summary.top() - 22.0));
         let mut child = ui.new_child(UiBuilder::new().max_rect(top).layout(Layout::top_down(Align::Min)));
-        let planned = egui::ScrollArea::vertical()
+        let plan = egui::ScrollArea::vertical()
             .id_salt("clip-panel-rows")
             .auto_shrink([false, false])
             .max_height(top.height())
             .show(&mut child, |ui| {
                 self.rows(ui, look);
-                let plan = self.plan();
+                let composed = self.composed();
+                if self.saved.export.format == Format::Video {
+                    self.sound_options(ui, look, composed);
+                    gap(ui);
+                    section_divider(ui, look);
+                }
+
+                let plan = self.export_summary(composed);
                 let settings = self.saved.export;
                 if settings.format == Format::Video {
-                    let bitrate = match &plan {
-                        Some((Job::Video(VideoJob { video: Video::Encode { bitrate, .. }, .. }), _)) => Some(*bitrate),
-                        _ => None,
-                    };
-                    self.more_options(ui, look, bitrate);
+                    self.more_options(ui, look, plan.as_ref().ok().and_then(|plan| plan.bitrate));
                     if self.saved.export != settings {
-                        return self.plan();
+                        return self.export_summary(composed);
                     }
                 }
 
                 plan
             }).inner;
-        let mut lines = None;
-        if self.composed() {
-            self.project_estimate(ui, look, est);
-        } else if let (Some((job, why)), Some(src)) = (&planned, self.source()) {
-            let painter = ui.painter();
-            if matches!(job, Job::Video(VideoJob { video: Video::Encode { qp: Some(_), .. }, .. })) {
-                let r = painter.text(est.left_top(), Align2::LEFT_TOP, "size varies", semibold(26.0), p.t1);
-                ui.interact(r, Id::unique("clip-variable-size"), Sense::hover())
-                    .on_hover_text("constant quality uses as many bytes as the footage needs · choose a size limit for a byte budget");
-            } else {
-                let bytes = export::estimate(job, &src);
-                let over = self.saved.export.target_mb.is_some_and(|mb| bytes > mb as u64 * MB)
-                    || matches!(job, Job::Gif(_)) && bytes > GIF_WARN_BYTES;
-                let color = mix(p.t1, p.warn, anim(ui, Id::unique("clip-est-over"), over, 0.3));
-                painter.text(est.left_top(), Align2::LEFT_TOP, format!("≈ {}", export::size_label(bytes)), semibold(26.0), color);
-            }
-            let tracks = src.info.tracks.len();
-            let sub = format!("{} of {} · {}", fmt_short(job.len()), fmt_short(src.info.duration), sound_line(job, tracks));
-            painter.text(est.left_top() + vec2(0.0, EST_H), Align2::LEFT_BOTTOM, sub, sans(12.0), p.t3);
-            if let Job::Video(v) = job {
-                let anew = v.cut_anew();
-                let at = v.pieces.iter().filter(|pc| pc.key > pc.lead).count();
-                lines = Some((why, Cuts { early: v.early(), anew, at, all: anew > 0 && anew >= job.len(), snap: export::snap(&src) }));
-                if v.tracks.iter().any(|track| track.source.is_some() && !v.copies(track)) {
-                    painter.text(pos2(est.left(), est.bottom() - WHY_LINE / 2.0), Align2::LEFT_CENTER,
-                        "sound re-encoded", sans(12.0), p.t3);
-                }
+
+        ui.painter().hline(summary.x_range(), summary.top() - 12.0, Stroke::new(1.0, p.line2));
+        let mut footer = ui.new_child(UiBuilder::new().max_rect(summary).layout(Layout::top_down(Align::Max)));
+        footer.shrink_clip_rect(summary);
+        footer.spacing_mut().item_spacing = vec2(5.0, 2.0);
+        self.draw_summary(&mut footer, look, plan);
+        let measured = footer.min_rect().height();
+        if (measured - reserved).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(height, measured));
+            ui.ctx().request_discard("export summary changed height");
+            if !ui.ctx().will_discard() {
+                ui.ctx().request_repaint();
             }
         }
-        if let Some((why, cuts)) = lines {
-            let area = Rect::from_min_max(est.left_top() + vec2(0.0, EST_H + WHY_GAP), est.right_bottom());
-            self.why_line(ui, look, area, why, cuts);
-        }
-        self.save_button(ui, look, save_row, gif);
+
+        self.save_button(ui, look, save, self.saved.export.format == Format::Gif);
     }
 
-    /// Whether the video is copied as recorded or made anew, and why, each reason a click away
-    /// from undone; under a copy, how much of it is encoded again at the cuts, or how much earlier
-    /// than the trim it starts.
-    fn why_line(&mut self, ui: &mut Ui, look: &Look, area: Rect, why: &[Reencode], cuts: Cuts) {
-        let p = look.p;
-        // a changed line fades in rather than snapping
-        let state = (cuts.early > self.frame_len(), cuts.anew > 0, cuts.all);
-        let key = Id::unique("clip-why").with(format!("{why:?}")).with(state);
-        let since = ui.ctx().data_mut(|d| {
-            let at = d.get_temp_mut_or_insert_with(Id::unique("clip-why-at"), || (key, self.now));
-            if at.0 != key {
-                *at = (key, self.now);
-            }
-            self.now - at.1
-        });
-        let fade = ease((since / 0.2).min(1.0) as f32);
-        if fade < 1.0 {
-            ui.ctx().request_repaint();
-        }
-        let mut painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-        painter.set_opacity(fade);
-        let line = |k: usize| area.top() + WHY_LINE * (k as f32 + 0.5);
-        let font = sans(12.0);
-        if why.is_empty() && cuts.all {
-            let x = painter.text(pos2(area.left(), line(0)), Align2::LEFT_CENTER, "re-encodes ·", font.clone(), p.t3).right() + 5.0;
-            let r = painter.text(pos2(x, line(0)), Align2::LEFT_CENTER, "no keyframe inside the cut", font, p.t2);
-            ui.interact(r, Id::unique("clip-no-key"), Sense::hover())
-                .on_hover_text("only frames from a keyframe on can be copied, and none falls inside this cut");
-            return;
-        }
-        if why.is_empty() {
-            let (x, y) = (area.left(), line(0));
-            let check = vec![pos2(x + 1.0, y), pos2(x + 4.5, y + 3.5), pos2(x + 11.0, y - 3.5)];
-            painter.add(Shape::line(check, Stroke::new(1.6, p.acc)));
-            let word = painter.text(pos2(x + 17.0, y), Align2::LEFT_CENTER, "lossless", font.clone(), p.t1);
-            let (rest, tip) = if cuts.anew > 0 {
-                let s = if cuts.at > 1 { "s" } else { "" };
-                let rest = format!("· {} re-encoded at the cut{s}", secs(cuts.anew));
-                (rest, "copied as recorded, frame for frame, but for the few from each cut to the next keyframe")
-            } else {
-                ("· no re-encode".to_string(), "the video is copied as recorded, frame for frame")
-            };
-            painter.text(pos2(word.right() + 5.0, y), Align2::LEFT_CENTER, rest, font.clone(), p.t3);
-            ui.interact(word.union(Rect::from_center_size(pos2(x + 6.0, y), vec2(12.0, 12.0))), Id::unique("clip-lossless"), Sense::hover())
-                .on_hover_text(tip);
-            if cuts.early > self.frame_len() {
-                let (text, tip) = match cuts.snap.map(snap_label) {
-                    Some(why) => (
-                        format!("starts {} early: {why}", secs(cuts.early)),
-                        format!("{why}, so a copy can't start on any frame: it starts on the keyframe just before your trim start"),
-                    ),
-                    None => (
-                        format!("starts {} early, on a keyframe", secs(cuts.early)),
-                        "a copy can only start on a keyframe: the one just before your trim start".to_string(),
-                    ),
-                };
-                let r = painter.text(pos2(x, line(1)), Align2::LEFT_CENTER, text, font, p.t3);
-                ui.interact(r, Id::unique("clip-early"), Sense::hover()).on_hover_text(tip);
-            }
-            return;
-        }
-        let mut x = painter.text(pos2(area.left(), line(0)), Align2::LEFT_CENTER, "re-encodes ·", font.clone(), p.t3).right() + 5.0;
-        let mut row = 0;
-        let mut undo = None;
-        let shown: Vec<Reencode> = why.iter().copied().filter(|r| *r != Reencode::Gif).collect();
-        for (i, &r) in shown.iter().enumerate() {
-            let last = i + 1 == shown.len();
-            let text = if last { why_label(r) } else { format!("{},", why_label(r)) };
-            let g = painter.layout_no_wrap(text, font.clone(), p.t2);
-            if x + g.size().x > area.right() && row == 0 {
-                (row, x) = (1, area.left());
-            }
-            let y = line(row);
-            let r_text = Rect::from_min_size(pos2(x, y - g.size().y / 2.0), g.size());
-            let color = match undo_label(r) {
-                Some(action) => {
-                    let tip = if shown.len() == 1 { format!("{action}: lossless again") } else { action.to_string() };
-                    let resp = ui
-                        .interact(r_text.expand2(vec2(2.0, 2.0)), Id::unique(("clip-why-item", i)), Sense::click())
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(tip);
-                    resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, action));
-                    let h = anim(ui, resp.id.with("hov"), resp.hovered(), 0.1);
-                    let underline = r_text.left()..=r_text.right() - if last { 0.0 } else { 3.0 };
-                    painter.hline(underline, r_text.bottom() + 1.0, Stroke::new(1.0, mix(p.line2, p.t2, h)));
-                    if resp.clicked() {
-                        undo = Some(r);
-                    }
-                    mix(p.t2, p.t1, h)
-                }
-                None => p.t3,
-            };
-            painter.galley(r_text.min, g, color);
-            x = r_text.right() + 5.0;
-        }
-        if let Some(r) = undo {
-            self.undo_reencode(r);
-        }
-    }
-
-    /// Takes back the one choice that makes the picture be made anew.
-    fn undo_reencode(&mut self, r: Reencode) {
+    fn set_format(&mut self, format: Format) {
         let s = &mut self.saved.export;
-        match r {
-            Reencode::Clicks => {
-                self.change(|e| e.clicks.as_mut().map(|c| c.shown = false).is_some());
-            }
-            Reencode::Keys => {
-                self.change(|e| e.keys.as_mut().map(|k| k.shown = false).is_some());
-            }
-            Reencode::Crop => {
-                self.cropping = None;
-                self.change(|e| e.crop.take().is_some());
-            }
-            Reencode::Speed => {
-                self.reset_piece_speeds();
-            }
-            Reencode::Height(_) => s.height = None,
-            Reencode::Fps(_) => s.fps = None,
-            Reencode::Compress => s.set_compress(None),
-            Reencode::Bitrate => {
-                s.set_kbps(None);
-                self.custom_mbps.clear();
-            }
-            Reencode::Codec(_) => s.codec = CodecChoice::Same,
-            Reencode::Size(_) => {
-                s.set_target(None);
-                self.custom_mb.clear();
-            }
-            Reencode::Gif | Reencode::Fade | Reencode::Unindexed => {}
+        if s.format == format {
+            return;
         }
+
+        let other = &mut self.other_size;
+        std::mem::swap(&mut s.height, &mut other.height);
+        std::mem::swap(&mut s.target_mb, &mut other.target_mb);
+        std::mem::swap(&mut s.compress, &mut other.compress);
+        std::mem::swap(&mut s.kbps, &mut other.kbps);
+        std::mem::swap(&mut self.custom_mb, &mut other.custom_mb);
+        std::mem::swap(&mut self.custom_mbps, &mut other.custom_mbps);
+        s.format = format;
     }
 
-    fn rows(&mut self, ui: &mut Ui, look: &Look) {
-        let p = look.p;
-        let Some(info) = self.info() else { return };
-        let project = self.project.as_ref().filter(|_| self.multi());
-        let (info, crop) = project.map_or((info, self.edit.crop), |state| state.output_picture(&self.edit));
-        let (size, src_fps) = (info.size, info.fps);
-        let unmuted = project.map_or_else(
-            || self.edit.lanes.iter().filter(|lane| !lane.muted && lane.source.is_some()).count(),
-            |state| state.output_sound_choices(&self.edit),
-        );
-        let show_sound = unmuted > 0 || (project.is_none() && self.edit.lanes.iter().any(|lane| !lane.muted));
+    fn size_goal(&mut self, ui: &mut Ui, look: &Look) {
         let width = ui.available_width();
-        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-        ui.label(RichText::new("export").font(semibold(15.0)).color(p.t1));
-        gap(ui);
-
-        section(ui, look, Section::Output);
         let s = &mut self.saved.export;
-        let formats = [(Format::Video, "video"), (Format::Gif, "gif")];
-        widgets::segmented(ui, look, &mut s.format, &formats, Some(width));
-        gap(ui);
         let video = s.format == Format::Video;
+        if video && let Some(kbps) = s.kbps {
+            let rate = f64::from(kbps) / 1000.0;
+            label(ui, look, &format!("size goal · manual · {rate} Mbps"));
+        } else {
+            label(ui, look, "size goal");
+        }
 
-        label(ui, look, "size");
         let (custom, custom_mbps) = (&mut self.custom_mb, &mut self.custom_mbps);
         let compressing = video && s.compress.is_some();
         let limited = s.target_mb.is_some() || !custom.is_empty();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            if pill(ui, look, "original", !limited && !compressing).clicked() {
+            let default = if video { "prefer source" } else { "auto" };
+            if pill_padded(ui, look, default, !limited && !compressing && (!video || s.kbps.is_none()), 16.0).clicked() {
                 s.set_target(None);
                 s.set_compress(None);
                 custom.clear();
@@ -463,7 +255,7 @@ impl ClipApp {
                 custom_mbps.clear();
             }
             if video
-                && pill(ui, look, "compress", compressing)
+                && pill_padded(ui, look, "compress", compressing, 16.0)
                     .on_hover_text(if cfg!(target_os = "macos") {
                         "re-encodes at a lower target bitrate. stronger compression uses fewer bits"
                     } else {
@@ -476,7 +268,7 @@ impl ClipApp {
                 custom.clear();
                 custom_mbps.clear();
             }
-            if pill(ui, look, "size limit", limited).clicked() && !limited {
+            if pill_padded(ui, look, "size limit", limited, 16.0).clicked() && !limited {
                 s.set_target(Some(25));
                 custom_mbps.clear();
             }
@@ -491,7 +283,8 @@ impl ClipApp {
                         custom_mbps.clear();
                     }
                 }
-                let resp = pill_field(ui, look, custom, "… MB", "size limit in MB", 48.0, false)
+                let warn = !custom.is_empty() && s.target_mb.is_none();
+                let resp = pill_field(ui, look, custom, "… MB", "size limit in MB", 48.0, warn)
                     .on_hover_text("your own limit in MB");
                 if resp.changed() {
                     custom.retain(|c| c.is_ascii_digit());
@@ -502,17 +295,36 @@ impl ClipApp {
                 }
             });
         }
-        if compressing && let Some(level) = &mut s.compress {
+        if video && let Some(level) = &mut s.compress {
             gap(ui);
             label(ui, look, "compression");
             let levels = [(Compress::Light, "light"), (Compress::Medium, "medium"), (Compress::Strong, "strong")];
             widgets::segmented(ui, look, level, &levels, Some(width))
                 .on_hover_text("stronger is smaller and loses a little more detail in busy scenes");
         }
+    }
+
+    fn rows(&mut self, ui: &mut Ui, look: &Look) {
+        let p = look.p;
+        let width = ui.available_width();
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        ui.label(RichText::new("export").font(semibold(15.0)).color(p.t1));
+        section(ui, look, Section::Output);
+        let mut format = self.saved.export.format;
+        let formats = [(Format::Video, "video"), (Format::Gif, "gif")];
+        widgets::segmented(ui, look, &mut format, &formats, Some(width));
+        self.set_format(format);
+        ui.add_space(2.0);
+        self.size_goal(ui, look);
         gap(ui);
         section_divider(ui, look);
         section(ui, look, Section::Picture);
 
+        let Some(info) = self.info() else { return };
+        let project = self.project.as_ref().filter(|_| self.multi());
+        let (info, crop) = project.map_or((info, self.edit.crop), |state| state.output_picture(&self.edit));
+        let (size, src_fps) = (info.size, info.fps);
+        let s = &mut self.saved.export;
         let crop = crop.filter(|c| !c.is_full(size)).map(|c| c.even(size));
         let base = export::base_size(size, crop);
         let labels = |h: Option<u32>| {
@@ -521,7 +333,7 @@ impl ClipApp {
         };
         let heights = export::heights(base);
         let chosen = s.height.filter(|h| heights.contains(h));
-        let mut items = vec![format!("{} (original)", labels(None))];
+        let mut items = vec![format!("{} (source)", labels(None))];
         items.extend(heights.iter().map(|&h| labels(Some(h))));
         let current = match chosen {
             Some(h) => labels(Some(h)),
@@ -542,7 +354,7 @@ impl ClipApp {
         } else {
             let rates = export::frame_rates(src_fps);
             if !rates.is_empty() {
-                let original = format!("{} (original)", fps_label(src_fps));
+                let original = format!("{} (source)", fps_label(src_fps));
                 let mut items = vec![original.clone()];
                 items.extend(rates.iter().map(|&f| format!("{f} fps")));
                 let rows: Vec<(&str, &str)> = items.iter().map(|i| (i.as_str(), "")).collect();
@@ -557,18 +369,54 @@ impl ClipApp {
                 }
             }
         }
-        if video && show_sound {
-            gap(ui);
-            section_divider(ui, look);
-            section(ui, look, Section::Sound);
-            if unmuted > 1 {
-                let modes = [(false, "separate"), (true, "mix down")];
-                widgets::segmented(ui, look, &mut s.combine, &modes, Some(width))
-                    .on_hover_text("mix down puts the sound in one track, for players that only play the first one");
-            } else {
-                label(ui, look, "no mix needed");
-            }
+    }
+
+    fn sound_options(&mut self, ui: &mut Ui, look: &Look, composed: bool) {
+        let Some(info) = self.info() else { return };
+        let (names, empty) = if let Some(state) = self.project.as_ref().filter(|_| composed) {
+            (state.output_sound_choices(&self.edit), 0)
+        } else {
+            let lanes = self.edit.lanes.iter().filter(|lane| !lane.muted);
+            let empty = lanes.clone().filter(|lane| lane.source.is_none()).count();
+            let names = lanes.filter(|lane| lane.source.is_some()).map(|lane| lane.name(&info.tracks)).collect();
+
+            (names, empty)
+        };
+
+        if names.is_empty() && empty == 0 {
+            return;
         }
+
+        gap(ui);
+        section_divider(ui, look);
+        section(ui, look, Section::Sound);
+        let mut combine = self.saved.export.combine;
+        if names.len() > 1 {
+            let modes = [(false, "separate"), (true, "mix down")];
+            let width = ui.available_width();
+            widgets::segmented(ui, look, &mut combine, &modes, Some(width))
+                .on_hover_text("mix down puts the sound in one track, for players that only play the first one");
+        }
+        let count = if combine && names.len() > 1 { 1 } else { names.len() } + empty;
+        let mut summary = names.join(" + ");
+        if empty > 0 {
+            if !summary.is_empty() {
+                summary.push_str(" + ");
+            }
+            summary.push_str(&format!("{empty} empty"));
+        }
+        let tracks = if count == 1 { "track" } else { "tracks" };
+        ui.horizontal(|ui| {
+            let count = format!("· {count} {tracks}");
+            let count = ui.painter().layout_no_wrap(count, sans(12.0), look.p.t3);
+            let space = ui.available_width() - count.size().x - ui.spacing().item_spacing.x;
+            ui.allocate_ui(vec2(space, 18.0), |ui| {
+                let names = RichText::new(summary).font(sans(12.0)).color(look.p.t3);
+                ui.add(egui::Label::new(names).truncate());
+            });
+            ui.label(count);
+        });
+        self.saved.export.combine = combine;
     }
 
     /// The advanced encoding disclosure: bitrate and codec, sliding open under its header.

@@ -257,17 +257,17 @@ impl Harness {
 #[test]
 fn the_export_panel_shows_only_the_rows_that_apply() {
     let mut h = Harness::new(3);
-    for row in ["export", "output", "size", "picture", "resolution", "original", "size limit", "1080p (original)", "save"] {
+    for row in ["export", "output", "size goal", "picture", "resolution", "prefer source", "size limit", "1080p (source)", "save"] {
         assert!(h.has(row), "{row}");
     }
     assert!(h.has("separate") && h.has("mix down") && !h.has("≤ 10 MB"));
-    assert!(h.has("frame rate") && h.has("60 fps (original)") && !h.has("reset"));
+    assert!(h.has("frame rate") && h.has("60 fps (source)") && !h.has("reset"));
     assert!(h.has("advanced encoding") && !h.has("bitrate") && !h.has("codec"));
     assert!(h.has("1920×1080 · 60 fps · 0:42 · 3 sound tracks"));
     assert!(h.has("drag the red edges to trim · ") && h.has("all keys"));
-    assert_eq!(h.starts("0:42 of").as_deref(), Some("0:42 of 0:42 · 3 sound tracks"));
+    assert!(h.has("0:42 · mp4") && h.has("copy · 3 tracks"));
     assert!(h.texts.iter().all(|(t, _)| !t.contains("instantly")));
-    assert!(h.has("re-encodes ·") && h.has("can't copy this file"), "no sample index to copy by");
+    assert!(h.has("full re-encode") && h.has("can't copy this file"), "no sample index to copy by");
 
     h.app.set_muted(1, true);
     h.settle();
@@ -276,33 +276,122 @@ fn the_export_panel_shows_only_the_rows_that_apply() {
     h.app.set_muted(2, true);
     h.settle();
     assert!(!h.has("mix down"));
-    assert_eq!(h.starts("0:42 of").as_deref(), Some("0:42 of 0:42 · 1 sound track"));
+    assert!(h.has("copy · 1 track"));
     assert_eq!(h.muted(), [false, true, true]);
     h.click(h.at("mute all"));
     assert_eq!(h.muted(), [true, true, true]);
-    assert_eq!(h.starts("0:42 of").as_deref(), Some("0:42 of 0:42 · no sound"));
+    assert!(h.has("none") && !h.has("sound"));
     h.click(h.at("unmute all"));
     assert_eq!(h.muted(), [false, false, false]);
 
     h.click(h.at("gif"));
     assert_eq!(h.app.saved.export.format, Format::Gif);
     assert!(h.has("frame rate") && h.has("15 fps") && h.has("save gif"));
-    assert!(!h.has("advanced encoding") && !h.has("60 fps (original)"));
+    assert!(!h.has("advanced encoding") && !h.has("60 fps (source)"));
     assert!(!h.has("mix down"));
-    assert_eq!(h.starts("0:42 of").as_deref(), Some("0:42 of 0:42 · no sound (gif)"));
+    assert!(h.has("0:42 · gif") && h.has("none · gif"));
+    assert!(h.has("auto") && !h.has("compress") && !h.has("prefer source"));
 
     h.app.edit.crop = Some(Crop { x: 0, y: 0, w: 1280, h: 720 });
     h.settle();
-    assert!(!h.has("reset") && h.has("1280×720 (original)"));
+    assert!(!h.has("reset") && h.has("1280×720 (source)"));
     h.key(Key::C, true);
     h.settle();
     h.click(h.at("reset"));
     assert_eq!(h.app.edit.crop, None);
-    assert!(!h.has("reset") && h.has("1080p (original)"));
+    assert!(!h.has("reset") && h.has("1080p (source)"));
 
     h.click(h.at("size limit"));
     h.click(h.at("≤ 25 MB"));
     assert_eq!(h.app.saved.export.target_mb, Some(25));
+}
+
+#[test]
+fn export_sound_lists_unmuted_tracks_and_counts_the_mix() {
+    let mut h = Harness::new(2);
+
+    assert!(h.has("desktop + spotifast.exe") && h.has("· 2 tracks"));
+    assert!(h.at("mix down").y < h.at("desktop + spotifast.exe").y);
+    assert!(h.at("desktop + spotifast.exe").y < h.at("advanced encoding").y);
+
+    h.click(h.at("mix down"));
+
+    assert!(h.app.saved.export.combine);
+    assert!(h.has("desktop + spotifast.exe") && h.has("· 1 track"));
+
+    h.app.set_muted(1, true);
+    h.settle();
+
+    assert!(!h.has("mix down") && h.has("· 1 track"));
+    assert!(!h.has("desktop + spotifast.exe"));
+}
+
+#[test]
+fn export_sound_keeps_duplicate_and_empty_tracks_after_splitting_one_recording() {
+    let mut h = Harness::new(2);
+    h.app.edit.lanes[1].name = Some("desktop".into());
+    h.app.strip_single = true;
+    h.settle();
+    h.click(h.at(tracks::ADD_EMPTY));
+    h.app.pos = 10 * SECOND;
+    h.key(Key::S, true);
+    h.key(Key::S, false);
+    h.settle();
+
+    assert!(h.app.one_edit().is_some());
+    assert!(h.has("mix down") && h.has("· 3 tracks"));
+
+    h.click(h.at("mix down"));
+
+    assert!(h.has("· 2 tracks"));
+}
+
+#[test]
+fn export_sound_skips_empty_clips_in_a_project() {
+    let mut h = Harness::new(1);
+    h.add_video("second.mp4", 10, 2);
+    let state = h.app.project.as_ref().unwrap();
+    let mut edit = h.app.edit.clone();
+    edit.range.end = edit.range.start;
+
+    let names = state.output_sound_choices(&edit);
+
+    assert_eq!(names, ["desktop"]);
+}
+
+#[test]
+fn switching_formats_keeps_each_size_goal_and_resolution() {
+    let mut h = Harness::new(1);
+    h.click(h.at("compress"));
+    h.click(h.at("strong"));
+    h.click(h.at("1080p (source)"));
+    h.click(h.at("720p"));
+    h.click(h.at("gif"));
+
+    assert!(h.has("auto") && h.has("1080p (source)"));
+    assert_eq!(h.app.saved.export.compress, None);
+
+    h.click(h.at("size limit"));
+    h.click(h.at("… MB"));
+    h.frame(vec![Event::Text("12".into())]);
+    h.settle();
+    h.click(h.at("video"));
+
+    assert_eq!(h.app.saved.export.compress, Some(export::Compress::Strong));
+    assert_eq!(h.app.saved.export.height, Some(720));
+    assert_eq!(h.app.saved.export.target_mb, None);
+    assert!(h.app.custom_mb.is_empty());
+
+    h.click(h.at("gif"));
+
+    assert_eq!(h.app.saved.export.target_mb, Some(12));
+    assert_eq!(h.app.custom_mb, "12");
+    assert_eq!(h.app.saved.export.height, None);
+
+    h.click(h.at("auto"));
+
+    assert_eq!(h.app.saved.export.target_mb, None);
+    assert!(h.app.custom_mb.is_empty());
 }
 
 #[test]
@@ -315,8 +404,8 @@ fn size_pills_raise_lowercase_labels_one_pixel_and_keep_unit_labels_centered() {
             .find(|(r, _)| r.contains(at) && (r.height() - 26.0).abs() < 0.5)
             .expect("size pill").0.center().y
     };
-    for label in ["original", "compress", "size limit"] {
-        assert_eq!(h.rect_of(label).top(), h.rect_of("original").top());
+    for label in ["prefer source", "compress", "size limit"] {
+        assert_eq!(h.rect_of(label).top(), h.rect_of("prefer source").top());
         assert!((h.at(label).y - (center(label) - 1.0)).abs() <= 0.5);
     }
     assert!((h.at("≤ 25 MB").y - center("≤ 25 MB")).abs() <= 0.5);
@@ -342,13 +431,16 @@ fn more_options_hold_bitrate_and_codec_and_a_bitrate_replaces_the_size_limit() {
     h.click(h.at("size limit"));
     h.click(h.at("≤ 10 MB"));
     assert_eq!(h.app.saved.export.target_mb, Some(10));
-    assert!(h.starts("· ").is_some_and(|t| t.ends_with(" Mbps")), "the size limit's bitrate shows next to auto");
+    assert!(h.texts.iter().any(|(t, _)| t.starts_with("· ") && t.ends_with(" Mbps")), "the size limit's bitrate shows next to auto");
 
+    h.wheel(h.at("advanced encoding"), -4.0);
+    h.settle();
     h.click(h.at("… Mbps"));
     h.frame(vec![Event::Text("3".into())]);
     h.settle();
     assert_eq!((h.app.saved.export.kbps, h.app.saved.export.target_mb), (Some(3000), None));
-    assert!(h.starts("· ").is_none());
+    assert!(h.has("size goal · manual · 3 Mbps"));
+    assert!(!h.texts.iter().any(|(t, _)| t.starts_with("· ") && t.ends_with(" Mbps")));
     assert_eq!(h.starts("≈ ").as_deref(), Some("≈ 18 MB"));
 
     h.click(h.at("size limit"));
@@ -356,6 +448,8 @@ fn more_options_hold_bitrate_and_codec_and_a_bitrate_replaces_the_size_limit() {
     assert_eq!((h.app.saved.export.kbps, h.app.saved.export.target_mb), (None, Some(25)));
     assert!(h.app.custom_mbps.is_empty());
 
+    h.wheel(h.at("advanced encoding"), -4.0);
+    h.settle();
     h.click(h.at("… Mbps"));
     h.frame(vec![Event::Text("999".into())]);
     h.settle();
@@ -378,10 +472,10 @@ fn a_single_track_and_no_track_read_naturally() {
     let h = Harness::new(1);
     assert!(h.has("1920×1080 · 60 fps · 0:42 · 1 sound track"));
     assert!(!h.has("combine sound into one track"));
-    assert_eq!(h.starts("0:42 of").as_deref(), Some("0:42 of 0:42 · with sound"));
+    assert!(h.has("0:42 · mp4") && h.has("copy · 1 track"));
     let h = Harness::new(0);
     assert!(!h.has("sound · muted tracks won't be in the file"));
-    assert_eq!(h.starts("0:42 of").as_deref(), Some("0:42 of 0:42 · no sound"));
+    assert!(h.has("0:42 · mp4") && h.has("none"));
 }
 
 #[test]
@@ -428,7 +522,7 @@ fn crop_mode_opens_with_c_and_leaves_with_enter() {
     h.key(Key::Enter, true);
     h.settle();
     assert!(h.app.cropping.is_none());
-    assert!(h.has("1080×1080 (original)") && !h.has("reset"));
+    assert!(h.has("1080×1080 (source)") && !h.has("reset"));
     assert!(h.app.undo.undo(&mut h.app.edit));
     h.key(Key::C, true);
     h.key(Key::Escape, true);
@@ -949,7 +1043,7 @@ fn tracks_get_added_moved_deleted_renamed_and_undone_from_the_lanes() {
     assert_eq!(h.lanes(), ["music", "empty"]);
     let Some(Job::Video(v)) = h.app.job() else { panic!() };
     assert_eq!(v.tracks.iter().map(|t| (t.source, t.name.as_str())).collect::<Vec<_>>(), [(Some(1), "music"), (None, "empty")]);
-    assert_eq!(h.starts("0:42 of").as_deref(), Some("0:42 of 0:42 · 2 sound tracks"));
+    assert!(h.has("copy · 1 track") && h.has("+ 1 empty track"));
 
     let back: [&[&str]; 5] = [
         &["empty", "music"],
@@ -1469,7 +1563,9 @@ fn another_file_opens_in_place_and_unsaved_edits_stay_a_click_away() {
     assert!(h.app.toast.is_none() && h.app.previous.is_none(), "the start screen had nothing to keep");
 
     h.app.change(|e| e.add_marker(SECOND, 1));
+    h.app.saved.export.exact_start = true;
     h.app.swap_in(&ctx, file("b.mp4", 2), None);
+    assert!(!h.app.saved.export.exact_start);
     h.settle();
     assert!(h.has("b.mp4") && h.has("a.mp4: edits kept · ") && h.has("back"));
     assert_eq!(h.app.edit.lanes.len(), 2, "b.mp4's own timeline");
@@ -1583,9 +1679,9 @@ fn the_saved_export_remains_shareable_after_idle_and_is_scoped_to_the_open_clip(
 }
 
 #[test]
-fn the_panel_says_when_the_export_is_lossless_and_why_not() {
+fn the_panel_distinguishes_whole_file_copy_remux_and_full_encode() {
     let mut h = Harness::opened(info(1, None, None), Some(index(1)));
-    assert!(h.has("lossless") && h.has("· no re-encode"));
+    assert!(h.has("copy · whole file") && h.has("copy · 1 track"));
     assert!(h.starts("starts ").is_none(), "the whole file starts on its first keyframe");
     let frame = h.app.frame_len();
     h.app.change(|e| {
@@ -1593,14 +1689,21 @@ fn the_panel_says_when_the_export_is_lossless_and_why_not() {
         true
     });
     h.settle();
-    assert!(h.has("starts 1.0 s early: its encoding can't be matched"));
+    assert!(h.has("starts 1.0 s early at the prior keyframe"));
+    assert!(h.has("0:40 · mp4") && h.has("copy · remux"));
+    h.click(h.at("re-encode for an exact start"));
+    assert!(h.app.saved.export.exact_start);
+    assert!(h.has("full re-encode") && h.has("0:39 · mp4"));
+    assert!(h.has("copy · 1 track") && h.starts("starts ").is_none());
+    h.click(h.at("allow early start"));
+    assert!(!h.app.saved.export.exact_start && h.has("copy · remux"));
 
     h.app.saved.export.height = Some(720);
     h.settle();
-    assert!(h.has("re-encodes ·") && !h.has("lossless"));
+    assert!(h.has("full re-encode") && !h.has("copy · remux"));
     h.click(h.at_last("720p"));
     assert_eq!(h.app.saved.export.height, None);
-    assert!(h.has("lossless"));
+    assert!(h.has("copy · remux"));
 
     h.app.saved.export.fps = Some(30);
     h.app.change(|e| {
@@ -1608,15 +1711,15 @@ fn the_panel_says_when_the_export_is_lossless_and_why_not() {
         true
     });
     h.settle();
-    assert!(h.has("cropped,") && h.has("30 fps"));
-    h.click(h.at_last("cropped,"));
-    assert!(h.app.edit.crop.is_none() && h.has("30 fps") && !h.has("cropped,"));
+    assert!(h.has("cropped") && h.has("30 fps"));
+    h.click(h.at_last("cropped"));
+    assert!(h.app.edit.crop.is_none() && h.has("30 fps") && !h.has("cropped"));
     h.click(h.at_last("30 fps"));
-    assert!(h.app.saved.export.fps.is_none() && h.has("lossless"));
+    assert!(h.app.saved.export.fps.is_none() && h.has("copy · remux"));
 }
 
 #[test]
-fn a_cut_off_a_keyframe_stays_lossless_but_for_its_start() {
+fn a_smart_cut_shows_both_durations_and_exact_audio() {
     let mut h = Harness::opened(Info { snap: None, ..info(1, None, None) }, Some(index(1)));
     fn cut(h: &mut Harness, start: i64, end: i64) {
         let frame = h.app.frame_len();
@@ -1628,12 +1731,45 @@ fn a_cut_off_a_keyframe_stays_lossless_but_for_its_start() {
         h.settle();
     }
     cut(&mut h, 36 * SECOND / 10, 20 * SECOND);
-    assert!(h.has("lossless") && h.has("· 0.4 s re-encoded at the cut"), "the next keyframe is at 4 s");
+    assert!(h.has("smart cut") && h.has("0.4 s re-encoded · 16.0 s copied"), "the next keyframe is at 4 s");
     assert!(h.starts("starts ").is_none(), "it starts on the frame");
+    assert!(h.has("0:16.4 · mp4") && h.has("re-encode · exact cut"));
     cut(&mut h, 4 * SECOND, 20 * SECOND);
-    assert!(h.has("lossless") && h.has("· no re-encode"));
+    assert!(h.has("copy · remux") && h.has("copy · 1 track"));
     cut(&mut h, 9 * SECOND / 2, 11 * SECOND / 2);
-    assert!(h.has("re-encodes ·") && h.has("no keyframe inside the cut") && !h.has("lossless"));
+    assert!(h.has("full re-encode") && h.has("no keyframe inside the cut") && !h.has("smart cut"));
+}
+
+#[test]
+fn audio_edits_do_not_force_a_video_encode() {
+    let mut h = Harness::opened(info(2, None, None), Some(index(2)));
+    h.click(h.at("mix down"));
+    assert!(h.has("copy · remux") && h.has("re-encode · mix down"));
+    h.click(h.at("keep tracks separate"));
+    assert!(!h.app.saved.export.combine && h.has("copy · 2 tracks"));
+
+    h.app.change(|edit| edit.set_volume(1, 50));
+    h.settle();
+    assert!(h.has("copy · remux") && h.has("copy 1 · re-encode 1"));
+}
+
+#[test]
+fn the_summary_reacts_to_the_size_limit_and_gif_format() {
+    let mut h = Harness::opened(info(1, None, None), Some(index(1)));
+    h.app.saved.export.set_target(Some(200));
+    h.settle();
+    assert!(h.has("already fits under 200 MB") && h.has("copy · whole file"));
+
+    h.app.saved.export.set_target(Some(10));
+    h.settle();
+    assert!(h.has("full re-encode") && h.starts("already fits").is_none());
+    h.click(h.at_last("≤ 10 MB"));
+    assert!(h.app.saved.export.target_mb.is_none() && h.has("copy · whole file"));
+
+    h.click(h.at("gif"));
+    assert!(h.has("none · gif") && h.has("full re-encode"));
+    h.click(h.at("switch to video"));
+    assert!(h.has("copy · whole file") && h.has("copy · 1 track"));
 }
 
 #[test]
@@ -1641,9 +1777,9 @@ fn drawn_in_clicks_are_the_reason_and_a_click_hides_them() {
     let down = 5 * SECOND;
     let clicks = vec![Click { button: Button::Left, down, up: Some(down + SECOND / 10), x: 10.0, y: 10.0 }];
     let mut h = Harness::opened(info(1, Some(Payload { version: 1, scale: 1.0, clicks }), None), Some(index(1)));
-    assert!(h.has("re-encodes ·") && h.has("clicks drawn in"));
+    assert!(h.has("full re-encode") && h.has("clicks drawn in"));
     h.click(h.at_last("clicks drawn in"));
-    assert!(h.app.edit.clicks.as_ref().is_some_and(|c| !c.shown) && h.has("lossless"));
+    assert!(h.app.edit.clicks.as_ref().is_some_and(|c| !c.shown) && h.has("copy · remux"));
     let without = Harness::opened(info(1, None, None), None);
     assert!(without.has("can't copy this file"), "no sample index, no copy");
 }
@@ -1688,6 +1824,47 @@ impl Harness {
 const FIRST: &str = "glint_2026-10-21_04-36.mp4";
 
 #[test]
+fn a_project_reports_its_own_audio_mix_and_recovers_from_an_unsupported_gif() {
+    let mut h = Harness::new(2);
+    h.add_video("second.mp4", 10, 1);
+    h.click(h.at("mix down"));
+    assert!(h.has("full re-encode") && h.has("re-encode · mix down"));
+    h.click(h.at("keep tracks separate"));
+    assert!(h.has("re-encode · 2 tracks"));
+
+    h.click(h.at("gif"));
+    assert!(h.has("can't save") && h.starts("a gif takes one video").is_some());
+    h.click(h.at("switch to video"));
+    assert!(h.has("0:52 · mp4") && !h.has("can't save"));
+}
+
+#[test]
+fn wrapped_reasons_stay_above_save_and_can_each_be_reversed() {
+    let mut h = Harness::new(2);
+    h.app.saved.export.set_kbps(Some(4_000));
+    h.app.saved.export.height = Some(360);
+    h.app.saved.export.fps = Some(24);
+    h.app.saved.export.combine = true;
+    h.app.change(|edit| {
+        edit.crop = Some(Crop { x: 0, y: 0, w: 960, h: 540 });
+
+        true
+    });
+    h.settle();
+
+    let save = h.app.save_rect;
+    for label in ["cropped", "360p", "24 fps", "custom bitrate", "can't copy this file", "keep tracks separate"] {
+        let point = h.at_last(label);
+        assert!(save.x_range().contains(point.x) && point.y < save.top(), "{label}");
+    }
+    h.click(h.at_last("custom bitrate"));
+    assert_eq!(h.app.saved.export.kbps, None);
+    h.click(h.at_last("cropped"));
+    assert!(h.app.edit.crop.is_none());
+    assert_eq!(h.app.save_rect, save);
+}
+
+#[test]
 fn a_second_video_gets_a_track_and_clips_switch_move_and_undo_in_order() {
     let mut h = Harness::new(2);
     assert!(h.has(tracks::ADD_VIDEO), "the timeline offers another video");
@@ -1698,7 +1875,7 @@ fn a_second_video_gets_a_track_and_clips_switch_move_and_undo_in_order() {
     assert!(h.has("video 1") && h.has("video 2"));
     assert_eq!(h.app.path, PathBuf::from("C:/nowhere/second.mp4"), "the new clip opens in the editor");
     assert_eq!(h.lanes(), ["desktop"]);
-    assert!(h.starts("0:52 · 2 videos").is_some(), "the panel sums both: {:?}", h.starts("0:5"));
+    assert!(h.has("0:52 · mp4") && h.starts("2 videos · ").is_some(), "the panel sums both: {:?}", h.starts("0:5"));
     assert!(h.has("mix down"), "both project tracks can be mixed even with the one-track clip selected");
 
     // clicking the first clip in the strip edits it, its edit as it was
