@@ -1,55 +1,229 @@
 use eframe::egui::{self, CursorIcon, Key, Modifiers, Rect, Stroke, StrokeKind, Ui, pos2};
-use glint_core::clip::edit::snap_to;
-use glint_core::clip::project::Clip;
+use glint_core::clip::edit::{EMPTY_TRACK, snap_to};
+use glint_core::clip::project::{Clip, Project};
 use glint_ui::widgets::Look;
 
-use super::{ClipApp, EDGE_PX, Id, Note, ProjectState, Sense, snapped};
+use super::{
+    ClipApp, Dragging, EDGE_PX, Id, Media, Note, ProjectState, Sense, set_sound_order, snapped,
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum SoundDrag {
-    Move { key: u32, grab: i64 },
-    Trim { key: u32, start: bool },
+    Move {
+        key: u32,
+        grab: i64,
+    },
+    Linked {
+        key: u32,
+        lane: usize,
+        row: usize,
+        grab: i64,
+    },
+    Trim {
+        key: u32,
+        start: bool,
+    },
+}
+
+pub(super) struct SoundDrop {
+    pub(super) clip: Clip,
+    destination: Option<RowMove>,
+}
+
+struct RowMove {
+    lane: usize,
+    to: usize,
+    remove: Option<usize>,
+    name: String,
+}
+
+impl RowMove {
+    fn new(
+        state: &ProjectState,
+        clip: &Clip,
+        lane: usize,
+        rows: &[String],
+        to: usize,
+    ) -> Option<Self> {
+        let project = &state.project;
+        let tracks = |i: usize| state.sources[i].info.tracks.as_slice();
+        let source = tracks(clip.source);
+        let audio = clip.edit.lanes.get(lane)?;
+        let old = audio.name(source);
+        let target = rows.get(to).map(String::as_str);
+        let mut imported = false;
+        if let Some(name) = target {
+            let video = project.clips().any(|(_, c)| {
+                c.edit
+                    .lanes
+                    .iter()
+                    .any(|l| l.source.is_some() && l.name(tracks(c.source)) == name)
+            });
+
+            imported = project
+                .sounds
+                .iter()
+                .any(|c| c.sound_name(tracks) == Some(name));
+            if video || imported && !state.sources[clip.source].info.is_audio_only() {
+                return None;
+            }
+        }
+
+        let shared =
+            project.all_clips().any(|c| {
+                c.edit.lanes.iter().enumerate().any(|(i, l)| {
+                    (c.key != clip.key || i != lane) && l.name(tracks(c.source)) == old
+                })
+            });
+
+        let name = match target {
+            Some(name) if name != EMPTY_TRACK || imported => name.to_string(),
+            _ if !shared => old.to_string(),
+            _ => super::free_sound_name(audio.default_name(source), rows),
+        };
+
+        let remove = if shared {
+            None
+        } else {
+            rows.iter().position(|row| row == old)
+        };
+
+        Some(Self {
+            lane,
+            to,
+            remove,
+            name,
+        })
+    }
+}
+
+impl SoundDrop {
+    pub(super) fn apply(self, project: &mut Project, media: &[Media], rows: &[String]) -> bool {
+        let tracks = |i: usize| media[i].info.tracks.as_slice();
+        let Some(original) = project.all_clips_mut().find(|c| c.key == self.clip.key) else {
+            return false;
+        };
+
+        let mut clip = self.clip;
+        if let Some(row) = &self.destination {
+            clip.edit.rename(row.lane, &row.name, tracks(clip.source));
+        }
+
+        let changed = *original != clip;
+        *original = clip;
+        let Some(RowMove {
+            to, remove, name, ..
+        }) = self.destination
+        else {
+            return changed;
+        };
+
+        let mut order = rows.to_vec();
+        if let Some(target) = order.get_mut(to) {
+            for clip in project.all_clips_mut() {
+                let source = tracks(clip.source);
+                clip.edit
+                    .lanes
+                    .retain(|l| l.source.is_some() || l.name(source) != target.as_str());
+            }
+            *target = name;
+        } else {
+            order.push(name);
+        }
+
+        if let Some(from) = remove {
+            order.remove(from);
+        }
+
+        if !changed && order == rows {
+            return false;
+        }
+
+        set_sound_order(project, tracks, order);
+
+        true
+    }
 }
 
 impl SoundDrag {
+    pub(super) fn along(self, target: Option<usize>) -> Option<Dragging> {
+        let Self::Linked { key, row, grab, .. } = self else {
+            return None;
+        };
+
+        (target == Some(row)).then_some(Dragging {
+            key,
+            grab,
+            moved: true,
+            along: true,
+        })
+    }
+
     pub(super) fn preview(
         self,
         state: &ProjectState,
-        row: Option<&str>,
+        (rows, target): (&[String], Option<usize>),
         time: i64,
         now: i64,
         snap: i64,
         min_len: i64,
-    ) -> Option<(Clip, bool)> {
+    ) -> Option<SoundDrop> {
         let project = &state.project;
-        let key = match self {
-            Self::Move { key, .. } | Self::Trim { key, .. } => key,
-        };
-        let mut clip = project.sound(key)?.clone();
         let tracks = |i: usize| state.sources[i].info.tracks.as_slice();
-        let mut edges = project.edges(None);
-        edges.extend(project.sounds.iter().filter(|c| c.key != key).flat_map(|c| [c.at, c.end()]));
+        let (original, lane) = match self {
+            Self::Move { key, .. } | Self::Trim { key, .. } => (project.sound(key)?, 0),
+            Self::Linked { key, lane, .. } => (project.clip(project.find(key)?)?, lane),
+        };
+
+        let mut clip = original.clone();
+        let mut destination = None;
+        if !matches!(self, Self::Trim { .. }) {
+            let to = target?;
+            let source = tracks(clip.source);
+            let audio = clip.edit.lanes.get(lane)?;
+            if rows.get(to).is_none_or(|name| name != audio.name(source)) {
+                let row = RowMove::new(state, &clip, lane, rows, to)?;
+                clip.edit
+                    .rename(lane, rows.get(to).unwrap_or(&row.name), source);
+                destination = Some(row);
+            }
+        }
+
+        let key = clip.key;
+        let edges = || {
+            let mut edges = project.edges(None);
+            edges.extend(
+                project
+                    .sounds
+                    .iter()
+                    .filter(|c| c.key != key)
+                    .flat_map(|c| [c.at, c.end()]),
+            );
+
+            edges
+        };
+
         match self {
             Self::Move { grab, .. } => {
-                let name = row?;
-                if !project.sounds.iter().any(|c| c.sound_name(tracks) == Some(name)) {
-                    return None;
-                }
-
                 let at = time - grab;
-                clip.at = snapped(at, clip.len(), &edges, snap).unwrap_or(at).max(0);
-                clip.edit.rename(0, name, tracks(clip.source));
+                if at != clip.at {
+                    clip.at = snapped(at, clip.len(), &edges(), snap)
+                        .unwrap_or(at)
+                        .max(0);
+                }
             }
             Self::Trim { start, .. } => {
+                let mut edges = edges();
                 edges.push(now);
                 let to = snap_to(time, edges, snap);
                 clip.trim_sound(start, to, min_len);
             }
+            Self::Linked { .. } => return Some(SoundDrop { clip, destination }),
         }
 
-        let valid = project.sound_fits(&clip, tracks);
-
-        Some((clip, valid))
+        project
+            .sound_fits(&clip, tracks)
+            .then_some(SoundDrop { clip, destination })
     }
 }
 

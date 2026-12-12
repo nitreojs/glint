@@ -526,14 +526,7 @@ impl ClipApp {
             let Some(track) = info.tracks.first() else {
                 return self.toast(Note::Failed("the file has no sound".into()));
             };
-            let rows = self.sound_names();
-            let mut name = track.name.clone();
-            for suffix in 2.. {
-                if !rows.contains(&name) {
-                    break;
-                }
-                name = format!("{} {suffix}", track.name);
-            }
+            let name = free_sound_name(&track.name, &self.sound_names());
             edit.rename(0, &name, &info.tracks);
         }
         let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
@@ -1104,7 +1097,7 @@ impl ClipApp {
                         } else if let Some(row) = rows.iter_mut().find(|row| **row == name) {
                             *row = new;
                         }
-                        set_sound_order(pr, &tracks, rows);
+                        set_sound_order(pr, |i| &tracks[i], rows);
 
                         true
                     });
@@ -1124,7 +1117,7 @@ impl ClipApp {
                 let row = rows.remove(from);
                 rows.insert(to, row);
                 self.change_project(|pr| {
-                    set_sound_order(pr, &tracks, rows);
+                    set_sound_order(pr, |i| &tracks[i], rows);
                     true
                 });
             }
@@ -1890,20 +1883,27 @@ impl ClipApp {
         let overlay_at = (overlays.clicks.then(|| overlay_row(0)), overlays.keys.then(|| overlay_row(usize::from(overlays.clicks))));
         let mut sound_drag = state.sound_drag;
         let mut sound_pick = None;
-        let mut sound_drop = None;
-        let preview = sound_drag.and_then(|drag| {
+        let mut sound_released = false;
+        let new_sound = Rect::from_x_y_ranges(area.x_range(), adds.y_range());
+        let target = pointer.and_then(|pt| {
+            if new_sound.contains(pt) {
+                return Some(sound_count);
+            }
+
+            (0..sound_count).find(|&j| sound_row(j).expand(GAP / 2.0).y_range().contains(pt.y))
+        });
+        let along = sound_drag.and_then(|drag| drag.along(target));
+        let preview = sound_drag.filter(|_| along.is_none()).and_then(|drag| {
             let pt = pointer?;
-            let row = rows.iter().enumerate()
-                .find(|(j, _)| sound_row(*j).expand(GAP / 2.0).y_range().contains(pt.y))
-                .map(|(_, name)| name.as_str());
             let snap = if ctrl { 0 } else { (SNAP_PX as f64 * per_px) as i64 };
 
-            drag.preview(state, row, t_of(pt.x), now_t, snap, min_len)
+            drag.preview(state, (&rows, target), t_of(pt.x), now_t, snap, min_len)
         });
-        let shown_sound = preview.as_ref().filter(|(_, valid)| *valid).map(|(clip, _)| clip);
+        let shown_sound = preview.as_ref().map(|drop| &drop.clip);
         let imported_clips = || state.project.sounds.iter()
             .map(|c| shown_sound.filter(|shown| shown.key == c.key).unwrap_or(c));
-        let sound_clips = || clips.iter().map(|(_, c)| c).chain(imported_clips());
+        let sound_clips = || clips.iter().map(|(_, c)| c).chain(&state.project.sounds)
+            .map(|c| shown_sound.filter(|shown| shown.key == c.key).unwrap_or(c));
         let shown_project = state.shown.as_ref().unwrap_or(&state.project);
         let sound_end = shown_sound.map_or(dur, |clip| dur.max(clip.end()));
         let mut fade_rows = Vec::new();
@@ -1919,7 +1919,7 @@ impl ClipApp {
         // a sound piece clicked (its track, the source time), and one right-clicked
         let mut pick_sound: Option<(usize, i64)> = None;
         let mut piece_act: Option<(u32, usize, i64, Option<i64>)> = None;
-        for (id, c) in clips.iter().map(|(id, c)| (Some(*id), c))
+        for (id, c) in clips.iter().map(|(id, c)| (Some(*id), shown_sound.filter(|shown| shown.key == c.key).unwrap_or(c)))
             .chain(imported_clips().map(|c| (None, c)))
         {
             let info = &state.sources[c.source].info;
@@ -1930,6 +1930,10 @@ impl ClipApp {
             let on = c.key == current;
             for (k, lane) in c.edit.lanes.iter().enumerate() {
                 let Some(j) = rows.iter().position(|n| n == lane.name(&info.tracks)) else { continue };
+                if lane.source.is_none() && target == Some(j) && shown_sound.is_some() {
+                    continue;
+                }
+
                 let r = sound_row(j);
                 let block = Rect::from_min_max(pos2(x_of(c.at), r.top()), pos2(x_of(c.end()).max(x_of(c.at) + 4.0), r.bottom()));
                 let peaks = lane.source.and_then(|track| {
@@ -1974,8 +1978,14 @@ impl ClipApp {
                     if shift && imported {
                         let origin = ctx.input(|i| i.pointer.press_origin()).unwrap_or(pt);
                         sound_drag = Some(SoundDrag::Move { key: c.key, grab: t_of(origin.x) - c.at });
-                    } else if shift {
-                        dragging = Some(Dragging { key: c.key, grab: t_of(pt.x) - c.at, moved: false, along: true });
+                    } else if shift && lane.source.is_some() {
+                        state.focus = false;
+                        sound_drag = Some(SoundDrag::Linked {
+                            key: c.key,
+                            lane: k,
+                            row: j,
+                            grab: t_of(pt.x) - c.at,
+                        });
                     } else {
                         state.scrubbing = true;
                     }
@@ -2074,7 +2084,7 @@ impl ClipApp {
                 }
                 // each stretch of the line (between cuts and piece edges, as in the editor below)
                 // drags up and down, wherever the clip plays it
-                for stretch in stretches(lane, info.duration).into_iter().filter(|_| !imported || !shift) {
+                for stretch in stretches(lane, info.duration).into_iter().filter(|_| !shift) {
                     let (v, muted) = lane.piece_mix(stretch.start);
                     let y = volume_y(r, if muted { 0 } else { v });
                     for &(span, piece) in &played {
@@ -2102,19 +2112,27 @@ impl ClipApp {
                 }
             }
         }
+        let moving_sound = matches!(sound_drag, Some(SoundDrag::Move { .. } | SoundDrag::Linked { .. }));
+        let mut new_ghost = None;
         if let Some(drag) = sound_drag {
             let cursor = match drag {
                 SoundDrag::Trim { key, .. } => {
                     sound_pick = Some(key);
                     CursorIcon::ResizeHorizontal
                 }
-                SoundDrag::Move { .. } => CursorIcon::Grabbing,
+                SoundDrag::Move { .. } | SoundDrag::Linked { .. } => CursorIcon::Grabbing,
             };
-            ctx.set_cursor_icon(if shown_sound.is_some() { cursor } else { CursorIcon::NotAllowed });
+            if matches!(drag, SoundDrag::Linked { .. }) {
+                dragging = along;
+            }
+            ctx.set_cursor_icon(if shown_sound.is_some() || along.is_some() { cursor } else { CursorIcon::NotAllowed });
+            if moving_sound && target == Some(sound_count)
+                && let Some(clip) = shown_sound
+            {
+                new_ghost = Some(Rect::from_x_y_ranges(x_of(clip.at)..=x_of(clip.end()), new_sound.y_range()));
+            }
             if !ctx.input(|i| i.pointer.primary_down()) {
-                if ctx.input(|i| i.pointer.primary_released()) {
-                    sound_drop = shown_sound.cloned();
-                }
+                sound_released = ctx.input(|i| i.pointer.primary_released());
                 sound_drag = None;
             }
         }
@@ -2489,27 +2507,17 @@ impl ClipApp {
             let span = (len + 2 * pad).max(MIN_SPAN);
             state.view = Some(((at - pad).clamp(0, (extent - span).max(0)), span));
         }
-        if sound_pick.is_some() {
+        if sound_pick.is_some() || moving_sound {
             self.select_timeline(None);
             self.click_sel.clear();
             self.key_sel.clear();
         }
-        if let Some(clip) = sound_drop {
+        if sound_released && let Some(drop) = preview {
             self.pause();
-            self.change_with_media(|project, media| {
-                let Some(sound) = project.sounds.iter_mut().find(|c| c.key == clip.key) else { return false };
-                if *sound == clip {
-                    return false;
-                }
-
-                let tracks = |i: usize| media[i].info.tracks.as_slice();
-                if sound.sound_name(tracks) != clip.sound_name(tracks) {
-                    project.sound_order = rows.clone();
-                }
-                *sound = clip;
-
-                true
-            });
+            if self.change_with_media(|project, media| drop.apply(project, media, &rows)) {
+                self.take_project_edit();
+                self.sync_gains();
+            }
         }
         if let Some((i, hidden)) = hide {
             self.change_project(|pr| pr.set_hidden(i, hidden));
@@ -2619,6 +2627,15 @@ impl ClipApp {
             ctx.request_repaint();
         }
         self.strip_buttons(ui, look, &under);
+        if moving_sound {
+            let edge = if new_ghost.is_some() { p.acc } else { p.line3 };
+            lanes.rect_filled(new_sound, 4, p.surf);
+            lanes.extend(Shape::dashed_line(&super::start::outline(new_sound.shrink(0.5), 4.0), Stroke::new(1.2, edge), 7.0, 5.0));
+            lanes.text(new_sound.left_center() + vec2(15.0, 0.0), Align2::LEFT_CENTER, "new sound track", sans(12.0), p.t1);
+            if let Some(ghost) = new_ghost {
+                lanes.rect_stroke(ghost, 4, Stroke::new(1.5, p.acc), StrokeKind::Inside);
+            }
+        }
         self.drag_sound_line(&ctx, look);
     }
 
@@ -3157,9 +3174,25 @@ fn project_state(project: Project, sources: Vec<Media>, current: u32) -> Box<Pro
     })
 }
 
-fn set_sound_order(project: &mut Project, tracks: &[Vec<Track>], rows: Vec<String>) {
+fn free_sound_name(base: &str, rows: &[String]) -> String {
+    let mut name = base.to_string();
+    for suffix in 2.. {
+        if !rows.contains(&name) {
+            break;
+        }
+        name = format!("{base} {suffix}");
+    }
+
+    name
+}
+
+fn set_sound_order<'a>(
+    project: &mut Project,
+    tracks: impl Fn(usize) -> &'a [Track],
+    rows: Vec<String>,
+) {
     for clip in project.tracks.iter_mut().flat_map(|track| &mut track.clips) {
-        let tracks = &tracks[clip.source];
+        let tracks = tracks(clip.source);
         clip.edit.lanes.sort_by_key(|lane| {
             let name = lane.name(tracks);
             rows.iter().position(|row| row == name).unwrap_or(usize::MAX)

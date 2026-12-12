@@ -385,6 +385,128 @@ fn imported_sound_moves_to_a_different_sound_row_without_covering_a_clip() {
     assert_eq!(sounds(&h), before);
 }
 
+fn move_sound_to(h: &mut Harness, index: usize, row: &str) {
+    let from = block(h, index).right_center() - vec2(30.0, -5.0);
+    h.shift_drag(from, pos2(from.x, h.at(row).y));
+}
+
+#[test]
+fn moving_a_merged_sound_to_an_empty_row_replaces_every_placeholder_in_one_step() {
+    let mut h = Harness::new(1);
+    h.add_video("second.mp4", 10, 1);
+    added(&mut h, "bell", 0);
+    added(&mut h, "music", 10 * SECOND);
+    let music = sounds(&h)[1].clone();
+
+    move_sound_to(&mut h, 1, "bell");
+    h.click(h.at("+ add empty track"));
+    h.drag(h.at("empty"), h.at("desktop"));
+    let before = h.app.project.as_ref().unwrap().project_for_tests().clone();
+
+    assert_eq!(h.app.sound_names(), ["empty", "desktop", "bell"]);
+    assert_eq!(h.named_lanes("empty").len(), 2);
+
+    move_sound_to(&mut h, 1, "empty");
+    let filled = h.app.project.as_ref().unwrap().project_for_tests().clone();
+
+    assert_eq!(h.app.sound_names(), ["music", "desktop", "bell"]);
+    assert_eq!(filled.sounds[1], music);
+    assert_eq!(filled.sounds[0], before.sounds[0]);
+    assert!(
+        filled
+            .all_clips()
+            .all(|c| c.edit.lanes.iter().all(|lane| lane.source.is_some()))
+    );
+    assert_eq!(h.lanes(), ["desktop"]);
+    assert!(h.has("0:52 · 2 videos · 3 sound tracks"));
+
+    h.undo();
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &before);
+    assert_eq!(h.named_lanes("empty").len(), 2);
+    h.redo();
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &filled);
+    h.key(Key::Delete, true);
+    h.key(Key::Delete, false);
+    h.settle();
+    let remaining = h.app.project.as_ref().unwrap().project_for_tests();
+
+    assert_eq!(remaining.sounds, [filled.sounds[0].clone()]);
+    assert_eq!(remaining.tracks, filled.tracks);
+}
+
+#[test]
+fn dropping_below_the_sound_rows_separates_only_one_clip_without_snapping_it_in_time() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    let at = 12 * SECOND - SECOND / 10;
+    added(&mut h, "bell", 0);
+    added(&mut h, "bell", at);
+
+    move_sound_to(&mut h, 1, "bell");
+    assert_eq!(h.app.sound_names(), ["desktop", "bell"]);
+    assert_eq!(sounds(&h)[1].at, at);
+
+    added(&mut h, "bell", 0);
+    let before = h.app.project.as_ref().unwrap().project_for_tests().clone();
+    let from = block(&h, 1).right_center() - vec2(30.0, -5.0);
+    h.shift_drag(from, pos2(from.x, h.at("+ add sound").y + 50.0));
+    move_sound_to(&mut h, 1, "desktop");
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &before);
+
+    move_sound_to(&mut h, 1, "+ add sound");
+    let split = h.app.project.as_ref().unwrap().project_for_tests().clone();
+
+    assert_eq!(h.app.sound_names(), ["desktop", "bell", "bell 2", "bell 3"]);
+    assert_eq!(split.sounds[1].at, at);
+    assert_eq!(
+        split.sounds[1].edit.lanes[0].name.as_deref(),
+        Some("bell 3")
+    );
+    assert_eq!(split.sounds[0], before.sounds[0]);
+    assert_eq!(split.sounds[2], before.sounds[2]);
+    assert_eq!(split.tracks, before.tracks);
+
+    h.undo();
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &before);
+    h.redo();
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &split);
+}
+
+#[test]
+fn separating_a_shared_video_lane_keeps_its_video_link_and_horizontal_drag() {
+    let mut h = Harness::new(1);
+    h.add_video("second.mp4", 10, 1);
+    let before = h.app.project.as_ref().unwrap().project_for_tests().clone();
+    let second = h.project_clip(1);
+    let start =
+        |h: &Harness| h.widget(("clip-sound-block", second.key, 0_usize)).center() + vec2(0.0, 5.0);
+
+    let from = start(&h);
+    h.shift_drag(from, pos2(from.x, h.at("+ add sound").y));
+    let split = h.app.project.as_ref().unwrap().project_for_tests().clone();
+
+    assert_eq!(h.app.sound_names(), ["desktop", "desktop 2"]);
+    assert_eq!(h.lanes(), ["desktop 2"]);
+    assert_eq!(h.project_clip(1).at, second.at);
+    assert_eq!(h.project_clip(1).edit.lanes[0].source, Some(0));
+    assert!(split.sounds.is_empty());
+
+    h.key(Key::Delete, true);
+    h.key(Key::Delete, false);
+    h.settle();
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &split);
+
+    let from = start(&h);
+    h.shift_drag(from, from - vec2(40.0, 0.0));
+    assert!(h.project_clip(1).at < second.at);
+    assert_eq!(h.lanes(), ["desktop 2"]);
+    h.undo();
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &split);
+    h.undo();
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &before);
+}
+
 #[test]
 fn merging_sound_rows_refuses_hidden_clips_and_triples_but_accepts_a_partial_overlap() {
     fn rename(h: &mut Harness, name: &str) {
