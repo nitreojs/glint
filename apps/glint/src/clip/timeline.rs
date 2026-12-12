@@ -448,6 +448,38 @@ pub(super) fn volume_line(
     clip.add(Shape::line(points, Stroke::new(1.5, p.acc.gamma_multiply(0.9 * fade))));
 }
 
+pub(super) enum LineGesture {
+    Drag,
+    Reset,
+}
+
+pub(super) fn line_gesture(resp: egui::Response, held: bool) -> Option<LineGesture> {
+    let resp = resp
+        .on_hover_cursor(CursorIcon::ResizeVertical)
+        .on_hover_text("drag up or down for volume · double-click for 100%");
+
+    if held {
+        return None;
+    }
+
+    if resp.double_clicked() {
+        return Some(LineGesture::Reset);
+    }
+
+    let moved = resp.is_pointer_button_down_on()
+        && resp.ctx.input(|input| {
+            let pointer = &input.pointer;
+
+            pointer.primary_down()
+                && pointer
+                    .press_origin()
+                    .zip(pointer.interact_pos())
+                    .is_some_and(|(from, to)| from.y != to.y)
+        });
+
+    moved.then_some(LineGesture::Drag)
+}
+
 fn shift_press(ui: &Ui) -> Option<egui::Pos2> {
     ui.input(|input| {
         input.events.iter().rev().find_map(|event| match event {
@@ -1386,6 +1418,7 @@ impl ClipApp {
         }
         // a volume line taken hold of: which track, over which stretch
         let mut line_grab: Option<(usize, math::Range)> = None;
+        let mut line_reset = None;
         for (k, l) in rows.lanes.iter().enumerate() {
             let fade = 1.0 - 0.62 * ease(anim(ui, Id::unique(("clip-lane-fade", k)), lanes[k].muted, 0.3));
             let clip = lane_clip(*l);
@@ -1429,7 +1462,7 @@ impl ClipApp {
             if !gains.is_empty() || self.lane_apart(k) {
                 // the stretch being dragged has its readout by the pointer, not on the line too
                 let held = ui.data(|d| d.get_temp::<LineDrag>(Id::unique("clip-volume-line-drag")));
-                let quiet = held.filter(|d| d.lane == k).map(|d| d.range);
+                let quiet = held.as_ref().filter(|d| d.lane == k).map(|d| d.range);
                 volume_line(&clip, look, l.with_min_x(x_start).with_max_x(stop), gains, &x_of, fade, quiet);
                 // each stretch of the line, between cuts and piece edges, drags up and down
                 let mut edges: Vec<i64> = vec![0, source_dur];
@@ -1447,12 +1480,13 @@ impl ClipApp {
                     let (v, muted) = lanes[k].piece_mix(a);
                     let y = volume_y(*l, if muted { 0 } else { v });
                     let band = Rect::from_x_y_ranges(xa..=xb, (y - 3.0)..=(y + 3.0)).intersect(*l);
-                    let resp = ui
-                        .interact(band, Id::unique(("clip-volume-line", k, a)), Sense::drag())
-                        .on_hover_cursor(CursorIcon::ResizeVertical)
-                        .on_hover_text("drag up or down to set this stretch's volume");
-                    if resp.drag_started() {
-                        line_grab = Some((k, math::Range { start: a, end: b }));
+                    let id = Id::unique(("clip-volume-line", k, a));
+                    let resp = ui.interact(band, id, Sense::click_and_drag());
+                    let stretch = math::Range { start: a, end: b };
+                    match line_gesture(resp, held.is_some()) {
+                        Some(LineGesture::Drag) => line_grab = Some((k, stretch)),
+                        Some(LineGesture::Reset) => line_reset = Some((k, stretch)),
+                        None => {}
                     }
                 }
             }
@@ -1469,6 +1503,10 @@ impl ClipApp {
                     clip.vline(x, l.y_range(), Stroke::new(1.0, if apart_lane { p.t2 } else { p.t3 }));
                 }
             }
+        }
+
+        if let Some((lane, stretch)) = line_reset {
+            self.reset_volume_line(None, lane, stretch);
         }
 
         self.drag_volume_line(ui, look, &rows.lanes, line_grab, &painter);

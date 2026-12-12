@@ -280,6 +280,104 @@ fn the_playhead_can_seek_and_split_a_sound_after_the_video() {
 }
 
 #[test]
+fn double_clicking_a_volume_line_resets_only_the_stretch_between_a_cut_and_a_gain_edge() {
+    let mut h = Harness::new(2);
+    h.app.strip_single = true;
+    h.settle();
+    let range = math::Range {
+        start: 8 * SECOND,
+        end: 32 * SECOND,
+    };
+
+    h.app.change(|edit| {
+        edit.set_volume(1, 73);
+        edit.split_audio(1, 20 * SECOND, 42 * SECOND);
+        edit.set_range_mix(1, range, 35, true)
+    });
+    h.settle();
+    let before = h.app.edit.clone();
+    let key = h.project_clip(0).key;
+    let id = ("clip-sound-line", key, 1_usize, 20 * SECOND, 0_i64);
+    h.double_click(h.widget(id).center());
+    let after = h.app.edit.clone();
+    let lane = &after.lanes[1];
+
+    assert_eq!(lane.piece_mix(15 * SECOND), (35, true));
+    assert_eq!(lane.piece_mix(21 * SECOND), (100, false));
+    assert_eq!(lane.volume, 73);
+    assert_eq!(lane.cuts, before.lanes[1].cuts);
+    assert_eq!(after.lanes[0], before.lanes[0]);
+    assert_eq!(h.project_clip(0).edit, after);
+
+    h.double_click(h.widget(id).center());
+    h.undo();
+    assert_eq!(h.app.edit, before);
+    h.redo();
+    assert_eq!(h.app.edit, after);
+}
+
+#[test]
+fn resetting_another_clips_line_leaves_the_open_clip_and_playhead_in_place() {
+    let mut h = Harness::new(2);
+    h.add_video("second.mp4", 10, 1);
+    let key = h.project_clip(0).key;
+    let id = ("clip-sound-line", key, 1_usize, 0_i64, 0_i64);
+    let x = h.widget(id).center().x;
+    h.drag_sound_line("spotifast.exe", x);
+    let before = h.app.project.as_ref().unwrap().project_for_tests().clone();
+    let path = h.app.path.clone();
+    let position = h.app.pos;
+    let at = h.widget(id).center() + vec2(0.0, 2.0);
+    h.click(at);
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &before);
+
+    h.double_click(at);
+    let first = h.project_clip(0);
+
+    assert!(first.edit.lanes[1].gains.is_empty());
+    assert_eq!(h.app.path, path);
+    assert_eq!(h.app.pos, position);
+    h.undo();
+    assert_eq!(h.app.project.as_ref().unwrap().project_for_tests(), &before);
+    h.redo();
+    assert_eq!(h.project_clip(0), first);
+}
+
+#[test]
+fn an_imported_sound_line_accepts_a_short_drag_and_double_click_reset() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    added(&mut h, "bell", 5 * SECOND);
+    let original = sounds(&h)[0].clone();
+    let row = block(&h, 0);
+    let point = |volume| pos2(row.center().x, timeline::volume_y(row, volume));
+    h.drag(point(100), point(180));
+    let louder = sounds(&h)[0].clone();
+
+    assert!(louder.edit.lanes[0].piece_mix(SECOND).0 > 100);
+    h.double_click(point(180));
+    assert_eq!(sounds(&h)[0], original);
+    h.undo();
+    assert_eq!(sounds(&h)[0], louder);
+    h.undo();
+    assert_eq!(sounds(&h)[0], original);
+}
+
+#[test]
+fn double_clicking_a_line_on_the_single_clip_timeline_restores_full_volume() {
+    let mut h = Harness::new(1);
+    h.app.change(|edit| edit.set_range_mix(0, edit.range, 65, false));
+    h.settle();
+    let before = h.app.edit.clone();
+    h.double_click(h.widget(("clip-volume-line", 0_usize, 0_i64)).center());
+
+    assert!(h.app.edit.lanes[0].gains.is_empty());
+    h.undo();
+    assert_eq!(h.app.edit, before);
+}
+
+#[test]
 fn imported_sound_drag_and_trim_use_the_sound_clock_and_leave_video_intact() {
     let mut h = Harness::new(1);
     h.app.strip_single = true;

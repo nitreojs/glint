@@ -39,7 +39,10 @@ use self::sound::{SoundDrag, SoundSelection};
 use super::clicklane::{Axis, Clock};
 use super::marker_motion::MarkerMotion;
 use super::projectplay::{self, Engine};
-use super::timeline::{HEADER, MUTED, RENAME_W, SETTLE, UNGROUPED, View, WHEEL_PX, step_volume, volume_at, volume_line, volume_y};
+use super::timeline::{
+    HEADER, LineGesture, MUTED, RENAME_W, SETTLE, UNGROUPED, View, WHEEL_PX, line_gesture,
+    step_volume, volume_at, volume_line, volume_y,
+};
 use super::wave::{WAVES, Waveform, Waves};
 use super::scan::Stills;
 use super::{Progress, Task, backend};
@@ -1966,6 +1969,7 @@ impl ClipApp {
         }
         let held = state.line.clone();
         let mut line_grab: Option<LineHold> = None;
+        let mut line_reset = None;
         // a sound piece clicked (its track, the source time), and one right-clicked
         let mut pick_sound: Option<(usize, i64)> = None;
         let mut piece_act: Option<(u32, usize, i64, Option<i64>)> = None;
@@ -2154,13 +2158,24 @@ impl ClipApp {
                             continue;
                         }
                         let band = Rect::from_x_y_ranges(xa..=xb, (y - 6.0)..=(y + 6.0)).intersect(r);
-                        let resp = ui.interact(band, Id::unique(("clip-sound-line", c.key, k, a, piece.range.start)), Sense::drag());
+                        let id = Id::unique(("clip-sound-line", c.key, k, a, piece.range.start));
+                        let resp = ui.interact(band, id, Sense::click_and_drag());
                         if over_header {
                             continue;
                         }
-                        let resp = resp.on_hover_cursor(CursorIcon::ResizeVertical).on_hover_text("drag up or down for volume");
-                        if resp.drag_started() {
-                            line_grab = Some(LineHold { key: c.key, lane: k, range: stretch, row: r, before: c.edit.clone() });
+
+                        match line_gesture(resp, held.is_some()) {
+                            Some(LineGesture::Drag) => {
+                                line_grab = Some(LineHold {
+                                    key: c.key,
+                                    lane: k,
+                                    range: stretch,
+                                    row: r,
+                                    before: c.edit.clone(),
+                                });
+                            }
+                            Some(LineGesture::Reset) => line_reset = Some((c.key, k, stretch)),
+                            None => {}
                         }
                     }
                 }
@@ -2711,6 +2726,10 @@ impl ClipApp {
                 lanes.rect_stroke(ghost, 4, Stroke::new(1.5, p.acc), StrokeKind::Inside);
             }
         }
+        if let Some((key, lane, stretch)) = line_reset {
+            self.reset_volume_line(Some(key), lane, stretch);
+        }
+
         self.drag_sound_line(&ctx, look);
     }
 
@@ -2992,6 +3011,25 @@ impl ClipApp {
         });
         self.take_project_edit();
         self.sync_gains();
+    }
+
+    pub(super) fn reset_volume_line(&mut self, key: Option<u32>, lane: usize, range: math::Range) {
+        let reset = |edit: &mut Edit| {
+            edit.set_range_mix(lane, range, glint_core::clip::edit::FULL_VOLUME, false)
+        };
+
+        if let Some(key) = key
+            && self.project.as_ref().is_none_or(|state| state.current != key)
+        {
+            self.change_project(|project| {
+                project
+                    .all_clips_mut()
+                    .find(|clip| clip.key == key)
+                    .is_some_and(|clip| reset(&mut clip.edit))
+            });
+        } else if self.change(reset) {
+            self.sync_gains();
+        }
     }
 
     /// Moves a volume line held on a sound row with the pointer, live, and makes the drag one undo
