@@ -37,14 +37,13 @@ impl SoundDrag {
                 }
 
                 let at = time - grab;
-                let end = (project.duration() - clip.len()).max(0);
-                clip.at = snapped(at, clip.len(), &edges, snap).unwrap_or(at).clamp(0, end);
+                clip.at = snapped(at, clip.len(), &edges, snap).unwrap_or(at).max(0);
                 clip.edit.rename(0, name, tracks(clip.source));
             }
             Self::Trim { start, .. } => {
                 edges.push(now);
                 let to = snap_to(time, edges, snap);
-                clip.trim_sound(start, to, project.duration(), min_len);
+                clip.trim_sound(start, to, min_len);
             }
         }
 

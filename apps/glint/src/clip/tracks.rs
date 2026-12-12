@@ -547,7 +547,7 @@ impl ClipApp {
             .unwrap_or(state.sources.len());
         let added = if let Some(at) = sound_at {
             if state.project.add_sound(source, at, edit).is_none() {
-                return self.toast(Note::Info("move the playhead inside the video to add sound".into()));
+                return self.toast(Note::Info("can't add this sound at the playhead".into()));
             }
             None
         } else {
@@ -1411,7 +1411,7 @@ impl ClipApp {
         }
 
         let ghosted = ghosts(&state.project, state.current, &state.sources);
-        let lo = state.project.clips().map(|(_, c)| c.at).min().unwrap_or(0);
+        let lo = state.project.all_clips().map(|c| c.at).min().unwrap_or(0);
         let ghost_lo = ghosted.iter().map(|g| g.0.start).min().unwrap_or(lo).min(lo);
         let extent = ghosted.iter().map(|g| g.0.end).max().unwrap_or(dur).max(dur);
         let pad = (dur - lo) / 12;
@@ -1896,7 +1896,7 @@ impl ClipApp {
         let preview = sound_drag.and_then(|drag| {
             let pt = pointer?;
             let row = rows.iter().enumerate()
-                .find(|(j, _)| sound_row(*j).expand2(vec2(0.0, GAP / 2.0)).contains(pt))
+                .find(|(j, _)| sound_row(*j).expand(GAP / 2.0).y_range().contains(pt.y))
                 .map(|(_, name)| name.as_str());
             let snap = if ctrl { 0 } else { (SNAP_PX as f64 * per_px) as i64 };
 

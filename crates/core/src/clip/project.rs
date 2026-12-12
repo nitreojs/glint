@@ -300,16 +300,13 @@ impl Project {
             .chain(&mut self.sounds)
     }
 
-    pub fn add_sound(&mut self, source: usize, at: i64, mut edit: Edit) -> Option<u32> {
-        let duration = self.duration();
-        let at = at.max(0);
-        if at >= duration || edit.lanes.len() != 1 || edit.lanes[0].source != Some(0) {
+    pub fn add_sound(&mut self, source: usize, at: i64, edit: Edit) -> Option<u32> {
+        if edit.lanes.len() != 1 || edit.lanes[0].source != Some(0) {
             return None;
         }
 
-        edit.range.end = edit.range.end.min(edit.range.start.saturating_add(duration - at));
         let clip = Clip::new(source, at, edit);
-        if clip.is_empty() {
+        if !clip.valid_sound_span() {
             return None;
         }
 
@@ -329,7 +326,7 @@ impl Project {
 
     /// Where the last clip ends.
     pub fn duration(&self) -> i64 {
-        self.clips().map(|(_, c)| c.end()).max().unwrap_or(0)
+        self.all_clips().map(Clip::end).max().unwrap_or(0)
     }
 
     /// The clip on view at `t` on the highest shown track with a clip playing then, and the
@@ -381,7 +378,7 @@ impl Project {
 
     /// The timeline cut where what's on view changes, from 0 to the end; gaps are black.
     pub fn shots(&self) -> Vec<Shot> {
-        let mut edges: Vec<i64> = vec![0];
+        let mut edges = vec![0, self.duration()];
         for (_, c) in self.clips() {
             if !c.is_empty() {
                 edges.push(c.at);

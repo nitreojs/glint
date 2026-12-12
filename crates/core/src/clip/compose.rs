@@ -208,7 +208,7 @@ pub fn plan(project: &Project, s: &Settings, sources: &[Source]) -> Result<Compo
             return Err("a sound needs one track".into());
         };
 
-        if lane.muted || clip.at >= len || clip.is_empty() {
+        if lane.muted || clip.is_empty() {
             continue;
         }
 
@@ -226,8 +226,6 @@ pub fn plan(project: &Project, s: &Settings, sources: &[Source]) -> Result<Compo
             return Err("can't change a sound's speed".into());
         }
 
-        let mut range = piece.range;
-        range.end = range.end.min(range.start.saturating_add(len - clip.at));
         let fades = clip.sound_fades_among(&project.sounds, len, |i| {
             sources.get(i).map_or(&[][..], |s| s.info.tracks.as_slice())
         });
@@ -235,7 +233,7 @@ pub fn plan(project: &Project, s: &Settings, sources: &[Source]) -> Result<Compo
             source: clip.source,
             output: channel(lane.name(&src.info.tracks)),
             at: clip.at,
-            range,
+            range: piece.range,
             lane: lane.clone(),
             fade_in: fades.fade_in,
             fade_out: fades.fade_out,

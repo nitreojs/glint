@@ -1549,7 +1549,16 @@ fn imported_wav_and_mp3_sound_only_at_their_place_in_the_export() {
 
         assert_eq!(exported, Ok(true));
         let duration: f64 = probe(&output, "format=duration")[0].parse().unwrap();
-        assert!((duration - 4.0).abs() < 0.1);
+        let expected = 3 * SECOND + infos[2].duration - SECOND / 2;
+        let picture = pixel(&output, 3.8, 160, 90);
+        let tail = pixel(&output, 4.2, 160, 90);
+        let song_db = loudness(&output, if combine { 0 } else { 2 }, 4.1, 0.2);
+
+        assert_eq!(job.len, expected);
+        assert!((duration - expected as f64 / SECOND as f64).abs() < 0.1, "{duration}");
+        assert!(near(picture, [255, 0, 0]), "{picture:?}");
+        assert!(near(tail, [0, 0, 0]), "{tail:?}");
+        assert!(song_db > -26.0, "{song_db}");
         let names = probe(&output, "stream_tags=handler_name");
         if combine {
             assert_eq!(names[1..], ["mic + bell + song"]);
@@ -1562,6 +1571,7 @@ fn imported_wav_and_mp3_sound_only_at_their_place_in_the_export() {
             assert!(loudness(&output, 1, 2.2, 0.5) < -70.0);
             assert!(loudness(&output, 2, 2.2, 0.5) < -70.0);
             assert!(loudness(&output, 2, 3.2, 0.5) > -26.0);
+            assert!(loudness(&output, 0, 4.1, 0.2) < -70.0);
         }
         std::fs::remove_file(&output).unwrap();
     }

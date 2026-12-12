@@ -283,6 +283,9 @@ fn restores_sound_fades_and_valid_overlaps_even_after_trimming_the_video() {
         });
 
     assert_eq!(*project, file.project);
+    assert_eq!(project.duration(), 10 * SECOND);
+    assert_eq!(project.shown_at(9 * SECOND), None);
+    assert_eq!(project.sounds[2].source_at(9 * SECOND), Some(3 * SECOND));
     assert_eq!(first.fade_in, 2 * SECOND);
     assert_eq!(first.fade_out, SECOND);
     assert!(first.cross_out);

@@ -11,7 +11,7 @@ use crate::clip::math::{GIF_FPS, Range, SECOND};
 use crate::record::keys::KeyLabel;
 
 const VERSION: u32 = 1;
-const MAX_TIME: i64 = 365 * 24 * 60 * 60 * SECOND;
+pub(super) const MAX_TIME: i64 = 365 * 24 * 60 * 60 * SECOND;
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]

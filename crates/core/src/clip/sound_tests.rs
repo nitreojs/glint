@@ -1,29 +1,40 @@
 use super::super::{
     edit::Edit,
     export::tests::{info, src},
-    project::{Clip, ClipId},
+    project::{Clip, ClipId, Shot},
 };
 use super::*;
 
 const S: i64 = SECOND;
 
 #[test]
-fn adding_a_sound_keeps_the_picture_and_limits_the_sound_to_the_video() {
+fn a_long_sound_extends_the_project_with_black_after_the_last_video_frame() {
     let mut project = Project::single(Edit::new(4 * S, 1));
     let before = project.shots();
     let key = project.add_sound(1, S, Edit::new(90 * S, 1)).unwrap();
+    let tail = Shot {
+        range: Range {
+            start: 4 * S,
+            end: 91 * S,
+        },
+        clip: None,
+        fade: None,
+    };
 
     assert_ne!(key, project.tracks[0].clips[0].key);
-    assert_eq!(project.duration(), 4 * S);
-    assert_eq!(project.shots(), before);
+    assert_eq!(project.duration(), 91 * S);
+    assert_eq!(project.shots(), [before[0], tail]);
+    assert!(project.view_at(4 * S - 1).is_some());
+    assert_eq!(project.view_at(4 * S), None);
+    assert_eq!(project.sounds[0].source_at(90 * S), Some(89 * S));
     assert_eq!(project.sounds[0].at, S);
-    assert_eq!(project.sounds[0].len(), 3 * S);
+    assert_eq!(project.sounds[0].len(), 90 * S);
     assert_eq!(project.sounds[0].edit.segments[0].end, 90 * S);
     assert!(project.is_multi());
     assert!(project.uses(1));
     assert!(project.as_one_edit().is_none());
     assert!(project.remove_clip(ClipId { track: 0, clip: 0 }).is_none());
-    assert!(project.add_sound(1, 4 * S, Edit::new(S, 1)).is_none());
+    assert!(project.add_sound(1, i64::MAX, Edit::new(S, 1)).is_none());
     assert!(project.add_sound(1, 0, Edit::new(0, 1)).is_none());
     assert!(project.add_sound(1, 0, Edit::new(S, 0)).is_none());
     assert_eq!(project.sounds.len(), 1);
@@ -81,14 +92,19 @@ fn standalone_sound_respects_the_mix_trim_volume_and_output_mode() {
     project.tracks[0].clips[0].edit.range.end = 4 * S;
     let shorter = plan(&project, &settings, &sources).unwrap();
 
-    assert_eq!(shorter.len, 4 * S);
-    assert_eq!(shorter.sounds[0].range.end, 3 * S);
+    assert_eq!(shorter.len, 5 * S);
+    assert_eq!(shorter.sounds, mixed.sounds);
+    assert_eq!(shorter.cuts.len(), 2);
+    assert_eq!(shorter.cuts[1].part, None);
+    assert_eq!(shorter.cuts[1].range.start, 4 * S);
+    assert_eq!(shorter.cuts[1].range.end, shorter.len);
 
     project.sounds[0].edit.set_muted(0, true);
     let muted = plan(&project, &settings, &sources).unwrap();
 
     assert!(muted.sounds.is_empty());
     assert_eq!(muted.tracks, ["t0"]);
+    assert_eq!(muted.len, shorter.len);
 }
 
 #[test]
@@ -133,7 +149,7 @@ fn reordered_imports_retain_their_channels_across_mute_and_mix_down() {
 fn sound_trim_split_and_duplicate_keep_the_source_mix_and_video_intact() {
     let tracks = [info(1), info(1)];
     let source = |i: usize| tracks[i].tracks.as_slice();
-    let mut project = Project::single(Edit::new(12 * S, 1));
+    let mut project = Project::single(Edit::new(6 * S, 1));
     let video = project.tracks.clone();
     let mut edit = Edit::new(8 * S, 1);
     edit.rename(0, "music", source(1));
@@ -141,8 +157,11 @@ fn sound_trim_split_and_duplicate_keep_the_source_mix_and_video_intact() {
     edit.set_range_mix(0, Range { start: 3 * S, end: 4 * S }, 65, false);
     let key = project.add_sound(1, S, edit).unwrap();
     let sound = &mut project.sounds[0];
-    sound.trim_sound(true, 3 * S, 12 * S, 1);
-    sound.trim_sound(false, 8 * S, 12 * S, 1);
+    sound.trim_sound(true, 3 * S, 1);
+    sound.trim_sound(false, 5 * S, 1);
+    sound.trim_sound(false, 100 * S, 1);
+    assert_eq!(sound.end(), 9 * S);
+    sound.trim_sound(false, 8 * S, 1);
     assert_eq!(sound.at, 3 * S);
     assert_eq!(sound.edit.range, Range { start: 2 * S, end: 7 * S });
 
@@ -156,6 +175,7 @@ fn sound_trim_split_and_duplicate_keep_the_source_mix_and_video_intact() {
     let next = project.duplicate_sound(right, source).unwrap();
     let copy = project.sound(next).unwrap();
     assert_eq!(copy.at, 8 * S);
+    assert_eq!(project.duration(), 10 * S);
     assert_eq!(copy.sound_name(source), Some("music"));
     assert_eq!(copy.edit, project.sound(right).unwrap().edit);
     assert_ne!(right, next);
@@ -184,6 +204,8 @@ fn sound_clips_accept_only_partial_overlaps_and_split_clear_of_the_crossing() {
     third.edit.rename(0, "other", source(1));
     assert!(project.sound_fits(&third, source));
     third.at = 19 * S;
+    assert!(project.sound_fits(&third, source));
+    third.at = i64::MAX;
     assert!(!project.sound_fits(&third, source));
 
     let original = project.clone();
@@ -241,7 +263,7 @@ fn same_row_crossfades_are_equal_power_and_leave_manual_outer_fades_alone() {
 }
 
 #[test]
-fn crossfades_stop_at_the_video_end_and_ignore_muted_neighbors() {
+fn crossfades_continue_past_the_video_end_and_ignore_muted_neighbors() {
     let video = info(0);
     let mut music = info(1);
     music.size = (0, 0);
@@ -253,9 +275,10 @@ fn crossfades_stop_at_the_video_end_and_ignore_muted_neighbors() {
     project.sounds[1].sound_fades = (0, S);
 
     let shortened = plan(&project, &Settings::default(), &sources).unwrap();
-    assert_eq!(shortened.sounds[0].fade_out, S);
-    assert_eq!(shortened.sounds[1].fade_in, S);
-    assert_eq!(shortened.sounds[1].fade_out, 0);
+    assert_eq!(shortened.len, 9 * S);
+    assert_eq!(shortened.sounds[0].fade_out, 2 * S);
+    assert_eq!(shortened.sounds[1].fade_in, 2 * S);
+    assert_eq!(shortened.sounds[1].fade_out, S);
 
     project.sounds[1].edit.set_muted(0, true);
     let muted = plan(&project, &Settings::default(), &sources).unwrap();
@@ -275,9 +298,9 @@ fn sound_edits_preserve_outer_fades_and_clamp_them_to_the_kept_audio() {
     assert_eq!(project.sound(copy).unwrap().sound_fades, (3 * S, 4 * S));
 
     let mut trimmed = project.sound(copy).unwrap().clone();
-    trimmed.trim_sound(true, 16 * S, 22 * S, 1);
+    trimmed.trim_sound(true, 16 * S, 1);
     assert_eq!(trimmed.sound_fades, (S, 4 * S));
-    trimmed.trim_sound(false, 18 * S, 22 * S, 1);
+    trimmed.trim_sound(false, 18 * S, 1);
     assert_eq!(trimmed.sound_fades, (S, S));
 
     let right = project.split_sound(key, 3 * S, 1, source).unwrap();

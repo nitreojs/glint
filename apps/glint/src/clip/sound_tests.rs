@@ -63,7 +63,8 @@ fn imported_sound_gets_its_own_controls_and_undo_without_changing_the_video() {
     assert_eq!(project.tracks.len(), 1);
     assert_eq!(project.sounds.len(), 1);
     assert_eq!(project.sounds[0].at, at);
-    assert_eq!(project.sounds[0].end(), 42 * SECOND);
+    assert_eq!(project.sounds[0].end(), 46 * SECOND);
+    assert_eq!(h.app.transport_times(), (at, 46 * SECOND));
     assert_eq!(h.app.path, video);
     assert_eq!(h.app.edit, edit);
     assert_eq!(h.app.pos, at);
@@ -75,7 +76,7 @@ fn imported_sound_gets_its_own_controls_and_undo_without_changing_the_video() {
     let block = h.widget(("clip-sound-block", project.sounds[0].key, 0_usize));
     h.click(block.center());
     assert_eq!(h.app.path, video);
-    assert!((h.app.pos - 29 * SECOND).abs() < SECOND);
+    assert!((h.app.pos - 31 * SECOND).abs() < SECOND);
     h.click(h.widget(("clip-sound-mute", 1)).center());
     let sound_muted = |h: &Harness| {
         h.app.project.as_ref().unwrap().project_for_tests().sounds[0]
@@ -181,18 +182,27 @@ fn imported_rows_keep_their_order_across_rename_delete_and_undo() {
 }
 
 #[test]
-fn rejected_sounds_at_or_beyond_the_end_do_not_register_sources() {
+fn sounds_can_start_at_and_beyond_the_project_end() {
     let mut h = Harness::new(1);
     h.app.strip_single = true;
     h.settle();
     added(&mut h, "late", 42 * SECOND);
-    added(&mut h, "later", 43 * SECOND);
-    assert_eq!(h.app.sound_names(), ["desktop"]);
+    assert_eq!(h.app.transport_times().1, 72 * SECOND);
+    added(&mut h, "later", 73 * SECOND);
+    assert_eq!(h.app.sound_names(), ["desktop", "late", "later"]);
 
-    added(&mut h, "bell", 0);
     let project = h.app.project.as_ref().unwrap().project_for_tests();
-    assert_eq!(project.sounds.len(), 1);
-    assert_eq!(project.sounds[0].source, 1);
+    assert_eq!(project.duration(), 103 * SECOND);
+    assert_eq!(project.sounds[1].at, 73 * SECOND);
+    assert_eq!(project.shots().len(), 2);
+    assert!(h.has("1:43 · 1 video · 3 sound tracks"));
+
+    h.undo();
+    assert_eq!(h.app.transport_times().1, 72 * SECOND);
+    h.undo();
+    assert_eq!(h.app.transport_times().1, 42 * SECOND);
+    h.redo();
+    assert_eq!(h.app.transport_times().1, 72 * SECOND);
 }
 
 fn sounds(h: &Harness) -> &[glint_core::clip::project::Clip] {
@@ -201,6 +211,72 @@ fn sounds(h: &Harness) -> &[glint_core::clip::project::Clip] {
 
 fn block(h: &Harness, i: usize) -> Rect {
     h.widget(("clip-sound-block", sounds(h)[i].key, 0_usize))
+}
+
+#[test]
+fn dragging_a_sound_past_the_picture_refits_the_timeline_and_can_be_undone() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    let video = h.project_clip(0);
+    added(&mut h, "bell", 5 * SECOND);
+    let before = sounds(&h)[0].clone();
+    let rect = block(&h, 0);
+    let grab = rect.center() + vec2(0.0, 5.0);
+    h.shift_drag(grab, grab + vec2(rect.width() * 0.8, 0.0));
+    let moved = sounds(&h)[0].clone();
+
+    assert!((moved.at - 29 * SECOND).abs() < SECOND / 5);
+    assert_eq!(moved.edit, before.edit);
+    assert_eq!(h.app.transport_times().1, moved.end());
+    assert!(block(&h, 0).right() > h.widget(("clip-block", video.key)).right());
+    assert_eq!(h.project_clip(0), video);
+
+    let rect = block(&h, 0);
+    let edge = rect.right_center() - vec2(2.0, 0.0);
+    h.drag(edge, edge - vec2(rect.width() * 0.6, 0.0));
+    assert_eq!(h.app.transport_times().1, video.end());
+    let rect = block(&h, 0);
+    let edge = rect.right_center() - vec2(2.0, 0.0);
+    h.drag(edge, edge + vec2(rect.width() * 0.5, 0.0));
+    let extended = sounds(&h)[0].clone();
+
+    assert!(extended.end() > video.end());
+    assert!(extended.end() < moved.end());
+    assert_eq!(h.app.transport_times().1, extended.end());
+    h.undo();
+    assert_eq!(h.app.transport_times().1, video.end());
+    h.undo();
+    assert_eq!(sounds(&h), [moved]);
+    h.undo();
+    assert_eq!(sounds(&h), [before]);
+    assert_eq!(h.project_clip(0), video);
+}
+
+#[test]
+fn the_playhead_can_seek_and_split_a_sound_after_the_video() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    let video = h.project_clip(0);
+    added(&mut h, "bell", video.end());
+    h.click(block(&h, 0).center());
+    let (at, len) = h.app.transport_times();
+
+    assert!((at - 57 * SECOND).abs() < SECOND / 5);
+    assert_eq!(len, 72 * SECOND);
+    h.key(Key::S, true);
+    h.key(Key::S, false);
+    h.settle();
+    assert_eq!(sounds(&h).len(), 2);
+    assert_eq!(sounds(&h)[1].at, at);
+    assert_eq!(sounds(&h)[1].end(), len);
+
+    h.undo();
+    h.undo();
+    assert_eq!(h.app.transport_times().1, video.end());
+    assert!(h.app.transport_times().0 <= video.end());
+    assert_eq!(h.project_clip(0), video);
 }
 
 #[test]
@@ -263,7 +339,10 @@ fn imported_sound_split_duplicate_delete_and_escape_target_the_selected_clip() {
     h.chord(Key::D, Modifiers::COMMAND, false);
     h.settle();
     assert_eq!(sounds(&h).len(), 3);
-    assert_eq!(h.app.sound_names(), ["desktop", "bell", "bell 2"]);
+    assert_eq!(h.app.sound_names(), ["desktop", "bell"]);
+    assert_eq!(sounds(&h)[2].at, split[1].end());
+    assert_eq!(h.app.transport_times().1, sounds(&h)[2].end());
+    assert!(h.app.transport_times().1 > video.end());
     h.key(Key::Delete, true);
     h.key(Key::Delete, false);
     h.settle();

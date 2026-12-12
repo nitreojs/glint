@@ -368,7 +368,7 @@ fn relinks_and_reopens_a_project_with_ordered_mp3_and_wav_clips() {
     editor.pos = SECOND;
     editor.add_sound(wav);
     finish_adding(&mut editor, &ctx);
-    editor.pos = 2 * SECOND;
+    editor.pos = 4 * SECOND;
     editor.add_sound(mp3.clone());
     finish_adding(&mut editor, &ctx);
     editor.row_action("music".into(), RowAct::Move("bell".into()));
@@ -376,19 +376,21 @@ fn relinks_and_reopens_a_project_with_ordered_mp3_and_wav_clips() {
     let music = &mut state.project.sounds[1];
     music.edit.range.start = SECOND / 4;
     music.edit.set_volume(0, 65);
+    let tail = 5 * SECOND + SECOND / 4;
+    editor.seek_project(&ctx, tail);
     editor.save_project_at(&path).unwrap();
     let before = editor.compose_job().unwrap();
 
     assert_eq!(before.tracks, ["music", "bell"]);
     assert_eq!(before.sounds[1].output, 0);
-    assert_eq!(before.sounds[1].at, 2 * SECOND);
+    assert_eq!(before.sounds[1].at, 4 * SECOND);
+    assert!(before.len > tail);
     let reading = Reading::open(path.clone()).unwrap().load().unwrap();
     editor.install_project(&ctx, reading);
 
     assert_eq!(editor.compose_job().unwrap(), before);
-    assert_eq!(editor.pos, 2 * SECOND);
     assert!(editor.play == crate::clip::Play::Paused);
-    assert_eq!(editor.project_time(), Some(2 * SECOND));
+    assert_eq!(editor.project_time(), Some(tail));
     assert!(editor.project_source(&mp3));
 
     fs::rename(mp3, &moved).unwrap();
@@ -403,5 +405,17 @@ fn relinks_and_reopens_a_project_with_ordered_mp3_and_wav_clips() {
     assert_eq!(after.sounds[1].output, 0);
     assert_eq!(after.sounds[1].range.start, SECOND / 4);
     assert_eq!(after.sounds[1].lane.volume, 65);
+    assert_eq!(after.len, before.len);
     assert!(editor.project_source(&moved));
+
+    editor.saved.volume = 0.0;
+    editor.toggle_play();
+    editor.tick_project(&ctx);
+    let engine = editor.engine.as_ref().unwrap();
+
+    assert!(engine.time() >= tail);
+    assert!(engine.drawn());
+    assert!(engine.image().pixels.iter().all(|&p| p == egui::Color32::BLACK));
+    editor.pause_for_project(&ctx);
+    assert!(editor.transport_times().0 >= tail);
 }

@@ -2,6 +2,12 @@ use super::{Clip, Project, VideoTrack};
 use crate::clip::info::Track;
 
 impl Clip {
+    pub(super) fn valid_sound_span(&self) -> bool {
+        let len = self.len();
+
+        self.at >= 0 && len > 0 && self.at.saturating_add(len) <= super::file::MAX_TIME
+    }
+
     pub fn sound_name<'a, 'b: 'a>(
         &'a self,
         tracks: impl FnOnce(usize) -> &'b [Track],
@@ -13,7 +19,7 @@ impl Clip {
         Some(lane.name(tracks(self.source)))
     }
 
-    pub fn trim_sound(&mut self, start: bool, to: i64, duration: i64, min_len: i64) {
+    pub fn trim_sound(&mut self, start: bool, to: i64, min_len: i64) {
         let Some(last) = self.edit.segments.last() else { return };
         let min_len = min_len.max(1).min(self.len());
         let range = &mut self.edit.range;
@@ -22,7 +28,7 @@ impl Clip {
             range.set_start(to.max(0) - zero, min_len);
             self.at = zero + range.start;
         } else {
-            range.set_end(to.min(duration) - zero, last.end, min_len);
+            range.set_end(to.saturating_sub(zero), last.end, min_len);
         }
 
         let (near, far) = if start {
@@ -52,11 +58,7 @@ impl Project {
             other.key != clip.key && other.sound_name(tracks) == Some(name)
         });
 
-        clip.at >= 0
-            && !clip.is_empty()
-            && (clip.end() <= self.duration()
-                || self.sound(clip.key).is_some_and(|previous| clip.end() <= previous.end()))
-            && VideoTrack::fits_among(clip.span(), others)
+        clip.valid_sound_span() && VideoTrack::fits_among(clip.span(), others)
     }
 
     pub fn split_sound<'a>(
@@ -107,7 +109,7 @@ impl Project {
                 && other.at < copy.end()
                 && copy.at < other.end()
         });
-        if occupied || copy.end() > self.duration() {
+        if occupied {
             let names: Vec<_> = self.all_clips().flat_map(|clip| {
                 let source = tracks(clip.source);
                 clip.edit.lanes.iter().map(move |lane| lane.name(source))
