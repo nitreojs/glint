@@ -982,3 +982,40 @@ fn imported_sound_moves_and_trims_to_video_markers() {
 
     assert_eq!(trimmed.end(), 28 * SECOND);
 }
+
+#[test]
+fn scrubbing_music_past_a_trimmed_video_shows_the_project_gap() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.app.edit.range.end = 20 * SECOND;
+    h.settle();
+    added(&mut h, "music", 5 * SECOND);
+    let music = block(&h, 0);
+    let at = |s: f32| pos2(music.left() + music.width() * (s - 5.0) / 30.0, music.center().y + 5.0);
+    let check = |h: &Harness, seconds: i64| {
+        let (t, end) = h.app.transport_times();
+
+        assert_eq!(end, 35 * SECOND);
+        assert!((t - seconds * SECOND).abs() < SECOND / 5);
+        assert!(h.app.project_canvas().is_some());
+        assert!(h.app.overlay_source().is_none());
+    };
+
+    h.click(at(15.0));
+    let before = h.app.edit.clone();
+    h.click(at(30.0));
+    check(&h, 30);
+    for key in [Key::M, Key::I, Key::O] {
+        h.key(key, true);
+        h.key(key, false);
+        assert_eq!(h.app.edit, before);
+    }
+
+    h.drag(at(15.0), at(27.0));
+    check(&h, 27);
+
+    let video = h.widget(("clip-block", h.project_clip(0).key));
+    h.click(pos2(at(30.0).x, video.center().y));
+    assert!(h.app.project_canvas().is_none());
+    assert!((h.app.pos - 30 * SECOND).abs() < SECOND / 5);
+}

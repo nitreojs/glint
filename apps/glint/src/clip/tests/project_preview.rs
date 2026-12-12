@@ -104,3 +104,58 @@ fn a_hidden_track_left_on_its_own_can_still_be_shown() {
     assert!(h.app.overlay_source().is_some());
     assert!(!h.app.multi());
 }
+
+#[test]
+fn the_last_project_frame_stops_arrows_and_restarts_playback_across_frame_rates() {
+    let mut first = info(0, None, None);
+    first.fps = 30.0;
+    let mut h = Harness::opened(first, None);
+    h.add_video("second.mp4", 1, 0);
+    h.click(h.block(FIRST));
+
+    let end = 43 * SECOND;
+    h.app.engine = Some(Box::new(projectplay::Engine::start(end, (2, 2), 0.0)));
+    h.app.tick_project(&h.ctx);
+    h.app.tick_project(&h.ctx);
+    let last = end - 333_333;
+
+    assert_eq!(h.app.name, "second.mp4");
+    assert_eq!(h.app.fps(), 60.0);
+    assert_eq!(h.app.transport_times().0, last);
+
+    h.key(Key::ArrowRight, true);
+    assert_eq!(h.app.transport_times().0, last);
+    h.key(Key::ArrowLeft, true);
+    assert_eq!(h.app.transport_times().0, end - 666_667);
+    h.key(Key::ArrowRight, true);
+    assert_eq!(h.app.transport_times().0, last);
+
+    h.app.toggle_play();
+    h.app.tick_project(&h.ctx);
+
+    assert!(h.app.engine.as_ref().unwrap().time() < SECOND);
+    h.app.pause();
+}
+
+#[test]
+fn revealing_the_current_video_moves_markers_to_the_frame_shown_after_a_hidden_seek() {
+    let mut h = Harness::new(0);
+    h.add_video("second.mp4", 10, 0);
+    h.click(h.at("video 1"));
+    h.click(h.at("video 2"));
+    let ruler = h.widget("clip-strip-ruler");
+    let block = h.widget(("clip-block", h.project_clip(1).key));
+    h.click(pos2(block.center().x, ruler.center().y));
+    let at = h.app.transport_times().0;
+    let source = at - 42 * SECOND;
+
+    assert!(h.app.overlay_source().is_none());
+    assert!((source - 5 * SECOND).abs() < SECOND / 5);
+
+    h.click(h.at("video 2"));
+    assert_eq!(h.app.pos, source);
+    assert_eq!(h.app.transport_times().0, at);
+
+    h.key(Key::M, true);
+    assert_eq!(h.app.edit.markers, [math::snap(source, 60.0)]);
+}

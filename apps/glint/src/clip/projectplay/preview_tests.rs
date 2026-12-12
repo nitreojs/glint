@@ -73,3 +73,33 @@ fn equal_timestamps_on_overlapping_clips_still_change_the_picture() {
     project.set_hidden(0, false);
     assert_eq!(colour(&project), Color32::BLUE);
 }
+
+#[test]
+fn paused_decoders_follow_only_visible_frames_and_their_neighbours() {
+    let mut project = Project::single(Edit::new(2 * SECOND, 0));
+    project.place(0, Clip::new(1, SECOND, Edit::new(2 * SECOND, 0))).unwrap();
+    project.place(0, Clip::new(2, 3 * SECOND, Edit::new(SECOND, 0))).unwrap();
+    for i in 1..128 {
+        let id = project.add_track(0, Edit::new(4 * SECOND, 0));
+        project.move_clip(id, i, 0).unwrap();
+        project.set_hidden(i, i % 2 == 0);
+    }
+    let warm = |project: &Project, t| {
+        let mut keys: Vec<_> = still_clips(project, t, frame_len(30.0))
+            .iter()
+            .map(|(_, clip)| clip.key)
+            .collect();
+        keys.sort_unstable();
+
+        keys
+    };
+
+    assert_eq!(warm(&project, 0), [1]);
+    assert_eq!(warm(&project, SECOND * 3 / 2), [1, 2]);
+    assert_eq!(warm(&project, 3 * SECOND), [2, 3]);
+
+    project.set_hidden(0, true);
+    assert_eq!(warm(&project, SECOND), [4]);
+    project.move_track(3, 0);
+    assert_eq!(warm(&project, SECOND), [6]);
+}

@@ -1264,16 +1264,16 @@ impl ClipApp {
                 self.step(steps);
             }
         }
-        if marker {
+        if marker && self.previewing_current() {
             self.change(|e| e.add_marker(pos, frame / 2));
         }
-        if set_in {
+        if set_in && self.previewing_current() {
             self.change(|e| {
                 e.range.set_start(pos, frame);
                 true
             });
         }
-        if set_out {
+        if set_out && self.previewing_current() {
             self.change(|e| {
                 e.range.set_end(pos + frame, duration, frame);
                 true

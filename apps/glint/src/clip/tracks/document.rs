@@ -260,6 +260,7 @@ impl ClipApp {
         state.project_pos = project_pos;
         state.document = Some(path);
         self.project = Some(state);
+        self.reconcile_project_pos();
     }
 
     pub(in crate::clip) fn locate_source(&mut self) {

@@ -123,6 +123,23 @@ fn black(size: (u32, u32)) -> Arc<ColorImage> {
     Arc::new(ColorImage::new([size.0 as usize, size.1 as usize], vec![Color32::BLACK; size.0 as usize * size.1 as usize]))
 }
 
+fn still_clips(project: &Project, t: i64, step: i64) -> Vec<(Option<ClipId>, &Clip)> {
+    let mut near = Vec::with_capacity(6);
+    for at in [t, t - step, t + step] {
+        let Some(view) = project.view_at(at) else { continue };
+
+        for id in std::iter::once(view.frame.id).chain(view.into.map(|(frame, _)| frame.id)) {
+            if !near.iter().any(|(seen, _)| *seen == Some(id))
+                && let Some(clip) = project.clip(id)
+            {
+                near.push((Some(id), clip));
+            }
+        }
+    }
+
+    near
+}
+
 impl Engine {
     /// Starts playing `project` from project time `from` onto a canvas of `canvas` pixels.
     pub(super) fn start(from: i64, canvas: (u32, u32), volume: f32) -> Self {
@@ -188,11 +205,7 @@ impl Engine {
         ctx: &egui::Context,
     ) {
         let step = frame_len(media[0].info.fps);
-        let near: Vec<_> = project
-            .clips()
-            .filter(|(_, c)| c.at <= t + step && t - step < c.end() && !c.is_empty())
-            .map(|(id, clip)| (Some(id), clip))
-            .collect();
+        let near = still_clips(project, t, step);
         self.prepare(project, &near, media, t, false, ctx);
         for (_, c) in near {
             if let Some(v) = self.voices.get_mut(&c.key)

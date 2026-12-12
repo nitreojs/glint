@@ -229,15 +229,15 @@ fn silent_project_preview_steps_and_plays_across_a_cut_and_updates_paused_layers
     editor.change_project(|p| p.move_clip(ClipId { track: 1, clip: 0 }, 1, 0).is_some());
     expect(&mut editor, Color32::RED, Some(Color32::BLUE));
     editor.change_project(|p| p.set_hidden(0, true));
-    expect(&mut editor, Color32::BLUE, None);
+    expect(&mut editor, Color32::BLUE, Some(Color32::RED));
     editor.change_project(|p| p.set_hidden(1, true));
     expect(&mut editor, Color32::BLACK, None);
     editor.project_history(&ctx, true);
-    expect(&mut editor, Color32::BLUE, None);
+    expect(&mut editor, Color32::BLUE, Some(Color32::BLACK));
     editor.project_history(&ctx, true);
-    expect(&mut editor, Color32::RED, None);
+    expect(&mut editor, Color32::RED, Some(Color32::BLUE));
     editor.change_project(|p| p.move_track(1, 0));
-    expect(&mut editor, Color32::BLUE, None);
+    expect(&mut editor, Color32::BLUE, Some(Color32::RED));
     assert_eq!(editor.path, blue);
 }
 

@@ -231,6 +231,24 @@ impl Media {
 }
 
 impl ProjectState {
+    fn frame_from(&self, t: i64, steps: isize) -> i64 {
+        let fps = self.sources[0].info.fps;
+        let fps = if fps > 0.0 { fps } else { 30.0 };
+
+        math::snap(t + steps as i64 * math::frame_len(fps), fps)
+    }
+
+    fn last_frame(&self) -> i64 {
+        let end = self.project.duration();
+        let nearest = self.frame_from(end, 0);
+
+        if nearest < end {
+            nearest
+        } else {
+            self.frame_from(nearest, -1)
+        }
+    }
+
     fn finish_row_volume(&mut self) {
         self.row_wheel = None;
         if let Some(before) = self.row_drag.take()
@@ -772,25 +790,36 @@ impl ClipApp {
         }
     }
 
+    fn reconcile_project_pos(&mut self) {
+        let Some(state) = &mut self.project else { return };
+        let Some(t) = state.project_pos else { return };
+
+        if let Some(frame) = state.project.shown_at(t)
+            && state.project.find(state.current) == Some(frame.id)
+        {
+            state.project_pos = None;
+            self.pos = frame.t;
+            self.playhead.set(frame.t);
+        } else if !state.project.is_multi() || t >= state.project.duration() {
+            state.project_pos = None;
+        }
+    }
+
     /// Starts, runs and stops the project playing: its picture into the preview, and the editor
     /// to the clip on view once it stops.
     pub(super) fn tick_project(&mut self, ctx: &egui::Context) {
         self.sync_edit();
-        if let Some(state) = &mut self.project
-            && let Some(t) = state.project_pos
-            && (!state.project.is_multi() || t >= state.project.duration())
-        {
-            state.project_pos = None;
-        }
+        self.reconcile_project_pos();
 
-        if std::mem::take(&mut self.engine_start) && self.multi() {
-            let end = self.project.as_ref().map_or(0, |s| s.project.duration());
+        if std::mem::take(&mut self.engine_start) && self.multi()
+            && let Some(state) = &self.project
+        {
+            let size = state.sources[0].info.size;
             let t = self.project_time().unwrap_or(0);
             // from the start again once at the end
-            let t = if t >= end - self.frame_len() { 0 } else { t };
+            let t = if t >= state.last_frame() { 0 } else { t };
             self.pause();
             self.after_engine = None;
-            let size = self.project.as_ref().map_or((1280, 720), |s| s.sources[0].info.size);
             self.engine = Some(Box::new(Engine::start(t, projectplay::canvas(size), self.saved.volume)));
         }
         if let Some(t) = self.after_engine.take() {
@@ -819,16 +848,16 @@ impl ClipApp {
             .iter()
             .map(|m| projectplay::Media { path: &m.path, info: &m.info })
             .collect();
-        let (e, t, ended) = if let Some(e) = &mut self.engine {
-            let (t, ended) = e.tick(&state.project, &media, ctx);
+        let (e, stop_at) = if let Some(e) = &mut self.engine {
+            let (_, ended) = e.tick(&state.project, &media, ctx);
 
-            (e, t, ended)
+            (e, ended.then(|| state.last_frame()))
         } else {
             let Some(t) = self.project_time() else { return };
             let e = self.still.get_or_insert_with(|| Box::new(Engine::start(t, canvas, 0.0)));
             e.still(&state.project, &media, t, ctx);
 
-            (e, t, false)
+            (e, None)
         };
         self.player_error = e.error.clone();
         if e.drawn() {
@@ -836,10 +865,10 @@ impl ClipApp {
             self.show_image(ctx, image);
         }
 
-        if ended {
+        if let Some(t) = stop_at {
             // the editor stops on the last frame, not past it
             self.pause();
-            self.after_engine = Some((t - self.frame_len()).max(0));
+            self.after_engine = Some(t);
             ctx.request_repaint();
         }
     }
@@ -943,6 +972,7 @@ impl ClipApp {
     }
 
     fn pause_on_mode_change(&mut self, was_multi: bool) {
+        self.reconcile_project_pos();
         if was_multi == self.multi() {
             return;
         }
@@ -1328,17 +1358,14 @@ impl ClipApp {
     pub(super) fn step_project(&mut self, ctx: &egui::Context, steps: isize) {
         let Some(state) = &self.project else { return };
         let Some(t) = self.project_time() else { return };
-        let fps = state.sources[0].info.fps;
-        let frame = math::frame_len(fps);
-        let next = t + steps as i64 * frame;
-        let next = if fps > 0.0 { math::snap(next, fps) } else { next };
-        let next = next.clamp(0, (state.project.duration() - 1).max(0));
+        let next = state.frame_from(t, steps).min(state.last_frame());
+
         self.seek_project(ctx, next);
     }
 
-    fn scrub_project(&mut self, ctx: &egui::Context, t: i64) {
+    fn scrub_project(&mut self, ctx: &egui::Context, t: i64, inspect_trim: bool) {
         let Some(state) = &self.project else { return };
-        if state.project.shown_at(t).is_none()
+        if inspect_trim && state.project.shown_at(t).is_none()
             && let Some((_, span, piece)) = ghosts(&state.project, state.current, &state.sources)
                 .into_iter()
                 .find(|(shown, ..)| shown.start <= t && t < shown.end)
@@ -2693,7 +2720,12 @@ impl ClipApp {
             self.remove_clip(&ctx, key);
         }
         if let Some(t) = scrub_to {
-            self.scrub_project(&ctx, t);
+            let origin = ctx.input(|i| i.pointer.press_origin()).or(pointer);
+            let inspect_trim = !self.multi() || clips.iter().any(|(id, clip)| {
+                clip.key == current && origin.is_some_and(|pt| row(id.track).contains(pt))
+            });
+
+            self.scrub_project(&ctx, t, inspect_trim);
         } else if let Some((key, at)) = pick {
             self.pause();
             self.switch_to(&ctx, key, at, false);
