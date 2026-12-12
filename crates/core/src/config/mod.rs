@@ -81,6 +81,7 @@ pub struct Config {
     pub accent_custom: Option<String>,
     pub update_mode: UpdateMode,
     pub update_beta: bool,
+    pub update_notifications: bool,
 }
 
 pub const DEFAULT_ACCENT: &str = "#E5402F";
@@ -263,6 +264,7 @@ impl Default for Config {
             accent_custom: None,
             update_mode: UpdateMode::Auto,
             update_beta: false,
+            update_notifications: true,
         }
     }
 }
@@ -587,10 +589,11 @@ accent = {accent}
 
 # Updates from github.com/nitreojs/glint, checked at start and every hour, signature-checked
 # before they're used: "auto" downloads them in the background and installs on the next start
-# (or when you click the notification), "notify" only tells you, "off" never checks.
+# (or when you click the notification), "notify" checks without downloading, "off" never checks.
 update_mode = "{update_mode}"
 # Also take beta versions (GitHub pre-releases).
 update_beta = {update_beta}
+update_notifications = {update_notifications}
 "#,
             hotkey = q(&self.hotkey),
             screenshot_hotkey = q(&self.screenshot_hotkey),
@@ -634,6 +637,7 @@ update_beta = {update_beta}
             upload_proxy = q(&self.upload_proxy),
             accent = q(&self.accent),
             update_beta = self.update_beta,
+            update_notifications = self.update_notifications,
         )
     }
 
@@ -748,6 +752,7 @@ mod tests {
             accent_custom: Some("#7FE0C0".into()),
             update_mode: UpdateMode::Notify,
             update_beta: true,
+            update_notifications: false,
         };
         let back: Config = toml::from_str(&cfg.render()).unwrap();
         assert_eq!(back, cfg);
@@ -859,10 +864,11 @@ mod tests {
             }
         }
         let text = Config::default().render();
-        assert!(text.contains("\n# (or when you click the notification), \"notify\" only tells you, \"off\" never checks.\nupdate_mode = \"auto\"\n"));
+        assert!(text.contains("\n# (or when you click the notification), \"notify\" checks without downloading, \"off\" never checks.\nupdate_mode = \"auto\"\n"));
         assert!(text.contains("\n# Also take beta versions (GitHub pre-releases).\nupdate_beta = false\n"));
         let parsed = |v: &str| Config::parse(&format!("update_mode = \"{v}\"")).map(|c| c.update_mode);
         assert_eq!(parsed("notify").unwrap(), UpdateMode::Notify);
+        assert!(Config::parse("update_mode = 'notify'").unwrap().update_notifications);
         assert!(parsed("manual").is_err());
         assert_eq!((Config::default().update_mode, Config::default().update_beta), (UpdateMode::Auto, false));
     }

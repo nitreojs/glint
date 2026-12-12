@@ -25,6 +25,10 @@ impl Host for App {
         (self.cfg.update_mode, self.cfg.update_beta)
     }
 
+    fn update_notifications(&self) -> bool {
+        self.cfg.update_notifications
+    }
+
     fn update_proxy(&self) -> Result<Setting, String> {
         proxy::parse(&self.cfg.upload_proxy)
     }

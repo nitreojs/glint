@@ -50,6 +50,7 @@ pub struct Config {
     pub update_mode: UpdateMode,
     /// Also take pre-releases.
     pub update_beta: bool,
+    pub update_notifications: bool,
 }
 
 impl Default for Config {
@@ -74,6 +75,7 @@ impl Default for Config {
             note_position: Place::TopRight,
             update_mode: UpdateMode::Auto,
             update_beta: false,
+            update_notifications: true,
         }
     }
 }
@@ -236,11 +238,12 @@ note_position = "{place}"
 
 # Updates from github.com/nitreojs/glint (afterglow's releases), checked soon after start and
 # every hour, signature-checked before they're used: "auto" downloads them in the background and
-# installs on the next start (or when you click the notification), "notify" only tells you,
+# installs on the next start (or when you click the notification), "notify" checks without downloading,
 # "off" never checks.
 update_mode = "{update_mode}"
 # Also take beta versions (GitHub pre-releases).
 update_beta = {update_beta}
+update_notifications = {update_notifications}
 
 # What players call tracks 1-6; an empty name is made from the track's sources.
 audio_track_names = [{names}]
@@ -262,6 +265,7 @@ audio_track_names = [{names}]
             autostart = self.launch_at_startup,
             place = self.note_position.name(),
             update_beta = self.update_beta,
+            update_notifications = self.update_notifications,
             names = self.audio_track_names.iter().map(|n| q(n)).collect::<Vec<_>>().join(", "),
         )
     }
@@ -358,6 +362,7 @@ mod tests {
             buffer: false,
             update_mode: UpdateMode::Notify,
             update_beta: true,
+            update_notifications: false,
             ..Config::default()
         };
         edited.audio_sources.push(AudioSource { device: "{0.0.1.00000000}.{mic}".into(), ..AudioSource::new(SourceKind::Mic, 1) });
@@ -392,6 +397,7 @@ mod tests {
         // a config.toml from before updates reads as auto, stable
         let old: Config = toml::from_str("length = 30\n").unwrap();
         assert_eq!((old.update_mode, old.update_beta), (UpdateMode::Auto, false));
+        assert!(old.update_notifications);
         assert!(toml::from_str::<Config>("update_mode = \"manual\"\n").is_err());
     }
 

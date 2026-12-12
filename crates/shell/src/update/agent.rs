@@ -14,6 +14,9 @@ use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use super::reopen::{self, OwnWindow};
 use super::{Build, CHECK_BETA, CHECK_DOWNLOAD, Checked, Found, Job, Staged, UPDATED_ARG};
 
+#[cfg(test)]
+mod tests;
+
 /// Timer ids on the tray app's window; the apps keep theirs below these.
 pub const CHECK_TIMER_ID: usize = 9;
 /// Retries what waits for the app to be idle (restarting, the "ready" notification).
@@ -63,6 +66,7 @@ pub trait Host {
     fn window(&self) -> HWND;
     /// The update mode and the beta channel, as the settings have them.
     fn update_settings(&self) -> (UpdateMode, bool);
+    fn update_notifications(&self) -> bool;
     /// The proxy update checks go through.
     fn update_proxy(&self) -> Result<Setting, String>;
     /// Nothing is under way that a restart would cut short.
@@ -196,6 +200,10 @@ pub trait Host {
 
     /// Restarts into the update or shows its notification, now or (polling) once the app is idle.
     fn when_idle(&mut self) {
+        if !self.update_notifications() {
+            self.updates().announce = false;
+        }
+
         let waiting = self.updates().install || self.updates().announce;
         if waiting && !self.idle() {
             unsafe {

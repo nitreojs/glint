@@ -544,6 +544,10 @@ impl Host for App {
         (self.cfg.update_mode, self.cfg.update_beta)
     }
 
+    fn update_notifications(&self) -> bool {
+        self.cfg.update_notifications
+    }
+
     /// afterglow has no proxy setting of its own: the one browsers use.
     fn update_proxy(&self) -> Result<Setting, String> {
         Ok(Setting::System)
@@ -884,9 +888,11 @@ pub fn run() {
     if let Some(e) = &update_error {
         app.notify_update("afterglow: couldn't update", e, true, Click::Log);
     } else if let Some(old) = &updated_from {
-        let now = BUILD.current();
-        app.notify(&format!("afterglow updated to {now}"), &format!("from {old} · click for what's new"), false);
-        app.balloon = Balloon::Link(notes_url(&AFTERGLOW.tag(&now)));
+        if app.update_notifications() {
+            let now = BUILD.current();
+            app.notify(&format!("afterglow updated to {now}"), &format!("from {old} · click for what's new"), false);
+            app.balloon = Balloon::Link(notes_url(&AFTERGLOW.tag(&now)));
+        }
     } else if app.buffer.is_some() && !autostarted {
         let text = format!(
             "keeping the last {}. {} or a click on the icon saves it.",

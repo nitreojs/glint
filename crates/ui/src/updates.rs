@@ -83,22 +83,32 @@ impl Updater {
 }
 
 /// The updates rows: the mode, the beta channel, the status with "check now", release notes.
-pub fn section(ui: &mut Ui, look: &Look, updater: &mut Updater, mode: &mut UpdateMode, beta: &mut bool) {
+pub fn section(
+    ui: &mut Ui,
+    look: &Look,
+    updater: &mut Updater,
+    mode: &mut UpdateMode,
+    beta: &mut bool,
+    notifications: &mut bool,
+) {
     let p = look.p;
     let name = updater.build.product.name;
     updater.poll();
     ui.ctx().request_repaint_after(Duration::from_millis(500));
     row(ui, look, "updates", 7.0, |ui| {
-        let modes = [(UpdateMode::Auto, "auto"), (UpdateMode::Notify, "notify only"), (UpdateMode::Off, "off")];
+        let notify = if *notifications { "notify only" } else { "check only" };
+        let modes = [(UpdateMode::Auto, "auto"), (UpdateMode::Notify, notify), (UpdateMode::Off, "off")];
         widgets::segmented(ui, look, mode, &modes, Some(300.0));
         let about = match mode {
             UpdateMode::Auto => format!("downloads in the background, installs when {name} restarts"),
-            UpdateMode::Notify => "a notification asks first".into(),
+            UpdateMode::Notify if *notifications => "a notification asks first".into(),
+            UpdateMode::Notify => "check here to install new versions".into(),
             UpdateMode::Off => "never checks on its own".into(),
         };
         hint(ui, about, p.t3);
     });
     toggle_row(ui, look, "beta updates", beta, "also take pre-releases");
+    toggle_row(ui, look, "update notifications", notifications, "show popups for new versions");
     row(ui, look, "status", 7.0, |ui| status(ui, look, updater, *mode, *beta));
     row(ui, look, "release notes", 0.0, |ui| {
         let (text, url) = match updater.status.state.version() {

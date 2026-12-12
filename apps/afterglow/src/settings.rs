@@ -380,7 +380,11 @@ impl Settings {
             }
             Page::Audio => n(a.audio_sources == b.audio_sources) + n(a.audio_track_names == b.audio_track_names),
             Page::Output => n(a.output_dir == b.output_dir) + n(a.file_name == b.file_name),
-            Page::Updates => n(a.update_mode == b.update_mode) + n(a.update_beta == b.update_beta),
+            Page::Updates => {
+                n(a.update_mode == b.update_mode)
+                    + n(a.update_beta == b.update_beta)
+                    + n(a.update_notifications == b.update_notifications)
+            }
             Page::About => 0,
         }
     }
@@ -453,6 +457,7 @@ impl Pages for Settings {
             Page::Updates => {
                 c.update_mode = d.update_mode;
                 c.update_beta = d.update_beta;
+                c.update_notifications = d.update_notifications;
             }
             Page::About => {}
         }
@@ -464,9 +469,14 @@ impl Pages for Settings {
             Page::Video => self.video(ui, look),
             Page::Audio => self.audio(ui, look),
             Page::Output => self.output(ui, look),
-            Page::Updates => {
-                updates::section(ui, look, &mut self.updater, &mut self.cfg.update_mode, &mut self.cfg.update_beta)
-            }
+            Page::Updates => updates::section(
+                ui,
+                look,
+                &mut self.updater,
+                &mut self.cfg.update_mode,
+                &mut self.cfg.update_beta,
+                &mut self.cfg.update_notifications,
+            ),
             Page::About => self.about(ui, look),
         }
     }
@@ -681,7 +691,8 @@ mod tests {
         let mut s = Settings::new(Config::default(), None, no_updates());
         s.cfg.update_mode = UpdateMode::Off;
         s.cfg.update_beta = true;
-        assert_eq!((s.changes(Page::Updates), s.changes(Page::General)), (2, 0));
+        s.cfg.update_notifications = false;
+        assert_eq!((s.changes(Page::Updates), s.changes(Page::General)), (3, 0));
         assert_eq!(s.resettable(Page::Updates), Some(true));
         s.reset(Page::Updates);
         assert_eq!(s.cfg, Config::default());
@@ -689,6 +700,7 @@ mod tests {
         let ctx = egui::Context::default();
         fonts(&ctx);
         ctx.enable_accesskit();
+        s.cfg.update_notifications = false;
         s.updater.status = Status { checked: Some("2026-10-26 12:00".into()), state: State::Downloading { version: "0.2.0".into(), percent: 42 } };
         let mut app = Frame::new(s, (WINDOW, WINDOW));
         app.go(Page::Updates);
@@ -706,7 +718,13 @@ mod tests {
             tree = out.platform_output.accesskit_update.take().map(|u| u.nodes).unwrap_or_default();
         }
         let named = |role, text: &str| tree.iter().any(|(_, n)| n.role() == role && (n.label() == Some(text) || n.value() == Some(text)));
-        use egui::accesskit::Role;
+        use egui::accesskit::{Role, Toggled};
+        let notices = tree.iter().find(|(_, n)| {
+            n.role() == Role::CheckBox && n.label() == Some("update notifications")
+        });
+
+        assert_eq!(notices.unwrap().1.toggled(), Some(Toggled::False));
+        assert!(named(Role::Button, "check now"));
         assert!(named(Role::Label, "downloading 0.2.0… 42%"));
         assert!(named(Role::Label, concat!("v", env!("CARGO_PKG_VERSION"), " · last checked 2026-10-26 12:00")));
         assert!(named(Role::Button, "downloading 42%"), "the sidebar's button follows the download");

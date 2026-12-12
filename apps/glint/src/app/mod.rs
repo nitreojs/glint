@@ -840,9 +840,11 @@ pub fn run() {
                 if let Some(e) = &update_error {
                     app.notify("glint: couldn't update", e, true, ClickTarget::Log);
                 } else if let Some(old) = &updated_from {
-                    let now = BUILD.current();
-                    let notes = ClickTarget::Link(notes_url(&format!("v{now}")));
-                    app.notify_done(&format!("updated to {now}"), &format!("from {old} · click for what's new"), notes);
+                    if app.update_notifications() {
+                        let now = BUILD.current();
+                        let notes = ClickTarget::Link(notes_url(&format!("v{now}")));
+                        app.notify_done(&format!("updated to {now}"), &format!("from {old} · click for what's new"), notes);
+                    }
                 } else if all_held && !autostarted {
                     let text = format!(
                         "{} records a region, {} takes a screenshot, {} captures all screens, {} the \

@@ -120,7 +120,11 @@ impl Section {
             }
             Section::Output => n(a.output_dir == b.output_dir) + n(a.file_name == b.file_name),
             #[cfg(windows)]
-            Section::Updates => n(a.update_mode == b.update_mode) + n(a.update_beta == b.update_beta),
+            Section::Updates => {
+                n(a.update_mode == b.update_mode)
+                    + n(a.update_beta == b.update_beta)
+                    + n(a.update_notifications == b.update_notifications)
+            }
             Section::About => 0,
         }
     }
@@ -195,6 +199,7 @@ impl Section {
             Section::Updates => {
                 cfg.update_mode = d.update_mode;
                 cfg.update_beta = d.update_beta;
+                cfg.update_notifications = d.update_notifications;
             }
             Section::About => {}
         }

@@ -160,9 +160,14 @@ impl Pages for SettingsApp {
             Section::Uploads => self.uploads(ui, look),
             Section::Output => self.output(ui, look),
             #[cfg(windows)]
-            Section::Updates => {
-                updates::section(ui, look, &mut self.updater, &mut self.cfg.update_mode, &mut self.cfg.update_beta)
-            }
+            Section::Updates => updates::section(
+                ui,
+                look,
+                &mut self.updater,
+                &mut self.cfg.update_mode,
+                &mut self.cfg.update_beta,
+                &mut self.cfg.update_notifications,
+            ),
             Section::About => self.about(ui, look),
         }
     }
@@ -640,11 +645,27 @@ mod tests {
         assert_eq!(options, [on("auto", true), on("notify only", false), on("off", false)]);
         let beta = find(&tree, Role::CheckBox, "beta updates").expect("the beta toggle");
         assert_eq!(beta.toggled(), Some(Toggled::False));
+        let notices = find(&tree, Role::CheckBox, "update notifications").unwrap();
+        assert_eq!(notices.toggled(), Some(Toggled::True));
 
         let picker = h.control("updates");
         h.click(pos2(picker.left() + 150.0, picker.top() + 16.0));
         assert_eq!(h.app.pages.cfg.update_mode, UpdateMode::Notify);
         assert_eq!(Section::Updates.changes(&h.app.pages.cfg, &h.app.pages.saved), 1);
+
+        let toggle = h.control("update notifications");
+        h.click(pos2(toggle.left() + 18.0, toggle.top() + 10.0));
+
+        assert!(!h.app.pages.cfg.update_notifications);
+        assert!(h.app.pages.cfg.notify_success);
+        assert_eq!(h.app.pages.cfg.update_mode, UpdateMode::Notify);
+        assert_eq!(Section::Updates.changes(&h.app.pages.cfg, &h.app.pages.saved), 2);
+        assert!(find(&h.tree, Role::RadioButton, "check only").is_some());
+        assert!(find(&h.tree, Role::Label, "a notification asks first").is_none());
+        assert!(!find(&h.tree, Role::Button, "check now").unwrap().is_disabled());
+        assert!(find(&h.tree, Role::Link, "restart").is_some());
+        assert!(find(&h.tree, Role::Button, "restart to update").is_some());
+
         Section::Updates.reset(&mut h.app.pages.cfg);
         assert_eq!(h.app.pages.cfg, h.app.pages.saved);
 
