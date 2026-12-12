@@ -18,7 +18,7 @@ use glint_core::gallery::{Item, Maker, path_id};
 use glint_ui::widgets::{self, Kind, Look, anim, ease, mix, mono, sans, semibold};
 
 use super::preview::GLASS;
-use super::{ClipApp, LETTERBOX, Note, Opened, is_video, probe, title};
+use super::{ClipApp, LETTERBOX, Note, Opened, is_sound, is_video, probe, title};
 
 /// How many recordings the start screen offers at most.
 const RECENT: usize = 5;
@@ -159,14 +159,18 @@ impl ClipApp {
         });
         // dropped on the timeline, a video joins the others; anywhere else it opens instead
         let on_timeline = self.start.is_none() && self.drag_cursor(ctx).is_some_and(|at| self.line_rect.contains(at));
+        let accepts_sound = self.info().is_some();
+        let accepted = |p: &Path| is_video(p) || accepts_sound && is_sound(p);
         if !dropped.is_empty() {
-            match dropped.into_iter().find(|p| is_video(p)) {
+            match dropped.into_iter().find(|p| accepted(p)) {
+                Some(path) if is_sound(&path) => self.add_sound(path),
                 Some(path) if on_timeline => self.add_video(path),
                 Some(path) => self.open(path, None),
+                None if accepts_sound => self.toast(Note::Info("opens mp4, mov, m4v and mkv · adds mp3 and wav".into())),
                 None => self.toast(Note::Info(ONLY_VIDEOS.into())),
             }
         }
-        let path = held.iter().find(|p| is_video(p)).or(held.first()).cloned()?;
+        let path = held.iter().find(|p| accepted(p)).or(held.first()).cloned()?;
         Some(Held { video: is_video(&path), timeline: on_timeline, path })
     }
 
@@ -243,7 +247,9 @@ impl ClipApp {
         let left = (!self.switching && self.start.is_none() && self.edit != self.pristine).then(|| (self.path.clone(), self.edit.clone(), self.name.clone()));
         let mut fresh = ClipApp::new(Some(opened), self.effort, self.after_trim, self.host.clone(), self.saved.clone(), self.accent);
         fresh.trimmed = std::mem::take(&mut self.trimmed);
-        fresh.adding = self.adding.take();
+        if self.switching {
+            fresh.adding = self.adding.take();
+        }
         fresh.strip_single = self.strip_single;
         (fresh.hwnd, fresh.live, fresh.hevc, fresh.light, fresh.keyboard, fresh.now) =
             (self.hwnd, self.live, self.hevc, self.light, self.keyboard, self.now);
@@ -412,8 +418,10 @@ impl ClipApp {
         let show = held.is_some() || opening.is_some();
         let t = ease(widgets::anim_ctx(ctx, Id::unique("clip-drop-shown"), show, 0.18));
         let said = Id::unique("clip-drop-said");
-        let timeline = held.is_some_and(|h| h.video && h.timeline);
+        let sound = self.info().is_some() && held.is_some_and(|h| is_sound(&h.path));
+        let timeline = sound || held.is_some_and(|h| h.video && h.timeline);
         let (title, sub, video) = match (held, opening) {
+            (Some(h), _) if sound => ("drop to add sound at the playhead", name_of(&h.path), true),
             (Some(h), _) if timeline => ("drop to add it on a track of its own", name_of(&h.path), h.video),
             (Some(h), _) => (if h.video { "drop to open" } else { "not a video" }, name_of(&h.path), h.video),
             (None, Some(name)) => ("opening…", name, true),

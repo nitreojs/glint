@@ -1559,7 +1559,7 @@ impl Harness {
         while !thread.is_finished() {
             std::thread::sleep(Duration::from_millis(1));
         }
-        self.app.adding = Some(tracks::Adding(thread));
+        self.app.adding = Some(tracks::Adding { thread, sound_at: None });
         self.settle();
     }
 
@@ -2198,7 +2198,7 @@ fn the_project_playing_ripples_the_clicks_of_the_clip_on_view_on_its_own_clock()
     while !thread.is_finished() {
         std::thread::sleep(Duration::from_millis(1));
     }
-    h.app.adding = Some(tracks::Adding(thread));
+    h.app.adding = Some(tracks::Adding { thread, sound_at: None });
     h.settle();
     h.click(h.block(FIRST));
     h.app.pos = 41 * SECOND + 9 * SECOND / 10;
@@ -3125,3 +3125,6 @@ fn one_video_is_edited_on_the_strip_and_still_saves_losslessly_when_it_can() {
     let kept: Vec<_> = v.pieces.iter().map(|p| (p.start, p.end)).collect();
     assert_eq!(kept, [(0, 10 * SECOND), (20 * SECOND, 42 * SECOND)], "the cut-out stretch is a removed piece");
 }
+
+#[path = "sound_tests.rs"]
+mod sound_tests;

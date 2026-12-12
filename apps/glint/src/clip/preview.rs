@@ -365,7 +365,9 @@ impl ClipApp {
         let (now, length) = self.transport_times();
         let time = ui.painter().layout_no_wrap(fmt_clock(now), mono(12.0), p.t2);
         let total = ui.painter().layout_no_wrap(format!("/ {}", fmt_clock(length)), mono(12.0), p.t3);
-        let sound = self.audio.is_some() || self.info().is_some_and(|i| !i.tracks.is_empty());
+        let sound = self.audio.is_some()
+            || self.info().is_some_and(|i| !i.tracks.is_empty())
+            || self.project.as_ref().is_some_and(|state| state.output_sound_choices(&self.edit) > 0);
         let vol_w = if sound { 10.0 + 14.0 + 10.0 + 70.0 } else { 0.0 };
         let w = 12.0 + time.size().x + 10.0 + total.size().x + vol_w + 12.0;
         let pill = Rect::from_min_size(pos2(rect.left() + 12.0, rect.bottom() - 12.0 - 28.0), vec2(w, 28.0));
@@ -401,6 +403,9 @@ impl ClipApp {
         }
         if v != self.saved.volume {
             self.saved.volume = v;
+            if let Some(engine) = &mut self.engine {
+                engine.set_volume(v);
+            }
             self.sync_gains();
         }
         resp.widget_info(|| WidgetInfo::slider(true, (v * 100.0).round() as f64, "volume"));

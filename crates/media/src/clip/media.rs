@@ -243,6 +243,40 @@ pub fn still(
     Ok(Still { size, bgrx, native, duration })
 }
 
+pub fn probe_sound(path: &Path) -> Result<Info, String> {
+    let reader = open(path, None).map_err(|_| "can't open the sound file")?;
+    let duration = length(&reader)?;
+    if !(1..=7 * 24 * 60 * 60 * glint_core::clip::math::SECOND).contains(&duration) {
+        return Err("invalid sound duration".into());
+    }
+
+    let (stream, _, _) = streams(&reader)
+        .into_iter()
+        .find(|(_, kind, _)| *kind == MFMediaType_Audio)
+        .ok_or("the file has no sound")?;
+    let (rate, _) = float_native(&reader, stream)?;
+    if !(8_000..=384_000).contains(&rate) {
+        return Err("unsupported sample rate".into());
+    }
+
+    let name = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().trim().chars().take(32).collect::<String>())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "sound".into());
+
+    Ok(Info {
+        duration,
+        size: (0, 0),
+        fps: 0.0,
+        codec: None,
+        tracks: vec![Track { stream, name }],
+        clicks: None,
+        keys: None,
+        snap: None,
+    })
+}
+
 pub fn probe(path: &Path) -> Result<Info, String> {
     unsafe {
         let reader = open(path, None)?;

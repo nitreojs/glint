@@ -36,7 +36,7 @@ use super::timeline::{HEADER, MUTED, RENAME_W, SETTLE, UNGROUPED, View, WHEEL_PX
 use super::wave::{WAVES, Waveform, Waves};
 use super::scan::Stills;
 use super::{Progress, Task, backend};
-use super::{ClipApp, Note, Opened, Play, Then, is_video, probe};
+use super::{ClipApp, Note, Opened, Play, Then, is_sound, is_video, probe};
 
 /// The time ruler over the tracks.
 const HEAD_H: f32 = 18.0;
@@ -63,6 +63,7 @@ const MIN_SPAN: i64 = SECOND / 4;
 const GAP: f32 = 6.0;
 const SNAP_PX: f32 = 14.0;
 pub(super) const ADD_VIDEO: &str = "+ add video";
+pub(super) const ADD_SOUND: &str = "+ add sound";
 pub(super) const ADD_EMPTY: &str = "+ add empty track";
 pub(super) const FIT: &str = "zoom to fit";
 /// Over what's trimmed off, as dark as the editor's own timeline shades it.
@@ -200,7 +201,10 @@ pub(super) struct ProjectState {
 }
 
 /// A video being read to add to the project.
-pub(super) struct Adding(pub(super) JoinHandle<Opened>);
+pub(super) struct Adding {
+    pub(super) thread: JoinHandle<Opened>,
+    pub(super) sound_at: Option<i64>,
+}
 
 impl Media {
     fn of(path: PathBuf, info: Info, index: Option<Index>, bytes: u64) -> Self {
@@ -240,7 +244,7 @@ impl ProjectState {
 
     pub(super) fn output_sound_choices(&self, current: &Edit) -> usize {
         let mut first = None;
-        for (_, clip) in self.project.clips() {
+        for clip in self.project.all_clips() {
             let edit = if clip.key == self.current { current } else { &clip.edit };
             let tracks = &self.sources[clip.source].info.tracks;
             for lane in edit.lanes.iter().filter(|lane| !lane.muted && lane.source.is_some()) {
@@ -295,6 +299,11 @@ impl ProjectState {
     fn poll_stills(&mut self, ctx: &egui::Context) {
         while self.stills.len() < self.sources.len() {
             let m = &self.sources[self.stills.len()];
+            if m.info.is_audio_only() {
+                self.stills.push(SourceStills::default());
+                continue;
+            }
+
             let keys = m.index.as_ref().map_or(&[][..], |i| i.video.keys.as_slice());
             let job = Stills::start(m.path.clone(), m.info.size, m.info.duration, keys, ctx.clone());
             self.stills.push(SourceStills { job: Some(job), frames: Vec::new() });
@@ -373,6 +382,10 @@ impl ClipApp {
         if let Some(c) = project.find(state.current).and_then(|id| project.clip_mut(id)) {
             c.edit = self.edit.clone();
         }
+        if self.saved.export.format == Format::Gif {
+            project.sounds.clear();
+        }
+
         project.as_one_edit()
     }
 
@@ -407,7 +420,7 @@ impl ClipApp {
     /// The project's sound rows: each sound track name once, with the editor's edit for its clip.
     pub(super) fn sound_names(&self) -> Vec<String> {
         let Some(state) = &self.project else { return Vec::new() };
-        let mut rows = sound_rows(state.project.clips().map(|(_, c)| {
+        let mut rows = sound_rows(state.project.all_clips().map(|c| {
             let edit = if c.key == state.current { &self.edit } else { &c.edit };
             (edit, state.sources[c.source].info.tracks.as_slice())
         }));
@@ -443,20 +456,53 @@ impl ClipApp {
         if self.busy() || self.adding.is_some() {
             return self.toast(Note::Info("one thing at a time: add it once this is done".into()));
         }
-        self.adding = Some(Adding(std::thread::spawn(move || {
-            probe(path)
-        })));
+        self.adding = Some(Adding {
+            thread: std::thread::spawn(move || probe(path)),
+            sound_at: None,
+        });
+    }
+
+    fn browse_sound(&mut self) {
+        self.pause();
+        if let Some(path) = backend::open_sound_dialog(self.owner(), self.path.parent()) {
+            self.add_sound(path);
+        }
+    }
+
+    pub(super) fn add_sound(&mut self, path: PathBuf) {
+        if self.info().is_none() {
+            return self.toast(Note::Info("open a video first".into()));
+        }
+
+        if !is_sound(&path) {
+            return self.toast(Note::Info("choose an mp3 or wav".into()));
+        }
+
+        if self.busy() || self.adding.is_some() || self.opening.is_some() {
+            return self.toast(Note::Info("add it once this is done".into()));
+        }
+
+        let at = self.after_engine.or_else(|| self.project_time()).unwrap_or(self.pos);
+        self.pause();
+        self.adding = Some(Adding {
+            sound_at: Some(at.max(0)),
+            thread: std::thread::spawn(move || Opened {
+                info: backend::probe_sound(&path),
+                path,
+                index: None,
+            }),
+        });
     }
 
     pub(super) fn poll_adding(&mut self, ctx: &egui::Context) {
-        let Some(Adding(thread)) = &self.adding else { return };
+        let Some(Adding { thread, .. }) = &self.adding else { return };
         if !thread.is_finished() {
             ctx.request_repaint_after(Duration::from_millis(30));
             return;
         }
-        let Some(Adding(thread)) = self.adding.take() else { return };
+        let Some(Adding { thread, sound_at }) = self.adding.take() else { return };
         let Ok(Opened { path, info, index }) = thread.join() else {
-            return self.toast(Note::Failed("reading the video crashed".into()));
+            return self.toast(Note::Failed("reading the file crashed".into()));
         };
         let info = match info {
             Ok(info) => info,
@@ -465,27 +511,54 @@ impl ClipApp {
         let Some(own) = self.info().cloned() else { return };
         self.sync_edit();
         let mut edit = self.fresh_edit(&info);
+        if sound_at.is_some() {
+            let Some(track) = info.tracks.first() else {
+                return self.toast(Note::Failed("the file has no sound".into()));
+            };
+            let rows = self.sound_names();
+            let mut name = track.name.clone();
+            for suffix in 2.. {
+                if !rows.contains(&name) {
+                    break;
+                }
+                name = format!("{} {suffix}", track.name);
+            }
+            edit.rename(0, &name, &info.tracks);
+        }
         let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
         let state = self.project.get_or_insert_with(|| {
             let first = Media::of(self.path.clone(), own, self.index.clone(), self.file_bytes);
             new_state(self.edit.clone(), first)
         });
         let before = state.project.clone();
-        let source = match state.sources.iter().position(|m| glint_core::gallery::path_id(&m.path) == glint_core::gallery::path_id(&path)) {
-            Some(i) => i,
-            None => {
-                state.sources.push(Media::of(path, info, index, bytes));
-                state.sources.len() - 1
+        let source = state.sources.iter()
+            .position(|m| glint_core::gallery::path_id(&m.path) == glint_core::gallery::path_id(&path))
+            .unwrap_or(state.sources.len());
+        let added = if let Some(at) = sound_at {
+            if state.project.add_sound(source, at, edit).is_none() {
+                return self.toast(Note::Info("move the playhead inside the video to add sound".into()));
             }
+            None
+        } else {
+            let tracks = state.sources.get(source).map_or(&info.tracks, |m| &m.info.tracks);
+            edit.lanes.sort_by_key(|lane| state.project.sound_rank(lane.name(tracks)));
+
+            Some(state.project.add_track(source, edit))
         };
-        let tracks = &state.sources[source].info.tracks;
-        edit.lanes.sort_by_key(|lane| state.project.sound_rank(lane.name(tracks)));
-        let id = state.project.add_track(source, edit);
+
+        if source == state.sources.len() {
+            state.sources.push(Media::of(path, info, index, bytes));
+        }
+
+        let name = state.sources[source].name.clone();
         state.undo.record(before, &state.project);
         state.done.push(Tag::Project);
         state.undone.clear();
+        let Some(id) = added else {
+            self.pause();
+            return self.toast(Note::Info(format!("{name} added at the playhead")));
+        };
         let key = state.project.clip(id).map_or(0, |c| c.key);
-        let name = state.sources[source].name.clone();
         self.switch_to(ctx, key, None, false);
         self.toast(Note::Info(format!("{name} is on a track of its own · drag it to move it")));
     }
@@ -689,6 +762,7 @@ impl ClipApp {
             Some(Tag::Project) => {
                 self.sync_edit();
                 let Some(state) = &mut self.project else { return false };
+                let was_multi = state.project.is_multi();
                 let ok = if undo { state.undo.undo(&mut state.project) } else { state.undo.redo(&mut state.project) };
                 let (from, to) = if undo { (&mut state.done, &mut state.undone) } else { (&mut state.undone, &mut state.done) };
                 from.pop();
@@ -705,6 +779,9 @@ impl ClipApp {
                     // a trim on the timeline is the project's step: the editor takes it back too
                     self.take_project_edit();
                 }
+                self.pause_on_mode_change(was_multi);
+                self.sync_gains();
+
                 true
             }
             Some(Tag::Clip(key)) if key != state.current => {
@@ -753,10 +830,25 @@ impl ClipApp {
             state.project = before;
             return false;
         }
+        let was_multi = before.is_multi();
         state.undo.record(before, &state.project);
         state.done.push(Tag::Project);
         state.undone.clear();
+        self.pause_on_mode_change(was_multi);
+
         true
+    }
+
+    fn pause_on_mode_change(&mut self, was_multi: bool) {
+        if was_multi == self.multi() {
+            return;
+        }
+
+        self.engine_start = false;
+        self.pause();
+        if let Some(state) = &mut self.project {
+            state.was_running = false;
+        }
     }
 
     /// The export of all the clips together.
@@ -792,7 +884,8 @@ impl ClipApp {
                     1 => "1 sound track".to_string(),
                     n => format!("{n} sound tracks"),
                 };
-                let sub = format!("{} · {count} videos · {sound}", math::fmt_short(job.len));
+                let videos = if count == 1 { "1 video".into() } else { format!("{count} videos") };
+                let sub = format!("{} · {videos} · {sound}", math::fmt_short(job.len));
                 painter.text(est.left_top() + vec2(0.0, 52.0), Align2::LEFT_BOTTOM, sub, sans(12.0), p.t3);
                 let line = format!("re-encodes · {}×{} at {:.0} fps", job.size.0, job.size.1, job.fps);
                 painter.text(est.left_top() + vec2(0.0, 58.0), Align2::LEFT_TOP, line, sans(12.0), p.t3);
@@ -947,8 +1040,8 @@ impl ClipApp {
             RowAct::Remember => {
                 let volume = state
                     .project
-                    .clips()
-                    .flat_map(|(_, c)| c.edit.lanes.iter().map(move |l| (l, c.source)))
+                    .all_clips()
+                    .flat_map(|c| c.edit.lanes.iter().map(move |l| (l, c.source)))
                     .find(|(l, src)| l.name(&tracks[*src]) == name)
                     .map_or(glint_core::clip::edit::FULL_VOLUME, |(l, _)| l.volume);
                 let key = name.trim().to_lowercase();
@@ -989,12 +1082,12 @@ impl ClipApp {
             }
         } else {
             let duration = self.project.as_ref().and_then(|s| {
-                let id = s.project.find(key)?;
-                Some(s.sources[s.project.clip(id)?.source].info.duration)
+                let clip = s.project.all_clips().find(|clip| clip.key == key)?;
+                Some(s.sources[clip.source].info.duration)
             });
             let Some(duration) = duration else { return };
             self.change_project(|pr| {
-                let Some(c) = pr.find(key).and_then(|id| pr.clip_mut(id)) else { return false };
+                let Some(c) = pr.all_clips_mut().find(|clip| clip.key == key) else { return false };
                 let Some(lane) = c.edit.lanes.get(k) else { return false };
                 match (near_cut, lane.piece(at, duration)) {
                     (Some(cut), _) => c.edit.merge_audio(k, cut),
@@ -1627,6 +1720,7 @@ impl ClipApp {
             Rect::from_min_size(pos2(area.left(), sound_head.bottom() + GAP + j as f32 * (sound_h + GAP)), vec2(area.width(), sound_h))
         };
         let overlay_at = (overlays.clicks.then(|| overlay_row(0)), overlays.keys.then(|| overlay_row(usize::from(overlays.clicks))));
+        let sound_clips = || clips.iter().map(|(_, c)| c).chain(&state.project.sounds);
         if !rows.is_empty() {
             let (header, color) = if grouped { (HEADER, p.t3) } else { (UNGROUPED, p.acct) };
             painter.text(sound_head.left_center(), Align2::LEFT_CENTER, header, sans(12.0), color);
@@ -1639,8 +1733,9 @@ impl ClipApp {
         // a sound piece clicked (its track, the source time), and one right-clicked
         let mut pick_sound: Option<(usize, i64)> = None;
         let mut piece_act: Option<(u32, usize, i64, Option<i64>)> = None;
-        for (_, c) in &clips {
+        for c in sound_clips() {
             let info = &state.sources[c.source].info;
+            let imported = info.is_audio_only();
             let played = played(c);
             let on = c.key == current;
             for (k, lane) in c.edit.lanes.iter().enumerate() {
@@ -1673,6 +1768,8 @@ impl ClipApp {
                 let resp = ui.interact(block, Id::unique(("clip-sound-block", c.key, k)), Sense::click_and_drag());
                 let resp = if over_header {
                     resp
+                } else if imported {
+                    resp.on_hover_text("click to seek · right-click to silence")
                 } else {
                     let resp = if shift { resp.on_hover_cursor(CursorIcon::Grab) } else { resp };
                     resp.on_hover_text("click, then S to cut · right-click to silence · shift-drag to move")
@@ -1680,7 +1777,7 @@ impl ClipApp {
                 if !over_header && resp.drag_started()
                     && let Some(pt) = pointer
                 {
-                    if shift {
+                    if shift && !imported {
                         dragging = Some(Dragging { key: c.key, grab: t_of(pt.x) - c.at, moved: false, along: true });
                     } else {
                         state.scrubbing = true;
@@ -1688,7 +1785,9 @@ impl ClipApp {
                 }
                 resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{} · {}", names[c.source], rows[j])));
                 let src_at = pointer.and_then(|pt| c.source_at(t_of(pt.x))).or_else(|| c.source_at(c.at));
-                if resp.clicked() {
+                if imported && resp.clicked() {
+                    scrub_to = pointer.map(|pt| t_of(pt.x));
+                } else if resp.clicked() {
                     pick = Some((c.key, src_at));
                     if let (Some(track), Some(at)) = (lane.source, src_at) {
                         pick_sound = Some((track, at));
@@ -1787,9 +1886,8 @@ impl ClipApp {
         let pill_w = painter.layout_no_wrap("200%".into(), mono(11.0), p.t2).size().x + 14.0;
         for (j, name) in rows.iter().enumerate() {
             let r = sound_row(j);
-            let lanes_named: Vec<&glint_core::clip::edit::Lane> = clips
-                .iter()
-                .flat_map(|(_, c)| {
+            let lanes_named: Vec<&glint_core::clip::edit::Lane> = sound_clips()
+                .flat_map(|c| {
                     let tr = &state.sources[c.source].info.tracks;
                     c.edit.lanes.iter().filter(move |l| l.name(tr) == name)
                 })
@@ -2467,11 +2565,16 @@ impl ClipApp {
         let buttons = [
             (ADD_EMPTY, "a silent track in every clip, for editors and sites that expect a set number of tracks"),
             (ADD_VIDEO, "another video on a track of its own · or drop one onto the timeline"),
+            (ADD_SOUND, "add an mp3 or wav at the playhead · or drop one here"),
         ];
         for (i, (text, tip)) in buttons.into_iter().enumerate() {
             let r = Rect::from_min_size(pos2(x, row.center().y - 11.0), vec2(pill_width(ui, text), 22.0));
             if pill(ui, look, r, Id::unique(("clip-strip-add", i)), text, tip).clicked() {
-                if i == 0 { self.add_empty_track() } else { self.browse_add() }
+                match text {
+                    ADD_EMPTY => self.add_empty_track(),
+                    ADD_VIDEO => self.browse_add(),
+                    _ => self.browse_sound(),
+                }
             }
             x = r.right() + 8.0;
         }
@@ -2485,7 +2588,7 @@ impl ClipApp {
 
         let Some(head) = under.sound_head else { return };
         let all_muted = self.project.as_ref().is_some_and(|s| {
-            s.project.clips().all(|(_, c)| {
+            s.project.all_clips().all(|c| {
                 let edit = if c.key == s.current { &self.edit } else { &c.edit };
                 edit.lanes.iter().all(|l| l.muted)
             })
@@ -2501,10 +2604,8 @@ impl ClipApp {
     /// Every sound track of every clip muted, or none: one undo step.
     fn mute_all(&mut self, muted: bool) {
         self.change_project(|pr| {
-            let ids: Vec<ClipId> = pr.clips().map(|(id, _)| id).collect();
             let mut changed = false;
-            for id in ids {
-                let Some(c) = pr.clip_mut(id) else { continue };
+            for c in pr.all_clips_mut() {
                 for k in 0..c.edit.lanes.len() {
                     changed |= c.edit.set_muted(k, muted);
                 }
@@ -2527,11 +2628,9 @@ impl ClipApp {
             state.line = None;
             if current {
                 self.undo.record(hold.before, &self.edit);
-            } else if let Some(id) = state.project.find(hold.key)
-                && state.project.clip(id).is_some_and(|c| c.edit != hold.before)
-            {
+            } else if state.project.all_clips().any(|c| c.key == hold.key && c.edit != hold.before) {
                 let mut before = state.project.clone();
-                if let Some(c) = before.clip_mut(id) {
+                if let Some(c) = before.all_clips_mut().find(|c| c.key == hold.key) {
                     c.edit = hold.before;
                 }
                 state.undo.record(before, &state.project);
@@ -2546,9 +2645,7 @@ impl ClipApp {
             if self.edit.set_range_mix(hold.lane, hold.range, volume, false) {
                 self.sync_gains();
             }
-        } else if let Some(id) = state.project.find(hold.key)
-            && let Some(c) = state.project.clip_mut(id)
-        {
+        } else if let Some(c) = state.project.all_clips_mut().find(|c| c.key == hold.key) {
             c.edit.set_range_mix(hold.lane, hold.range, volume, false);
         }
         ctx.set_cursor_icon(CursorIcon::ResizeVertical);
@@ -2716,9 +2813,7 @@ fn pill(ui: &Ui, look: &Look, rect: Rect, id: Id, text: &str, tip: &str) -> egui
 /// first (so a lane can be deleted); whether any call changed something.
 fn each_named(project: &mut Project, tracks: &[Vec<Track>], name: &str, mut f: impl FnMut(&mut Edit, usize, &[Track]) -> bool) -> bool {
     let mut changed = false;
-    let ids: Vec<ClipId> = project.clips().map(|(id, _)| id).collect();
-    for id in ids {
-        let Some(c) = project.clip_mut(id) else { continue };
+    for c in project.all_clips_mut() {
         let tr = tracks.get(c.source).map_or(&[][..], |t| t.as_slice());
         for k in (0..c.edit.lanes.len()).rev() {
             if c.edit.lanes[k].name(tr) == name {
@@ -2726,6 +2821,8 @@ fn each_named(project: &mut Project, tracks: &[Vec<Track>], name: &str, mut f: i
             }
         }
     }
+    project.sounds.retain(|c| !c.edit.lanes.is_empty());
+
     changed
 }
 

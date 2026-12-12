@@ -32,3 +32,9 @@ pub struct Info {
     /// Why a cut can't start on its own frame; none when it can (a smart cut).
     pub snap: Option<Snap>,
 }
+
+impl Info {
+    pub fn is_audio_only(&self) -> bool {
+        self.size == (0, 0) && !self.tracks.is_empty()
+    }
+}

@@ -20,7 +20,7 @@ use glint_core::clip::math::SECOND;
 use glint_core::clip::project::{Clip, ClipId, Project};
 use super::backend::Audio;
 
-use super::Playback;
+use super::{Playback, set_track_gains};
 use super::player::{AHEAD, Cmd, NO_CLOCK, Player, Shown};
 
 /// How long before a clip comes on its decoder and sound start.
@@ -36,7 +36,7 @@ pub(super) struct Media<'a> {
 
 /// One clip near the playhead: its decoder, the frames it has sent, and its sound.
 struct Voice {
-    player: Player,
+    player: Option<Player>,
     epoch: u64,
     queue: VecDeque<Shown>,
     /// The frame on view, once the clip plays.
@@ -97,6 +97,15 @@ impl Engine {
         }
     }
 
+    pub(super) fn set_volume(&mut self, volume: f32) {
+        self.volume = volume;
+        for voice in self.voices.values() {
+            if let Some(audio) = &voice.audio {
+                audio.gains.set_volume(volume * voice.level);
+            }
+        }
+    }
+
     /// Where the playhead is on the project's clock.
     pub(super) fn time(&self) -> i64 {
         self.from + (self.started.elapsed().as_nanos() / 100) as i64
@@ -139,7 +148,12 @@ impl Engine {
         }
 
         // the clips near the playhead, and the ones gone past
-        let near: Vec<(ClipId, &Clip)> = project.clips().filter(|(_, c)| c.at - PREROLL <= t && t < c.end()).collect();
+        let near: Vec<_> = project
+            .clips()
+            .map(|(id, clip)| (Some(id), clip))
+            .chain(project.sounds.iter().map(|clip| (None, clip)))
+            .filter(|(_, c)| c.at - PREROLL <= t && t < c.end())
+            .collect();
         let keep: Vec<u32> = near.iter().map(|(_, c)| c.key).collect();
         let gone: Vec<u32> = self.voices.keys().copied().filter(|k| !keep.contains(k)).collect();
         let gone: Vec<Voice> = gone.into_iter().filter_map(|k| self.voices.remove(&k)).collect();
@@ -160,13 +174,24 @@ impl Engine {
         for (id, c) in &near {
             let Some(v) = self.voices.get_mut(&c.key) else { continue };
             // its crossfades' level, set before its sound comes on silent
-            let level = project.level_at(*id, t.max(c.at));
-            if let Some(a) = &v.audio
-                && v.level != level
-            {
-                v.level = level;
-                a.gains.set_volume(self.volume * level);
+            let level = id.map_or(1.0, |id| project.level_at(id, t.max(c.at)));
+            if let Some(a) = &v.audio {
+                if v.level != level {
+                    v.level = level;
+                    a.gains.set_volume(self.volume * level);
+                }
+
+                if let Some(m) = media.get(c.source) {
+                    set_track_gains(a, &c.edit, m.info.tracks.len());
+                }
+
+                if t >= c.at && !v.audio_on {
+                    v.audio_on = true;
+                    a.play(v.audio_epoch);
+                }
             }
+
+            let Some(player) = &v.player else { continue };
             if t >= c.at {
                 let Some(src) = c.source_at(t) else { continue };
                 // past a cut piece the picture jumps: seek there
@@ -174,18 +199,12 @@ impl Engine {
                     self.epoch += 1;
                     v.epoch = self.epoch;
                     v.queue.clear();
-                    v.player.send(Cmd::Seek { t: src, epoch: v.epoch, play: true, clock: src });
+                    player.send(Cmd::Seek { t: src, epoch: v.epoch, play: true, clock: src });
                 }
                 v.last = src;
-                v.player.set_clock(src);
-                if !v.audio_on {
-                    v.audio_on = true;
-                    if let Some(a) = &v.audio {
-                        a.play(v.audio_epoch);
-                    }
-                }
+                player.set_clock(src);
                 while v.queue.len() < AHEAD
-                    && let Some(Ok(s)) = v.player.poll()
+                    && let Some(Ok(s)) = player.poll()
                 {
                     if s.epoch == v.epoch {
                         v.queue.push_back(s);
@@ -200,7 +219,7 @@ impl Engine {
             } else {
                 // coming on: fill up, the first frame ready
                 while v.queue.len() < AHEAD
-                    && let Some(Ok(s)) = v.player.poll()
+                    && let Some(Ok(s)) = player.poll()
                 {
                     if s.epoch == v.epoch {
                         v.queue.push_back(s);
@@ -245,20 +264,25 @@ impl Engine {
     /// it hasn't come on yet).
     fn voice(&self, c: &Clip, m: &Media, t: i64, ctx: &egui::Context) -> Voice {
         let place = fit(m.info.size, self.canvas);
-        let player = Player::start(m.path.clone(), (place.w, place.h), ctx.clone());
         let playing = t >= c.at;
         let src = if playing { c.source_at(t) } else { None }
             .or_else(|| c.edit.timed().first().map(|p| p.range.start))
             .unwrap_or(0);
-        player.send(Cmd::Seek { t: src, epoch: self.epoch, play: true, clock: if playing { src } else { NO_CLOCK } });
+        let player = (!m.info.is_audio_only()).then(|| {
+            let player = Player::start(m.path.clone(), (place.w, place.h), ctx.clone());
+            player.send(Cmd::Seek {
+                t: src,
+                epoch: self.epoch,
+                play: true,
+                clock: if playing { src } else { NO_CLOCK },
+            });
+
+            player
+        });
         let audio = (!m.info.tracks.is_empty()).then(|| {
             let streams = m.info.tracks.iter().map(|t| t.stream).collect();
             let a = Audio::start(m.path.clone(), streams, self.volume);
-            for k in 0..m.info.tracks.len() {
-                let lane = c.edit.lanes.iter().find(|l| l.source == Some(k) && !l.muted);
-                a.gains.set_track(k, lane.map_or(0.0, |l| l.gain()));
-                a.gains.set_ranges(k, lane.map_or_else(Arc::default, |l| l.gains.clone()));
-            }
+            set_track_gains(&a, &c.edit, m.info.tracks.len());
             let pieces = Playback::from_source(c.edit.timed(), src);
             a.prepare(Arc::new(pieces), self.epoch);
             a

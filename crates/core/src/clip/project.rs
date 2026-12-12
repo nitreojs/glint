@@ -219,6 +219,7 @@ pub struct Project {
     /// Top first: a clip covers the ones on the tracks after its own.
     pub tracks: Vec<VideoTrack>,
     pub sound_order: Vec<String>,
+    pub sounds: Vec<Clip>,
     next_key: u32,
 }
 
@@ -229,6 +230,7 @@ impl Project {
         Project {
             tracks: vec![VideoTrack { clips: vec![clip], hidden: false }],
             sound_order: Vec::new(),
+            sounds: Vec::new(),
             next_key: 2,
         }
     }
@@ -262,9 +264,40 @@ impl Project {
         })
     }
 
+    pub fn all_clips(&self) -> impl Iterator<Item = &Clip> {
+        self.clips().map(|(_, clip)| clip).chain(&self.sounds)
+    }
+
+    pub fn all_clips_mut(&mut self) -> impl Iterator<Item = &mut Clip> {
+        self.tracks
+            .iter_mut()
+            .flat_map(|track| &mut track.clips)
+            .chain(&mut self.sounds)
+    }
+
+    pub fn add_sound(&mut self, source: usize, at: i64, mut edit: Edit) -> Option<u32> {
+        let duration = self.duration();
+        let at = at.max(0);
+        if at >= duration || edit.lanes.len() != 1 || edit.lanes[0].source != Some(0) {
+            return None;
+        }
+
+        edit.range.end = edit.range.end.min(edit.range.start.saturating_add(duration - at));
+        let clip = Clip::new(source, at, edit);
+        if clip.is_empty() {
+            return None;
+        }
+
+        let clip = self.keyed(clip);
+        let key = clip.key;
+        self.sounds.push(clip);
+
+        Some(key)
+    }
+
     /// Whether there's more than one clip, so the timeline is more than a single video.
     pub fn is_multi(&self) -> bool {
-        self.clips().nth(1).is_some()
+        !self.sounds.is_empty() || self.clips().nth(1).is_some()
     }
 
     /// Where the last clip ends.
@@ -451,7 +484,7 @@ impl Project {
 
     /// Takes a clip out, and its track with it when that leaves the track empty and others remain.
     pub fn remove_clip(&mut self, id: ClipId) -> Option<Clip> {
-        if self.clip(id).is_none() || !self.is_multi() {
+        if self.clip(id).is_none() || self.clips().nth(1).is_none() {
             return None;
         }
         let c = self.tracks[id.track].clips.remove(id.clip);
@@ -483,6 +516,10 @@ impl Project {
     /// edit keeps everything a single video's export does (copying losslessly, smart cuts, gifs);
     /// anything else needs putting together.
     pub fn as_one_edit(&self) -> Option<Edit> {
+        if !self.sounds.is_empty() {
+            return None;
+        }
+
         let mut clips: Vec<&Clip> = self.clips().map(|(_, c)| c).filter(|c| !c.is_empty()).collect();
         clips.sort_by_key(|c| c.at);
         let first = *clips.first()?;
@@ -561,7 +598,7 @@ impl Project {
 
     /// Whether a source is still used by any clip.
     pub fn uses(&self, source: usize) -> bool {
-        self.clips().any(|(_, c)| c.source == source)
+        self.all_clips().any(|c| c.source == source)
     }
 
     /// Splits clip `id` in two at project time `t`, the way a timeline's split does: the footage

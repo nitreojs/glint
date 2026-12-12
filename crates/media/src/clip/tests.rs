@@ -1499,3 +1499,74 @@ fn a_recording_put_together_decodes_without_an_error() {
     let _ = std::fs::remove_file(&out);
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+#[test]
+#[ignore = "needs ffmpeg and ffprobe on PATH"]
+fn imported_wav_and_mp3_sound_only_at_their_place_in_the_export() {
+    use glint_core::clip::project::Project;
+
+    let _com = Com::init();
+    let video = solid("sound", "red", "320x180", 4, &[("mic", 440)]);
+    let sound = video.with_extension("wav");
+    let music = video.with_extension("mp3");
+    let output = video.with_extension("edit.mp4");
+    for path in [&sound, &music] {
+        tool("ffmpeg", &[
+            "-y", "-v", "error", "-f", "lavfi", "-i",
+            "sine=frequency=880:sample_rate=44100:duration=2",
+            path.to_str().unwrap(),
+        ]);
+    }
+
+    let files = [video, sound, music];
+    let infos = [
+        media::probe(&files[0]).unwrap(),
+        media::probe_sound(&files[1]).unwrap(),
+        media::probe_sound(&files[2]).unwrap(),
+    ];
+    let video_index = index::read(&files[0]).unwrap();
+    let sources: Vec<_> = infos.iter().enumerate().map(|(i, info)| Source {
+        info,
+        index: (i == 0).then_some(&video_index),
+        bytes: std::fs::metadata(&files[i]).unwrap().len(),
+        accent: ACCENT,
+    }).collect();
+    let mut project = Project::single(Edit::new(infos[0].duration, 1));
+    let mut bell = Edit::new(infos[1].duration, 1);
+    bell.rename(0, "bell", &infos[1].tracks);
+    bell.set_volume(0, 50);
+    bell.set_range_mix(0, Range { start: SECOND, end: 2 * SECOND }, 0, true);
+    let mut song = Edit::new(infos[2].duration, 1);
+    song.rename(0, "song", &infos[2].tracks);
+    song.range.start = SECOND / 2;
+    project.add_sound(1, SECOND, bell).unwrap();
+    project.add_sound(2, 3 * SECOND, song).unwrap();
+    let progress = Progress { permille: &AtomicU32::new(0), cancel: &AtomicBool::new(false) };
+    for combine in [false, true] {
+        let settings = export::Settings { combine, ..Default::default() };
+        let job = glint_core::clip::compose::plan(&project, &settings, &sources).unwrap();
+        let exported = super::compose::export(&files, &infos, &job, &output, 60, &progress);
+
+        assert_eq!(exported, Ok(true));
+        let duration: f64 = probe(&output, "format=duration")[0].parse().unwrap();
+        assert!((duration - 4.0).abs() < 0.1);
+        let names = probe(&output, "stream_tags=handler_name");
+        if combine {
+            assert_eq!(names[1..], ["mic + bell + song"]);
+            assert!(loudness(&output, 0, 3.2, 0.5) > loudness(&output, 0, 0.2, 0.5) + 1.0);
+        } else {
+            assert_eq!(names[1..], ["mic", "bell", "song"]);
+            assert!(loudness(&output, 1, 0.2, 0.5) < -70.0);
+            let bell_db = loudness(&output, 1, 1.2, 0.5);
+            assert!((-30.0..-24.0).contains(&bell_db), "{bell_db}");
+            assert!(loudness(&output, 1, 2.2, 0.5) < -70.0);
+            assert!(loudness(&output, 2, 2.2, 0.5) < -70.0);
+            assert!(loudness(&output, 2, 3.2, 0.5) > -26.0);
+        }
+        std::fs::remove_file(&output).unwrap();
+    }
+
+    for path in files {
+        std::fs::remove_file(path).unwrap();
+    }
+}

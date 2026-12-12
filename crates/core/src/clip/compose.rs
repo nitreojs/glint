@@ -7,6 +7,7 @@
 //! every part's sound mixed into the output track of the same name. Where two clips on one track
 //! overlap the picture crossfades from one part to the other, and their sounds fade across.
 
+use super::edit::{Lane, Speed};
 use super::export::{
     self, AAC_BYTES_PER_SECOND, Compress, Format, KEEP_QP, MB, Settings, Source, Video, VideoJob, base_size, scaled,
 };
@@ -62,7 +63,17 @@ pub struct Cut {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct SoundPart {
+    pub source: usize,
+    pub output: usize,
+    pub at: i64,
+    pub range: Range,
+    pub lane: Lane,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ComposeJob {
+    pub sounds: Vec<SoundPart>,
     pub parts: Vec<Part>,
     pub cuts: Vec<Cut>,
     pub size: (u32, u32),
@@ -161,6 +172,14 @@ pub fn plan(project: &Project, s: &Settings, sources: &[Source]) -> Result<Compo
     // parts in a steady order: top track first, then by time
     let mut parts: Vec<Part> = Vec::new();
     let mut names: Vec<String> = Vec::new();
+    let mut channel = |name: &str| {
+        if let Some(i) = names.iter().position(|n| n == name) {
+            return i;
+        }
+        names.push(name.to_owned());
+
+        names.len() - 1
+    };
     for (id, clip) in project.clips() {
         if clip.is_empty() {
             continue;
@@ -171,17 +190,7 @@ pub fn plan(project: &Project, s: &Settings, sources: &[Source]) -> Result<Compo
             Video::Encode { size, .. } => size,
             Video::Copy => src.info.size,
         };
-        let sounds = job
-            .tracks
-            .iter()
-            .map(|t| match names.iter().position(|n| *n == t.name) {
-                Some(i) => i,
-                None => {
-                    names.push(t.name.clone());
-                    names.len() - 1
-                }
-            })
-            .collect();
+        let sounds = job.tracks.iter().map(|t| channel(&t.name)).collect();
         let (fade_in, fade_out) = project.fades(id);
         let place = fit(picture, size);
         parts.push(Part { id, source: clip.source, at: clip.at, len: clip.len(), job, place, sounds, fade_in, fade_out });
@@ -190,9 +199,52 @@ pub fn plan(project: &Project, s: &Settings, sources: &[Source]) -> Result<Compo
         return Err("the selection has no frames".into());
     }
 
-    order_sounds(project, &mut names, parts.iter_mut().flat_map(|part| &mut part.sounds));
+    let len = project.duration();
+    let mut sounds = Vec::new();
+    for clip in &project.sounds {
+        let [lane] = clip.edit.lanes.as_slice() else {
+            return Err("a sound needs one track".into());
+        };
+
+        if lane.muted || clip.at >= len || clip.is_empty() {
+            continue;
+        }
+
+        let src = sources.get(clip.source).ok_or("a sound file is missing")?;
+        if !src.info.is_audio_only() || lane.source != Some(0) {
+            return Err("a sound track is missing".into());
+        }
+
+        let pieces = clip.edit.timed();
+        let [piece] = pieces.as_slice() else {
+            return Err("split the sound into separate clips".into());
+        };
+
+        if piece.speed != Speed::NORMAL {
+            return Err("can't change a sound's speed".into());
+        }
+
+        let mut range = piece.range;
+        range.end = range.end.min(range.start.saturating_add(len - clip.at));
+        sounds.push(SoundPart {
+            source: clip.source,
+            output: channel(lane.name(&src.info.tracks)),
+            at: clip.at,
+            range,
+            lane: lane.clone(),
+        });
+    }
+
+    let channels = parts.iter_mut()
+        .flat_map(|part| &mut part.sounds)
+        .chain(sounds.iter_mut().map(|sound| &mut sound.output));
+    order_sounds(project, &mut names, channels);
+
     if s.combine && names.len() > 1 {
         names = vec![names.join(" + ")];
+        for sound in &mut sounds {
+            sound.output = 0;
+        }
         for p in &mut parts {
             p.sounds.iter_mut().for_each(|o| *o = 0);
         }
@@ -207,7 +259,6 @@ pub fn plan(project: &Project, s: &Settings, sources: &[Source]) -> Result<Compo
             fade: shot.fade.and_then(|f| Some((part_of(f.into)?, f.range))),
         })
         .collect();
-    let len = project.duration();
 
     let kbps = s.kbps.filter(|k| export::KBPS.contains(k));
     let compress = s.compress.filter(|_| kbps.is_none() && target.is_none());
@@ -226,7 +277,7 @@ pub fn plan(project: &Project, s: &Settings, sources: &[Source]) -> Result<Compo
         (None, None, None) => (default, Some(KEEP_QP)),
     };
 
-    Ok(ComposeJob { parts, cuts, size, fps, codec, bitrate, qp, target, tracks: names, len })
+    Ok(ComposeJob { parts, sounds, cuts, size, fps, codec, bitrate, qp, target, tracks: names, len })
 }
 
 #[cfg(test)]
@@ -352,3 +403,7 @@ mod tests {
         assert!(plan(&p, &Settings { format: Format::Gif, ..Settings::default() }, &sources).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "sound_tests.rs"]
+mod sound_tests;

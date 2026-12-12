@@ -47,6 +47,12 @@ pub(crate) fn probe(path: &Path) -> Result<Info, String> {
     media::probe(path)
 }
 
+pub(crate) fn probe_sound(path: &Path) -> Result<Info, String> {
+    let _com = Com::init();
+
+    media::probe_sound(path)
+}
+
 pub(crate) fn hevc() -> bool {
     let _com = Com::init();
     media::has_encoder(MFVideoFormat_HEVC)
@@ -150,10 +156,23 @@ pub(crate) fn save_dialog(owner: Handle, suggested: &Path, ext: &str) -> Option<
 
 /// Asks for a video to open, starting in `folder` when given.
 pub(crate) fn open_dialog(owner: Handle, folder: Option<&Path>) -> Option<PathBuf> {
+    pick_file(owner, folder, w!("videos"), &super::super::VIDEO_EXTS)
+}
+
+pub(crate) fn open_sound_dialog(owner: Handle, folder: Option<&Path>) -> Option<PathBuf> {
+    pick_file(owner, folder, w!("sounds"), &super::super::SOUND_EXTS)
+}
+
+fn pick_file(
+    owner: Handle,
+    folder: Option<&Path>,
+    name: PCWSTR,
+    extensions: &[&str],
+) -> Option<PathBuf> {
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let spec = HSTRING::from(super::super::VIDEO_EXTS.map(|e| format!("*.{e}")).join(";"));
-        dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("videos"), pszSpec: PCWSTR(spec.as_ptr()) }]).ok()?;
+        let spec = HSTRING::from(extensions.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";"));
+        dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: name, pszSpec: PCWSTR(spec.as_ptr()) }]).ok()?;
         if let Some(dir) = folder.filter(|d| d.is_dir())
             && let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(dir.as_os_str()), None)
         {

@@ -60,6 +60,7 @@ pub use crate::launch::CLIP_ARG;
 /// What the editor opens: dropped, picked, or given to `--clip`.
 #[cfg(windows)]
 pub const VIDEO_EXTS: [&str; 4] = ["mp4", "mov", "m4v", "mkv"];
+const SOUND_EXTS: [&str; 2] = ["mp3", "wav"];
 const TITLE: &str = "glint clip";
 const WINDOW: [f32; 2] = [1100.0, 740.0];
 const MIN_WINDOW: [f32; 2] = [860.0, 560.0];
@@ -92,6 +93,10 @@ fn probe(path: PathBuf) -> Opened {
         index::read(&path).map_err(|e| log(&format!("clip: no sample index for {}: {e}", path.display()))).ok()
     });
     Opened { path, info, index }
+}
+
+fn is_sound(path: &Path) -> bool {
+    path.extension().is_some_and(|e| SOUND_EXTS.iter().any(|v| e.eq_ignore_ascii_case(v)))
 }
 
 fn is_video(path: &Path) -> bool {
@@ -156,6 +161,18 @@ enum Play {
     Paused,
     Starting,
     Running { at: Instant, from: i64 },
+}
+
+fn set_track_gains(audio: &Audio, edit: &Edit, tracks: usize) {
+    for k in 0..tracks {
+        let lane = edit.lanes.iter().find(|lane| lane.source == Some(k) && !lane.muted);
+        if let Some(lane) = lane {
+            audio.gains.set_ranges(k, lane.gains.clone());
+            audio.gains.set_track(k, lane.gain());
+        } else {
+            audio.gains.set_track(k, 0.0);
+        }
+    }
 }
 
 struct Playback {
@@ -573,11 +590,7 @@ impl ClipApp {
     fn sync_gains(&self) {
         let Some(a) = &self.audio else { return };
         a.gains.set_volume(self.saved.volume);
-        for k in 0..self.info().map_or(0, |i| i.tracks.len()) {
-            let lane = self.edit.lanes.iter().find(|l| l.source == Some(k) && !l.muted);
-            a.gains.set_track(k, lane.map_or(0.0, |l| l.gain()));
-            a.gains.set_ranges(k, lane.map_or_else(Arc::default, |l| l.gains.clone()));
-        }
+        set_track_gains(a, &self.edit, self.info().map_or(0, |i| i.tracks.len()));
     }
 
     fn busy(&self) -> bool {

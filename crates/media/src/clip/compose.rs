@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use glint_core::clip::compose::{ComposeJob, Place};
+use glint_core::clip::compose::{ComposeJob, Place, SoundPart};
 use glint_core::clip::export::{AAC_BYTES_PER_SECOND, Job, Video};
 use glint_core::clip::info::Info;
 use glint_core::clip::math::{Range, SECOND};
@@ -88,11 +88,19 @@ fn run(srcs: &[PathBuf], infos: &[Info], job: &ComposeJob, out: &Path, effort: u
         files.push(file);
     }
 
-    match put_together(&files, job, out, effort, p, true) {
+    let mut parts = files.iter().map(|f| media::probe(f)).collect::<Result<Vec<_>, _>>()?;
+    for sound in &job.sounds {
+        let path = srcs.get(sound.source).ok_or("a sound file is missing")?;
+        let info = infos.get(sound.source).ok_or("a sound track is missing")?;
+        files.push(path.clone());
+        parts.push(info.clone());
+    }
+
+    match put_together(&files, &parts, job, out, effort, p, true) {
         Err(e) if !p.cancelled() => {
             log(&format!("compose: on the gpu failed, retrying in software: {e}"));
             let _ = std::fs::remove_file(out);
-            put_together(&files, job, out, effort, p, false).map_err(|soft| {
+            put_together(&files, &parts, job, out, effort, p, false).map_err(|soft| {
                 log(&format!("compose: in software failed too: {soft}"));
                 e
             })
@@ -198,7 +206,10 @@ impl Resampler {
 }
 
 /// One part's sound track going into an output track.
-struct Sound {
+struct Sound<'a> {
+    imported: Option<&'a SoundPart>,
+    rate: u32,
+    shape: pcm::Lane,
     file: usize,
     /// The part's own track.
     track: usize,
@@ -220,7 +231,29 @@ struct Sound {
     eof: bool,
 }
 
-impl Sound {
+impl Sound<'_> {
+    fn new(file: usize, track: usize, span: Range) -> Self {
+        Self {
+            imported: None,
+            rate: RATE,
+            shape: pcm::Lane::new(0),
+            file,
+            track,
+            from: pcm::frames(span.start, RATE),
+            to: pcm::frames(span.end, RATE),
+            reader: None,
+            stream: 0,
+            channels: 2,
+            resampler: None,
+            early: 0,
+            fade_in: 0,
+            fade_out: 0,
+            queue: VecDeque::new(),
+            head: 0,
+            eof: false,
+        }
+    }
+
     fn open(&mut self, file: &Path, info: &Info) -> Result<(), String> {
         let t = info.tracks.get(self.track).ok_or("a clip lost a sound track")?;
         let reader = media::open(file, None)?;
@@ -230,6 +263,12 @@ impl Sound {
         }
         let (rate, channels) = media::float_native(&reader, t.stream)?;
         (self.stream, self.channels) = (t.stream, channels);
+        if let Some(part) = self.imported
+            && part.range.start > 0
+        {
+            media::seek(&reader, part.range.start)?;
+        }
+        self.rate = rate;
         self.resampler = Some(Resampler::new(rate));
         self.reader = Some(reader);
         // the early frames come first and are let go of unheard
@@ -242,11 +281,24 @@ impl Sound {
         let Some(reader) = &self.reader else { return Ok(()) };
         while !self.eof && self.head + ((self.queue.len() / 2) as i64) < upto {
             match media::read(reader, self.stream)? {
-                Got::Sample { sample, .. } => {
+                Got::Sample { ts, sample, .. } => {
                     media::floats(&sample, decoded)?;
                     pcm::to_stereo(decoded, self.channels, stereo);
+                    let mut skip = 0;
+                    if let Some(part) = self.imported {
+                        let at = pcm::frames(ts, self.rate);
+                        let start = pcm::frames(part.range.start, self.rate);
+                        skip = start.saturating_sub(at).clamp(0, (stereo.len() / 2) as i64) as usize * 2;
+                        if !part.lane.gains.is_empty() {
+                            self.shape.reset(at);
+                            self.shape.push(at, stereo);
+                            stereo.fill(0.0);
+                            let mut gain = 1.0;
+                            self.shape.take_shaped(stereo, &mut gain, 1.0, 0.0, &part.lane.gains, self.rate);
+                        }
+                    }
                     if let Some(r) = &mut self.resampler {
-                        r.push(stereo, &mut self.queue);
+                        r.push(&stereo[skip..], &mut self.queue);
                     }
                 }
                 Got::End(_) => self.eof = true,
@@ -257,7 +309,7 @@ impl Sound {
 
     /// How loud output frame `f` plays, through its crossfades.
     fn level(&self, f: i64) -> f32 {
-        let mut level = 1.0;
+        let mut level = self.imported.map_or(1.0, |part| part.lane.gain());
         if f < self.from + self.fade_in {
             level *= crossfade_gain(fade_k(Range { start: self.from, end: self.from + self.fade_in }, f));
         }
@@ -286,8 +338,15 @@ impl Sound {
     }
 }
 
-fn put_together(files: &[PathBuf], job: &ComposeJob, out: &Path, effort: u32, p: &Progress, gpu: bool) -> Result<bool, String> {
-    let infos = files.iter().map(|f| media::probe(f)).collect::<Result<Vec<_>, _>>()?;
+fn put_together(
+    files: &[PathBuf],
+    infos: &[Info],
+    job: &ComposeJob,
+    out: &Path,
+    effort: u32,
+    p: &Progress,
+    gpu: bool,
+) -> Result<bool, String> {
     // A copied part starts on the keyframe media foundation seeks to, which can come before the
     // clip's start (measured: 0.5 s on a game recording, with nothing in the job saying so); it's
     // longer by that much, all of it at the front. Encoded parts start on their frame.
@@ -295,7 +354,7 @@ fn put_together(files: &[PathBuf], job: &ComposeJob, out: &Path, effort: u32, p:
     // (measured 7 and 14 ms): taken for one, it moves the whole part by about half a frame, where
     // the recording's jittery frame times fall either side of the output's and frames repeat.
     let noise = 3 * SECOND / job.fps.max(1.0) as i64;
-    let early: Vec<i64> = (job.parts.iter().zip(&infos))
+    let early: Vec<i64> = (job.parts.iter().zip(infos))
         .map(|(pt, info)| match info.duration - pt.len {
             e if pt.job.video == Video::Copy && e > noise => e.min(10 * SECOND),
             _ => 0,
@@ -327,22 +386,19 @@ fn put_together(files: &[PathBuf], job: &ComposeJob, out: &Path, effort: u32, p:
             for (k, &o) in part.sounds.iter().enumerate() {
                 let span = part.span();
                 sounds[o].push(Sound {
-                    file: i,
-                    track: k,
-                    from: pcm::frames(span.start, RATE),
-                    to: pcm::frames(span.end, RATE),
-                    reader: None,
-                    stream: 0,
-                    channels: 2,
-                    resampler: None,
                     early: pcm::frames(early[i], RATE),
                     fade_in: pcm::frames(part.fade_in, RATE),
                     fade_out: pcm::frames(part.fade_out, RATE),
-                    queue: VecDeque::new(),
-                    head: 0,
-                    eof: false,
+                    ..Sound::new(i, k, span)
                 });
             }
+        }
+        for (i, part) in job.sounds.iter().enumerate() {
+            let span = Range { start: part.at, end: part.at + part.range.len() };
+            sounds[part.output].push(Sound {
+                imported: Some(part),
+                ..Sound::new(job.parts.len() + i, 0, span)
+            });
         }
         let (mut decoded, mut stereo, mut mix, mut bytes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut written = 0i64;
@@ -545,20 +601,11 @@ mod tests {
     #[test]
     fn a_crossfading_sound_fades_in_and_out_at_equal_power() {
         let mut s = Sound {
-            file: 0,
-            track: 0,
             from: 100,
             to: 300,
-            reader: None,
-            stream: 0,
-            channels: 2,
-            resampler: None,
-            early: 0,
             fade_in: 100,
             fade_out: 50,
-            queue: VecDeque::new(),
-            head: 0,
-            eof: false,
+            ..Sound::new(0, 0, Range { start: 0, end: 0 })
         };
         assert_eq!((s.level(100), s.level(200), s.level(249)), (0.0, 1.0, 1.0));
         assert!((s.level(150) - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3);
