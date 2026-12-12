@@ -960,8 +960,14 @@ impl ClipApp {
         let before = state.project.clone();
         if !f(&mut state.project, &state.sources) {
             state.project = before;
+
             return false;
         }
+
+        if before == state.project {
+            return true;
+        }
+
         let was_multi = before.is_multi();
         state.undo.record(before, &state.project);
         state.done.push(Tag::Project);
@@ -2701,10 +2707,10 @@ impl ClipApp {
                         pr.move_clip(id, track, at).is_some()
                     }
                     Target::New { top } => {
-                        let before = pr.clone();
                         let at = snap_start(pr, id, at, &edges, within);
+
                         // the only clip of the end track dropped past it, where it was: no step
-                        pr.move_to_new_track(id, at, top).is_some() && *pr != before
+                        pr.move_to_new_track(id, at, top).is_some()
                     }
                 }
             });

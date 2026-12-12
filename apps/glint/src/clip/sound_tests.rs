@@ -1033,3 +1033,85 @@ fn scrubbing_music_past_a_trimmed_video_shows_the_project_gap() {
     assert!(h.app.project_canvas().is_none());
     assert!((h.app.pos - 30 * SECOND).abs() < SECOND / 5);
 }
+
+#[test]
+fn returning_linked_sound_to_its_row_keeps_marker_and_project_undo_in_order() {
+    let mut h = Harness::new(2);
+    h.add_video("second.mp4", 10, 1);
+    h.click(h.at("video 1"));
+    let second = h.project_clip(1);
+    h.app.pos = 5 * SECOND;
+    h.key(Key::M, true);
+    h.key(Key::M, false);
+    h.settle();
+    assert_eq!(h.app.edit.markers, [5 * SECOND]);
+
+    let cancel = |h: &mut Harness| {
+        let start = h.widget(("clip-sound-block", second.key, 0_usize)).center() + vec2(0.0, 5.0);
+        let other = pos2(start.x, h.at("spotifast.exe").y);
+        let button = |pressed| Event::PointerButton {
+            pos: start,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::SHIFT,
+        };
+
+        h.frame(vec![
+            Event::ModifiersChanged(Modifiers::SHIFT),
+            Event::PointerMoved(start),
+            button(true),
+        ]);
+        h.frame(vec![Event::PointerMoved(other)]);
+        h.frame(vec![Event::PointerMoved(start)]);
+        h.frame(vec![button(false)]);
+        h.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        h.settle();
+
+        assert_eq!(h.project_clip(1).at, second.at);
+        assert!(h.starts("it'd cover another clip").is_none());
+    };
+
+    cancel(&mut h);
+    h.undo();
+    assert!(h.app.edit.markers.is_empty());
+    assert!(h.app.project.as_ref().unwrap().project_for_tests().tracks[0].hidden);
+
+    h.undo();
+    assert!(!h.app.project.as_ref().unwrap().project_for_tests().tracks[0].hidden);
+    cancel(&mut h);
+    h.redo();
+    assert!(h.app.project.as_ref().unwrap().project_for_tests().tracks[0].hidden);
+    h.redo();
+    assert_eq!(h.app.edit.markers, [5 * SECOND]);
+}
+
+#[test]
+fn the_ruler_over_an_audio_tail_keeps_s_from_cutting_a_previously_selected_video_lane() {
+    let mut h = Harness::new(1);
+    h.app.strip_single = true;
+    h.settle();
+    added(&mut h, "music", 42 * SECOND);
+    let linked = h.widget(("clip-sound-block", h.project_clip(0).key, 0_usize));
+    h.click(linked.center() + vec2(0.0, 5.0));
+    let before = h.app.edit.clone();
+    let tail = block(&h, 0).center();
+    h.click(pos2(tail.x, h.widget("clip-strip-ruler").center().y));
+
+    assert!(matches!(h.app.selected, Some(Selected::Audio { .. })));
+    assert!(h.app.transport_times().0 > 42 * SECOND);
+    assert!(h.app.overlay_source().is_none());
+
+    h.key(Key::S, true);
+    h.key(Key::S, false);
+    h.settle();
+
+    assert_eq!(h.app.edit, before);
+    assert_eq!(sounds(&h).len(), 1);
+    h.click(tail);
+    h.key(Key::S, true);
+    h.key(Key::S, false);
+    h.settle();
+
+    assert_eq!(h.app.edit, before);
+    assert_eq!(sounds(&h).len(), 2);
+}

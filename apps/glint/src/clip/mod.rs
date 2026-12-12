@@ -1287,7 +1287,7 @@ impl ClipApp {
         if let Some(t) = target {
             self.jump(t);
         }
-        if split {
+        if split && self.previewing_current() {
             if let Some(Selected::Audio { source, .. }) = self.selected {
                 if self.change(|e| e.split_audio(source, pos, duration)) {
                     self.select_timeline(Some(Selected::Audio { source, at: pos }));
