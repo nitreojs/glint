@@ -1,4 +1,6 @@
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Crop {
     pub x: u32,
     pub y: u32,
@@ -118,16 +120,16 @@ impl Crop {
         let mut e = self.edges();
         let Some(r) = ratio else {
             if grip.left {
-                e.x0 = (e.x0 + d.0).clamp(0.0, e.x1 - min);
+                e.x0 = (e.x0 + d.0).clamp(0.0, (e.x1 - min).max(0.0));
             }
             if grip.right {
-                e.x1 = (e.x1 + d.0).clamp(e.x0 + min, sw);
+                e.x1 = (e.x1 + d.0).clamp((e.x0 + min).min(sw), sw);
             }
             if grip.top {
-                e.y0 = (e.y0 + d.1).clamp(0.0, e.y1 - min);
+                e.y0 = (e.y0 + d.1).clamp(0.0, (e.y1 - min).max(0.0));
             }
             if grip.bottom {
-                e.y1 = (e.y1 + d.1).clamp(e.y0 + min, sh);
+                e.y1 = (e.y1 + d.1).clamp((e.y0 + min).min(sh), sh);
             }
             return Crop::from_edges(e, src);
         };

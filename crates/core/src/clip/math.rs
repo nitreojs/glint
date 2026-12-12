@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 pub const SECOND: i64 = 10_000_000;
 
 pub const GIF_FPS: [u32; 4] = [10, 15, 24, 30];
@@ -19,7 +21,7 @@ pub fn snap(t: i64, fps: f64) -> i64 {
     frame_time((t.max(0) as f64 * fps / SECOND as f64).round() as i64, fps)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Range {
     pub start: i64,
     pub end: i64,

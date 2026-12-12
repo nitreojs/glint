@@ -134,6 +134,7 @@ pub(crate) fn save_dialog(owner: Handle, suggested: &Path, ext: &str) -> Option<
         let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         let (name, spec) = match ext {
             "gif" => (w!("GIF animation"), w!("*.gif")),
+            "glint" => (w!("glint project"), w!("*.glint")),
             _ => (w!("MP4 video"), w!("*.mp4")),
         };
         dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: name, pszSpec: spec }]).ok()?;
@@ -161,6 +162,13 @@ pub(crate) fn open_dialog(owner: Handle, folder: Option<&Path>) -> Option<PathBu
 
 pub(crate) fn open_sound_dialog(owner: Handle, folder: Option<&Path>) -> Option<PathBuf> {
     pick_file(owner, folder, w!("sounds"), &super::super::SOUND_EXTS)
+}
+
+pub(crate) fn open_file_dialog(owner: Handle, folder: Option<&Path>) -> Option<PathBuf> {
+    let mut extensions = super::super::VIDEO_EXTS.to_vec();
+    extensions.push("glint");
+
+    pick_file(owner, folder, w!("videos and projects"), &extensions)
 }
 
 fn pick_file(

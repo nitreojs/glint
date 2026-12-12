@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -54,6 +54,7 @@ use scan::{Found, Scan};
 use clicklane::ClickDrag;
 use keylane::KeyDrag;
 use timeline::{Drag, Nudge, View};
+use tracks::document::{Reading, is_project};
 use wave::Waves;
 
 pub use crate::launch::CLIP_ARG;
@@ -109,7 +110,8 @@ fn title(name: &str) -> String {
 }
 
 /// Opens the editor on `path`, or on its start screen without one.
-pub fn run(path: Option<PathBuf>) {
+pub fn run(mut path: Option<PathBuf>) {
+    let project = path.take_if(|p| is_project(p));
     let (file, hevc) = std::thread::spawn(move || {
         (path.map(probe), backend::hevc())
     })
@@ -151,6 +153,10 @@ pub fn run(path: Option<PathBuf>) {
             }
             let mut app = ClipApp::new(file, cfg.effort, cfg.after_trim, cfg.upload_destination.trim().to_string(), saved, accent);
             (app.hwnd, app.live, app.hevc, app.strip_single) = (hwnd, true, hevc, true);
+            if let Some(path) = project {
+                app.open(path, None);
+            }
+
             Ok(Box::new(app))
         }),
     );
@@ -278,6 +284,7 @@ enum Note {
     Copied,
     Info(String),
     Failed(String),
+    Missing(Box<Reading>),
     /// Another file opened over this one's unsaved edits, which "back" brings back.
     Left(String),
 }
@@ -309,6 +316,7 @@ struct ClipApp {
     effort: u32,
     after_trim: AfterTrim,
     trimmed: Vec<closing::Trimmed>,
+    project_media: HashSet<u64>,
     confirm_cleanup: Option<Vec<PathBuf>>,
     closing: bool,
     hwnd: Option<Handle>,
@@ -459,6 +467,7 @@ impl ClipApp {
             effort,
             after_trim,
             trimmed: Vec::new(),
+            project_media: HashSet::new(),
             confirm_cleanup: None,
             closing: false,
             hwnd: None,
@@ -1119,9 +1128,11 @@ impl ClipApp {
         let Some(dest) = actions::save_dialog(self.owner(), &suggested, if gif { "gif" } else { "mp4" }) else {
             return;
         };
-        if dest != self.path {
-            self.export(Some(dest), Then::Nothing);
+        if self.project_source(&dest) || is_project(&dest) {
+            return self.toast(Note::Failed("choose a different name to keep the project intact".into()));
         }
+
+        self.export(Some(dest), Then::Nothing);
     }
 
     fn delete(&mut self, ctx: &egui::Context) {

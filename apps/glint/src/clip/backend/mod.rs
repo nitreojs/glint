@@ -1,7 +1,12 @@
 use std::sync::atomic::{AtomicBool, AtomicU32};
 
 #[cfg(windows)]
+mod local;
+#[cfg(windows)]
 mod windows;
+
+#[cfg(windows)]
+pub(super) use local::local_file;
 
 #[cfg(windows)]
 pub(super) use windows::*;

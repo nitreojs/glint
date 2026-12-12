@@ -32,9 +32,24 @@ fn originals_to_recycle(trimmed: &[Trimmed]) -> Vec<PathBuf> {
     }).collect()
 }
 
+pub(super) fn media_id(path: &Path) -> u64 {
+    let full = std::fs::canonicalize(path).or_else(|_| std::path::absolute(path));
+
+    path_id(full.as_deref().unwrap_or(path))
+}
+
 impl ClipApp {
+    pub(super) fn protect_project_media(&mut self, sources: impl Iterator<Item = u64>) {
+        self.project_media.extend(sources);
+        for pending in &mut self.trimmed {
+            if self.project_media.contains(&media_id(&pending.original)) {
+                pending.edit = None;
+            }
+        }
+    }
+
     pub(super) fn remember_trim(&mut self, output: &Path, edit: Edit) {
-        if self.after_trim == AfterTrim::KeepBoth {
+        if self.after_trim == AfterTrim::KeepBoth || self.project_media.contains(&media_id(&self.path)) {
             return;
         }
         let source = path_id(&self.path);

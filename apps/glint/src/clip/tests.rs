@@ -1342,7 +1342,7 @@ fn file(name: &str, tracks: usize) -> Opened {
 #[test]
 fn without_a_file_the_editor_offers_a_drop_zone_and_tells_videos_apart() {
     let mut h = Harness::start(None);
-    assert!(h.has("drop a video") && h.has("mp4 · mov · m4v · mkv") && h.has("open file…"));
+    assert!(h.has("drop a video or project") && h.has("mp4 · mov · m4v · mkv · glint") && h.has("open file…"));
     assert!(!h.has("export") && !h.has("save"), "no panel without a file");
 
     h.hovered = vec![PathBuf::from("C:/clips/run.mkv")];
@@ -1354,8 +1354,34 @@ fn without_a_file_the_editor_offers_a_drop_zone_and_tells_videos_apart() {
     h.hovered.clear();
     h.dropped = vec![PathBuf::from("C:/clips/notes.txt")];
     h.settle();
-    assert!(h.has("opens mp4, mov, m4v and mkv") && h.app.opening.is_none());
-    assert!(h.has("drop a video"));
+    assert!(h.has("opens mp4, mov, m4v, mkv and .glint projects") && h.app.opening.is_none());
+    assert!(h.has("drop a video or project"));
+}
+
+#[test]
+fn projects_share_the_save_menu_and_open_even_over_the_timeline() {
+    let mut h = Harness::new(1);
+    h.add_video("second.mp4", 10, 1);
+    let more = h.ctx.read_response(Id::unique("clip-more")).unwrap().rect;
+    h.click(more.center());
+    assert!(h.has("save as…") && h.has("save project…") && h.has("copy file"));
+    h.click(more.center());
+
+    let over = h.at("+ add empty track");
+    h.frame(vec![Event::PointerMoved(over)]);
+    let path = PathBuf::from("C:/nowhere/missing.glint");
+    h.hovered = vec![path.clone()];
+    h.settle();
+    assert!(h.has("drop to open") && !h.has("drop to add it on a track of its own"));
+
+    h.hovered.clear();
+    h.dropped = vec![path];
+    h.frame(Vec::new());
+    h.opened_by_now();
+
+    assert!(h.starts("can't open missing.glint").is_some());
+    assert!(h.has("video 1") && h.has("video 2"));
+    assert!(h.app.adding.is_none());
 }
 
 #[test]

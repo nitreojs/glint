@@ -12,14 +12,16 @@ const ITEM_H: f32 = 32.0;
 
 enum Item {
     SaveAs,
+    SaveProject,
     Copy,
     Upload,
     Folder,
     Delete,
 }
 
-const ITEMS: [(Item, &str, &str); 5] = [
+const ITEMS: [(Item, &str, &str); 6] = [
     (Item::SaveAs, "save as…", super::backend::SAVE_AS_KEY),
+    (Item::SaveProject, "save project…", ""),
     (Item::Copy, "copy file", super::backend::COPY_KEY),
     (Item::Upload, "upload", super::backend::UPLOAD_KEY),
     (Item::Folder, "open folder", ""),
@@ -48,7 +50,7 @@ const KEYS: [(&[&str], &str, &str); 22] = [
     (&["enter"], "", "save"),
     (&[super::backend::SAVE_AS_KEY], "", "save as…"),
     (&[super::backend::COPY_KEY], "", "copy the file"),
-    (&[super::backend::OPEN_KEY], "/ drop", "open a video"),
+    (&[super::backend::OPEN_KEY], "/ drop", "open a video or project"),
     (&["?"], "", "this sheet"),
 ];
 
@@ -126,12 +128,15 @@ impl ClipApp {
             painter.rect(rect, 8, p.surf, Stroke::new(1.0, p.line2), StrokeKind::Inside);
             let mut y = rect.top() + 4.0;
             for (i, (item, name, keys)) in ITEMS.iter().enumerate() {
-                if i == 3 {
+                if matches!(item, Item::Folder) {
                     ui.painter().hline(rect.left() + 4.0..=rect.right() - 4.0, y + 4.5, Stroke::new(1.0, p.line2));
                     y += 9.0;
                 }
                 let r = Rect::from_min_size(pos2(rect.left() + 4.0, y), vec2(MENU_W - 8.0, ITEM_H));
                 let mut resp = ui.interact(r, Id::unique(("clip-menu-item", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                if matches!(item, Item::SaveProject) {
+                    resp = resp.on_hover_text("save the editable timeline · keep the source files");
+                }
                 if matches!(item, Item::Upload) {
                     resp = resp.on_hover_text(format!("uploads to {}", self.host));
                 }
@@ -166,6 +171,7 @@ impl ClipApp {
         self.menu = false;
         match ITEMS[i].0 {
             Item::SaveAs => self.save_as(),
+            Item::SaveProject => self.save_project(ctx),
             Item::Copy => self.export(None, Then::Copy),
             Item::Upload => self.export(None, Then::Upload),
             Item::Folder => super::actions::show_in_folder(&self.path),
@@ -198,6 +204,7 @@ impl ClipApp {
         let life = match toast.note {
             Note::Failed(_) | Note::Left(_) => 6.0,
             Note::Saved => 8.0,
+            Note::Missing(_) => 20.0,
             Note::Uploaded { .. } => 4.0,
             _ => 2.2,
         };
@@ -237,6 +244,7 @@ impl ClipApp {
                 Note::Copied => ("copied, paste it anywhere".into(), None, p.t1),
                 Note::Info(s) => (s.clone(), None, p.t2),
                 Note::Failed(s) => (s.clone(), None, p.warn),
+                Note::Missing(reading) => (reading.message(), Some("locate…"), p.warn),
                 Note::Left(name) => (format!("{name}: edits kept · "), Some("back"), p.t1),
             };
             let painter = ui.painter();
@@ -266,6 +274,7 @@ impl ClipApp {
         match (&toast.note, action) {
             (Note::Saved, action) => self.share_export(action),
             (Note::Uploaded { url, .. }, Action::Open) => super::actions::open_url(url),
+            (Note::Missing(_), Action::Open) => self.locate_source(),
             (Note::Left(_), Action::Open) => {
                 self.toast = None;
                 self.back();

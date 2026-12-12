@@ -18,7 +18,7 @@ use glint_core::gallery::{Item, Maker, path_id};
 use glint_ui::widgets::{self, Kind, Look, anim, ease, mix, mono, sans, semibold};
 
 use super::preview::GLASS;
-use super::{ClipApp, LETTERBOX, Note, Opened, is_sound, is_video, probe, title};
+use super::{ClipApp, LETTERBOX, Note, Opened, Reading, is_project, is_sound, is_video, probe, title};
 
 /// How many recordings the start screen offers at most.
 const RECENT: usize = 5;
@@ -26,7 +26,7 @@ const CARD_MIN_W: f32 = 150.0;
 const CARD_GAP: f32 = 12.0;
 const ZONE_MAX_W: f32 = 720.0;
 #[cfg(windows)]
-pub(super) const ONLY_VIDEOS: &str = "opens mp4, mov, m4v and mkv";
+pub(super) const ONLY_VIDEOS: &str = "opens mp4, mov, m4v, mkv and .glint projects";
 
 /// The start screen's newest recordings, read off the UI thread.
 #[derive(Default)]
@@ -98,7 +98,12 @@ impl Start {
 pub(super) struct Opening {
     path: PathBuf,
     restore: Option<Edit>,
-    thread: JoinHandle<Opened>,
+    thread: JoinHandle<Result<OpenedFile, String>>,
+}
+
+enum OpenedFile {
+    Video(Box<Opened>),
+    Project(Box<Reading>),
 }
 
 /// A file held over the window.
@@ -160,18 +165,18 @@ impl ClipApp {
         // dropped on the timeline, a video joins the others; anywhere else it opens instead
         let on_timeline = self.start.is_none() && self.drag_cursor(ctx).is_some_and(|at| self.line_rect.contains(at));
         let accepts_sound = self.info().is_some();
-        let accepted = |p: &Path| is_video(p) || accepts_sound && is_sound(p);
+        let accepted = |p: &Path| is_video(p) || is_project(p) || accepts_sound && is_sound(p);
         if !dropped.is_empty() {
             match dropped.into_iter().find(|p| accepted(p)) {
                 Some(path) if is_sound(&path) => self.add_sound(path),
-                Some(path) if on_timeline => self.add_video(path),
+                Some(path) if on_timeline && is_video(&path) => self.add_video(path),
                 Some(path) => self.open(path, None),
-                None if accepts_sound => self.toast(Note::Info("opens mp4, mov, m4v and mkv · adds mp3 and wav".into())),
+                None if accepts_sound => self.toast(Note::Info("opens mp4, mov, m4v, mkv and .glint projects · adds mp3 and wav".into())),
                 None => self.toast(Note::Info(ONLY_VIDEOS.into())),
             }
         }
         let path = held.iter().find(|p| accepted(p)).or(held.first()).cloned()?;
-        Some(Held { video: is_video(&path), timeline: on_timeline, path })
+        Some(Held { video: is_video(&path) || is_project(&path), timeline: on_timeline && is_video(&path), path })
     }
 
     /// Where the cursor is in the window. Windows sends no mouse moves while a file is dragged in
@@ -198,17 +203,17 @@ impl ClipApp {
     pub(super) fn browse(&mut self) {
         self.pause();
         let folder = self.path.parent().map(Path::to_path_buf);
-        if let Some(path) = super::actions::open_dialog(self.owner(), folder.as_deref()) {
+        if let Some(path) = super::backend::open_file_dialog(self.owner(), folder.as_deref()) {
             self.open(path, None);
         }
     }
 
     /// Starts reading `path` to open it in place of what's open; `restore` puts edits back on it.
     pub(super) fn open(&mut self, path: PathBuf, restore: Option<Edit>) {
-        if !is_video(&path) {
+        if !is_video(&path) && !is_project(&path) {
             return self.toast(Note::Info(ONLY_VIDEOS.into()));
         }
-        if self.busy() {
+        if self.busy() || self.adding.is_some() {
             return self.toast(Note::Info("still saving: open it once that's done".into()));
         }
         if self.start.is_none() && restore.is_none() && path_id(&path) == path_id(&self.path) {
@@ -216,14 +221,23 @@ impl ClipApp {
         }
         let reading = path.clone();
         let thread = std::thread::spawn(move || {
-            probe(reading)
+            if is_project(&reading) {
+                Reading::open(reading)?.load().map(OpenedFile::Project)
+            } else {
+                Ok(OpenedFile::Video(Box::new(probe(reading))))
+            }
         });
         self.opening = Some(Opening { path, restore, thread });
     }
 
+    pub(super) fn resume_project(&mut self, path: PathBuf, reading: Box<Reading>) {
+        let thread = std::thread::spawn(move || reading.load().map(OpenedFile::Project));
+        self.opening = Some(Opening { path, restore: None, thread });
+    }
+
     /// Opens what [`ClipApp::open`] read, once it's read.
     pub(super) fn poll_opening(&mut self, ctx: &egui::Context) {
-        if self.confirm_cleanup.is_some() || self.closing {
+        if self.confirm_cleanup.is_some() || self.confirm_delete || self.closing || self.busy() || self.adding.is_some() {
             return;
         }
         let Some(o) = &self.opening else { return };
@@ -233,9 +247,13 @@ impl ClipApp {
         }
         let Some(Opening { path, restore, thread }) = self.opening.take() else { return };
         let name = name_of(&path);
-        let opened = thread.join().unwrap_or_else(|_| Opened { path, info: Err("reading it crashed".into()), index: None });
-        match &opened.info {
-            Ok(_) => self.swap_in(ctx, opened, restore),
+        let opened = thread.join().unwrap_or_else(|_| Err("reading it crashed".into()));
+        match opened {
+            Ok(OpenedFile::Project(reading)) => self.install_project(ctx, reading),
+            Ok(OpenedFile::Video(video)) => match &video.info {
+                Ok(_) => self.swap_in(ctx, *video, restore),
+                Err(e) => self.toast(Note::Failed(format!("can't open {name}: {e}"))),
+            },
             Err(e) => self.toast(Note::Failed(format!("can't open {name}: {e}"))),
         }
     }
@@ -247,6 +265,7 @@ impl ClipApp {
         let left = (!self.switching && self.start.is_none() && self.edit != self.pristine).then(|| (self.path.clone(), self.edit.clone(), self.name.clone()));
         let mut fresh = ClipApp::new(Some(opened), self.effort, self.after_trim, self.host.clone(), self.saved.clone(), self.accent);
         fresh.trimmed = std::mem::take(&mut self.trimmed);
+        fresh.project_media = std::mem::take(&mut self.project_media);
         if self.switching {
             fresh.adding = self.adding.take();
         }
@@ -309,7 +328,7 @@ impl ClipApp {
     fn drop_zone(&mut self, ui: &mut Ui, look: &Look, zone: Rect, held: Option<&Held>) {
         let p = look.p;
         let resp = ui.interact(zone, Id::unique("clip-drop-zone"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "open a video"));
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "open a video or project"));
         let hov = anim(ui, resp.id.with("hov"), resp.hovered(), 0.12);
         let t = ease(anim(ui, resp.id.with("held"), held.is_some(), 0.18));
         let ok = anim(ui, resp.id.with("ok"), held.is_none_or(|h| h.video), 0.18);
@@ -331,7 +350,7 @@ impl ClipApp {
         let (title, sub) = match (held, opening) {
             (Some(h), _) => (if h.video { "drop to open" } else { "not a video" }, name_of(&h.path)),
             (None, Some(name)) => ("opening…", name),
-            (None, None) => ("drop a video", "mp4 · mov · m4v · mkv".to_string()),
+            (None, None) => ("drop a video or project", "mp4 · mov · m4v · mkv · glint".to_string()),
         };
         painter.text(c + vec2(0.0, -2.0), Align2::CENTER_CENTER, title, semibold(18.0), p.t1);
         let sub_w = zone.width() - 48.0;
@@ -454,7 +473,7 @@ impl ClipApp {
             };
             let g = painter.layout_job(job);
             painter.galley(pos2(c.x, c.y + 26.0 - g.size().y / 2.0), g, p.t3);
-            if video && !timeline && held.is_some() {
+            if video && !timeline && held.is_some_and(|h| is_video(&h.path)) {
                 painter.text(c + vec2(0.0, 50.0), Align2::CENTER_CENTER, "or drop it on the timeline to add it", sans(12.0), p.t3);
             }
         });

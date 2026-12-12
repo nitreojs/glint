@@ -40,7 +40,7 @@ impl KeyLook {
 }
 
 /// The editable keystrokes of a recording in the trimmer.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Keys {
     pub list: Vec<Key>,
     /// Burnt into the export; hidden keys stay out of the output entirely.

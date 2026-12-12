@@ -9,16 +9,19 @@
 //! overlap, the one on the higher track is the one shown (like a full-opacity track over
 //! another); every clip's sound plays.
 
+use serde::{Deserialize, Serialize};
+
 use super::edit::{Edit, Speed, TimedRange};
 use super::math::Range;
 
 mod fades;
+pub mod file;
 mod sound;
 
 pub use fades::{SoundFades, fade_level};
 
 /// A video on the project's timeline.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     /// Stays with the clip as it moves, unlike its [`ClipId`].
     pub key: u32,
@@ -28,6 +31,7 @@ pub struct Clip {
     pub at: i64,
     /// What's kept of the source and how it plays.
     pub edit: Edit,
+    #[serde(default)]
     pub sound_fades: (i64, i64),
 }
 
@@ -90,7 +94,7 @@ impl Clip {
 }
 
 /// One row of video. Its clips are kept in time order.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct VideoTrack {
     pub clips: Vec<Clip>,
     /// Hidden tracks aren't shown or exported, and let the tracks under them through.
@@ -234,12 +238,13 @@ pub struct Frame {
     pub t: i64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     /// Top first: a clip covers the ones on the tracks after its own.
     pub tracks: Vec<VideoTrack>,
     pub sound_order: Vec<String>,
     pub sounds: Vec<Clip>,
+    #[serde(skip)]
     next_key: u32,
 }
 

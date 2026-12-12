@@ -42,6 +42,8 @@ use super::scan::Stills;
 use super::{Progress, Task, backend};
 use super::{ClipApp, Note, Opened, Play, Then, is_sound, is_video, probe};
 
+pub(super) mod document;
+
 /// The time ruler over the tracks.
 const HEAD_H: f32 = 18.0;
 /// A sound row as the editor's own timeline has it; a video track twice that, the clicks and keys
@@ -154,6 +156,7 @@ fn wheel_event(input: &egui::InputState) -> bool {
 
 pub(super) struct ProjectState {
     project: Project,
+    document: Option<PathBuf>,
     sources: Vec<Media>,
     /// The clip in the editor.
     current: u32,
@@ -1447,11 +1450,23 @@ impl ClipApp {
         let settled = state.shown.is_none();
         for (_, c) in state.shown.as_ref().unwrap_or(&state.project).clips() {
             let edit = if settled && c.key == state.current { &self.edit } else { &c.edit };
+            if edit.markers.is_empty() {
+                continue;
+            }
+
+            let mut pieces = edit.timed().into_iter().peekable();
+            let mut offset = c.at;
             for &m in &edit.markers {
-                let kept = edit.timed().iter().any(|p| p.range.start <= m && m < p.range.end);
-                let at = Clip { edit: edit.clone(), ..c.clone() }.project_at(m);
+                while let Some(piece) = pieces.next_if(|piece| piece.range.end <= m) {
+                    offset += piece.len();
+                }
+                let Some(piece) = pieces.peek().filter(|p| p.range.start <= m) else {
+                    continue;
+                };
+
+                let at = offset + piece.speed.output_delta(m - piece.range.start);
                 let x = x_of(at);
-                if !kept || x < area.left() || x > area.right() {
+                if x < area.left() || x > area.right() {
                     continue;
                 }
                 let dot = Rect::from_center_size(pos2(x, ruler.top() + 7.0), vec2(14.0, 14.0));
@@ -2939,10 +2954,15 @@ fn each_named(project: &mut Project, tracks: &[Vec<Track>], name: &str, mut f: i
 
 /// A project of one video, `edit` on it, as the editor opens one.
 fn new_state(edit: Edit, first: Media) -> Box<ProjectState> {
+    project_state(Project::single(edit), vec![first], 1)
+}
+
+fn project_state(project: Project, sources: Vec<Media>, current: u32) -> Box<ProjectState> {
     Box::new(ProjectState {
-        project: Project::single(edit),
-        sources: vec![first],
-        current: 1,
+        project,
+        document: None,
+        sources,
+        current,
         undo: Undo::default(),
         histories: HashMap::new(),
         done: Vec::new(),

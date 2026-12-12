@@ -52,7 +52,7 @@ impl ClickLook {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clicks {
     pub list: Vec<Click>,
     pub shown: bool,

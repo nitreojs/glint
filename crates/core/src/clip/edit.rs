@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use super::clicks::Clicks;
 use super::crop::Crop;
 use super::info::Track;
@@ -8,7 +10,7 @@ use super::math::Range;
 
 
 /// Playback rate in thousandths of the recording's speed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Speed(u32);
 
 impl Speed {
@@ -120,7 +122,7 @@ impl TimedRange {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {
     pub start: i64,
     pub end: i64,
@@ -128,7 +130,7 @@ pub struct Segment {
     pub speed: Speed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lane {
     pub source: Option<usize>,
     pub name: Option<String>,
@@ -140,7 +142,7 @@ pub struct Lane {
 }
 
 /// A gain relative to the lane volume, over a half-open range on the source clock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GainRange {
     pub range: Range,
     pub volume: u16,
@@ -194,7 +196,7 @@ pub fn gain(volume: u16) -> f32 {
 }
 
 /// The timeline: the trimmed range, its pieces, markers, the sound lanes, and the crop.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Edit {
     pub range: Range,
     pub segments: Vec<Segment>,
