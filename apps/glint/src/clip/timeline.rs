@@ -46,6 +46,10 @@ const POP_H: f32 = 40.0;
 const SNAP_PX: f32 = 8.0;
 pub(super) const MARKER: Color32 = Color32::from_rgb(0xF5, 0xC0, 0x4A);
 
+pub(super) fn mute_level(ui: &Ui, id: Id, muted: bool) -> f32 {
+    glint_ui::widgets::glide(ui, id, if muted { 1.0 } else { 0.0 }, 0.18)
+}
+
 /// The timeline's height with `lanes` sound lanes `lane` tall, and the overlay lanes when present.
 pub(super) fn height(lanes: usize, lane: f32, clicks: bool, keys: bool) -> f32 {
     let sound = if lanes > 0 { GAP + HEAD_H + GAP + lanes as f32 * (lane + GAP) - GAP } else { 0.0 };
@@ -1420,7 +1424,9 @@ impl ClipApp {
         let mut line_grab: Option<(usize, math::Range)> = None;
         let mut line_reset = None;
         for (k, l) in rows.lanes.iter().enumerate() {
-            let fade = 1.0 - 0.62 * ease(anim(ui, Id::unique(("clip-lane-fade", k)), lanes[k].muted, 0.3));
+            let id = Id::unique(("clip-lane-fade", &self.path, lanes[k].source.ok_or(k)));
+            let mute = mute_level(ui, id, lanes[k].muted);
+            let fade = 1.0 - 0.62 * mute;
             let clip = lane_clip(*l);
             clip.rect_filled(*l, 6, p.ctl.gamma_multiply(fade));
             let (x_start, stop) = (inner.left().max(x_of(0)), inner.right().min(x_of(source_dur)));
@@ -1438,7 +1444,7 @@ impl ClipApp {
                 clip.rect_filled(span, 0, p.acc.gamma_multiply(0.14));
             }
             if let Some(peaks) = self.peaks.get(source).filter(|p| !p.is_empty()) {
-                let wave = Waveform::recorded(ui.ctx(), look, &self.path, source, lanes[k].volume, lanes[k].muted);
+                let wave = Waveform::recorded(ui.ctx(), look, &self.path, source, lanes[k].volume, mute);
                 let rect = l.with_min_x(x_start).with_max_x(stop);
                 let fades = self.edit.fade_pieces(&lanes[k], (0, 0));
                 wave.paint(&clip, rect, peaks, t_of, &lanes[k].gains, |x| {

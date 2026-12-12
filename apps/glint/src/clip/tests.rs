@@ -1652,6 +1652,11 @@ fn drawn_in_clicks_are_the_reason_and_a_click_hides_them() {
 impl Harness {
     /// Adds `name` (`secs` long, `tracks` sound tracks) as "+ add video" would once it's read.
     fn add_video(&mut self, name: &str, secs: i64, tracks: usize) {
+        self.queue_video(name, secs, tracks);
+        self.settle();
+    }
+
+    fn queue_video(&mut self, name: &str, secs: i64, tracks: usize) {
         let mut i = info(tracks, None, None);
         i.duration = secs * SECOND;
         let opened = Opened { path: PathBuf::from(format!("C:/nowhere/{name}")), info: Ok(i), index: Some(index(tracks)) };
@@ -1660,7 +1665,6 @@ impl Harness {
             std::thread::sleep(Duration::from_millis(1));
         }
         self.app.adding = Some(tracks::Adding { thread, sound_at: None });
-        self.settle();
     }
 
     fn redo(&mut self) {
@@ -3265,6 +3269,9 @@ mod marker_motion_tests;
 
 #[path = "marker_snap_tests.rs"]
 mod marker_snap_tests;
+
+#[path = "mute_motion_tests.rs"]
+mod mute_motion_tests;
 
 #[path = "sound_tests.rs"]
 mod sound_tests;

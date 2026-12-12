@@ -40,7 +40,7 @@ use super::clicklane::{Axis, Clock};
 use super::marker_motion::MarkerMotion;
 use super::projectplay::{self, Engine};
 use super::timeline::{
-    HEADER, LineGesture, MUTED, RENAME_W, SETTLE, UNGROUPED, View, WHEEL_PX, line_gesture,
+    HEADER, LineGesture, MUTED, RENAME_W, SETTLE, UNGROUPED, View, WHEEL_PX, line_gesture, mute_level,
     step_volume, volume_at, volume_line, volume_y,
 };
 use super::wave::{WAVES, Waveform, Waves};
@@ -1705,6 +1705,14 @@ impl ClipApp {
             if i >= tracks { Target::New { top: false } } else { Target::Track(i) }
         };
 
+        let mute_id = Id::unique(("clip-track-mute", state.sources.first().map(|m| &m.path)));
+        let video_opacity: Vec<_> = state.project.tracks.iter().map(|track| {
+            let clip = track.clips.first().map(|c| (c.key, c.source));
+            let mute = mute_level(ui, mute_id.with((track.number, clip)), track.hidden);
+
+            1.0 - 0.6 * mute
+        }).collect();
+
         for i in 0..tracks {
             painter.rect_filled(row(i), CornerRadius::same(4), p.field);
         }
@@ -1773,9 +1781,8 @@ impl ClipApp {
             }
             let lifted = dragging.is_some_and(|d| d.key == c.key && d.moved);
             let h = anim(ui, resp.id.with("hov"), resp.hovered(), 0.12);
-            let fill = mix(p.ctl, p.ctlh, h);
-            let fill = if state.project.tracks[id.track].hidden { fill.gamma_multiply(0.4) } else { fill };
-            let fill = if lifted { fill.gamma_multiply(0.5) } else { fill };
+            let opacity = video_opacity[id.track] * if lifted { 0.5 } else { 1.0 };
+            let fill = mix(p.ctl, p.ctlh, h).gamma_multiply(opacity);
             lanes.rect_filled(block, CornerRadius::same(4), fill);
             if on {
                 handles.push(block);
@@ -1795,9 +1802,7 @@ impl ClipApp {
                 let view = inner.intersect(area);
                 let frames = lanes.with_clip_rect(view);
                 let dim = if on || clips.len() == 1 { 1.0 } else { 0.7 };
-                let dim = if state.project.tracks[id.track].hidden { dim * 0.4 } else { dim };
-                let dim = if lifted { dim * 0.5 } else { dim };
-                let tint = Color32::WHITE.gamma_multiply(dim);
+                let tint = Color32::WHITE.gamma_multiply(dim * opacity);
                 let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
                 let mut x = inner.left() + ((view.left() - inner.left()) / tw).floor().max(0.0) * tw;
                 while x < view.right() {
@@ -1809,7 +1814,7 @@ impl ClipApp {
                 }
             }
             if !on && clips.len() > 1 {
-                lanes.rect_stroke(block, CornerRadius::same(4), Stroke::new(1.0, p.line2), StrokeKind::Inside);
+                lanes.rect_stroke(block, CornerRadius::same(4), Stroke::new(1.0, p.line2.gamma_multiply(opacity)), StrokeKind::Inside);
             }
             if let (Some(start), false) = (lit_edge, on) {
                 let x = if start { block.left() } else { block.right() - 3.0 };
@@ -1866,13 +1871,14 @@ impl ClipApp {
 
         if let Some((id, c)) = clips.iter().find(|(_, c)| c.key == current) {
             let r = row(id.track);
+            let opacity = video_opacity[id.track];
             let stills = state.stills.get(c.source).filter(|s| !s.frames.is_empty());
             for (shown, span, piece) in &trimmed_off {
                 let ghost = Rect::from_x_y_ranges(x_of(shown.start)..=x_of(shown.end), r.y_range()).intersect(area);
                 if !ghost.is_positive() {
                     continue;
                 }
-                lanes.rect_filled(ghost, CornerRadius::same(4), p.ctl);
+                lanes.rect_filled(ghost, CornerRadius::same(4), p.ctl.gamma_multiply(opacity));
                 if let Some(st) = stills {
                     let inner = ghost.shrink(1.0);
                     let size = st.frames[0].1.size_vec2();
@@ -1883,7 +1889,7 @@ impl ClipApp {
                     let mut x = base + ((inner.left() - base) / tw).floor() * tw;
                     while x < inner.right() {
                         if let Some(tex) = st.nearest(source_in(*span, *piece, t_of(x))) {
-                            frames.image(tex.id(), Rect::from_min_size(pos2(x, inner.top()), vec2(tw, inner.height())), uv, Color32::WHITE);
+                            frames.image(tex.id(), Rect::from_min_size(pos2(x, inner.top()), vec2(tw, inner.height())), uv, Color32::WHITE.gamma_multiply(opacity));
                         }
                         x += tw;
                     }
@@ -1946,7 +1952,7 @@ impl ClipApp {
         for (a, ca) in &clips {
             for (b, cb) in &clips {
                 if a.track == b.track && ca.at < cb.at && cb.at < ca.end() && ca.end() < cb.end() {
-                    fade_curves(&lanes, row(a.track), x_of(cb.at), x_of(ca.end()), p.t1, true);
+                    fade_curves(&lanes, row(a.track), x_of(cb.at), x_of(ca.end()), p.t1.gamma_multiply(video_opacity[a.track]), true);
                 }
             }
         }
@@ -2020,6 +2026,9 @@ impl ClipApp {
                     continue;
                 }
 
+                let id_mute = mute_id.with((c.key, c.source, lane.source.ok_or(k)));
+                let mute = mute_level(ui, id_mute, lane.muted);
+                let fade = 1.0 - 0.62 * mute;
                 let r = sound_row(j);
                 let block = Rect::from_min_max(pos2(x_of(c.at), r.top()), pos2(x_of(c.end()).max(x_of(c.at) + 4.0), r.bottom()));
                 let peaks = lane.source.and_then(|track| {
@@ -2031,9 +2040,9 @@ impl ClipApp {
                         if !ghost.is_positive() {
                             continue;
                         }
-                        lanes.rect_filled(ghost, CornerRadius::same(4), p.ctl);
+                        lanes.rect_filled(ghost, CornerRadius::same(4), p.ctl.gamma_multiply(fade));
                         if let Some(peaks) = peaks {
-                            let wave = Waveform::new(&ctx, look, Id::unique(("clip-sound-ghost", c.key, k)), WAVES[track % WAVES.len()], lane.volume, lane.muted);
+                            let wave = Waveform::new(&ctx, look, Id::unique(("clip-sound-ghost", c.key, k)), WAVES[track % WAVES.len()], lane.volume, mute);
                             wave.paint(&lanes.with_clip_rect(ghost.shrink(1.0)), ghost, peaks, |x| source_in(*span, *piece, t_of(x)), &lane.gains, |_| 1.0);
                         }
                         lanes.rect_filled(ghost, CornerRadius::same(4), TRIMMED_SHADE);
@@ -2102,21 +2111,20 @@ impl ClipApp {
                 }
                 let Some(track) = lane.source.filter(|&t| t < info.tracks.len()) else {
                     // an empty track: a silent stretch, a dashed line through it
-                    lanes.rect(block, CornerRadius::same(4), p.ctl.gamma_multiply(0.5), Stroke::new(1.0, p.line2), StrokeKind::Inside);
-                    lanes.extend(Shape::dashed_line(&[pos2(block.left() + 4.0, r.center().y), pos2(block.right() - 4.0, r.center().y)], Stroke::new(1.0, p.t3), 4.0, 4.0));
+                    lanes.rect(block, CornerRadius::same(4), p.ctl.gamma_multiply(0.5 * fade), Stroke::new(1.0, p.line2.gamma_multiply(fade)), StrokeKind::Inside);
+                    lanes.extend(Shape::dashed_line(&[pos2(block.left() + 4.0, r.center().y), pos2(block.right() - 4.0, r.center().y)], Stroke::new(1.0, p.t3.gamma_multiply(fade)), 4.0, 4.0));
                     if matches!(&state.sound_selection, Some(SoundSelection::Empty(name)) if name == &rows[j]) {
                         lanes.rect_stroke(block, 4, Stroke::new(1.5, p.acc), StrokeKind::Inside);
                     }
                     continue;
                 };
-                let fade = if lane.muted { 0.38 } else { 1.0 };
                 let h = anim(ui, resp.id.with("hov"), !over_header && resp.hovered(), 0.12);
                 lanes.rect_filled(block, CornerRadius::same(4), mix(p.ctl, p.ctlh, h).gamma_multiply(fade));
                 if !on && clips.len() > 1 {
                     lanes.rect_stroke(block, CornerRadius::same(4), Stroke::new(1.0, p.line2.gamma_multiply(fade)), StrokeKind::Inside);
                 }
                 let inner = lanes.with_clip_rect(block.intersect(area).shrink(1.0));
-                let wave = Waveform::new(&ctx, look, Id::unique(("clip-sound-wave", c.key, k)), WAVES[track % WAVES.len()], lane.volume, lane.muted);
+                let wave = Waveform::new(&ctx, look, Id::unique(("clip-sound-wave", c.key, k)), WAVES[track % WAVES.len()], lane.volume, mute);
                 let fades = if imported {
                     c.sound_fades_among(imported_clips(), sound_end, |i| &state.sources[i].info.tracks)
                 } else {

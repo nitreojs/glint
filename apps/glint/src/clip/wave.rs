@@ -17,7 +17,7 @@ use glint_core::record::mp4::AudioView;
 use glint_media::clip::media::{self, ALL, ANY, Com, Got};
 #[cfg(windows)]
 use glint_media::record::Ctx;
-use glint_ui::widgets::{Look, anim_ctx, ease, mix, motion};
+use glint_ui::widgets::{Look, mix, motion};
 #[cfg(windows)]
 use windows::Win32::Media::MediaFoundation::IMFSourceReader;
 
@@ -53,11 +53,11 @@ impl Waveform {
         path: &Path,
         source: usize,
         volume: u16,
-        muted: bool,
+        mute: f32,
     ) -> Self {
         let id = Id::unique(("recorded-wave", path, source));
 
-        Self::new(ctx, look, id, WAVES[source % WAVES.len()], volume, muted)
+        Self::new(ctx, look, id, WAVES[source % WAVES.len()], volume, mute)
     }
 
     pub(super) fn new(
@@ -66,11 +66,10 @@ impl Waveform {
         id: Id,
         hue: Color32,
         volume: u16,
-        muted: bool,
+        mute: f32,
     ) -> Self {
         let light = ctx.theme() == egui::Theme::Light;
         let ink = if light { mix(hue, Color32::BLACK, 0.48) } else { hue };
-        let mute = ease(anim_ctx(ctx, id.with("mute"), muted, 0.3));
         // cached peaks are square roots of the linear sample amplitudes
         let target = gain(volume).sqrt();
         let gain = if motion() {
@@ -79,9 +78,11 @@ impl Waveform {
             target
         };
 
+        let tint = |color| mix(color, look.p.t3, mute).gamma_multiply(1.0 - 0.35 * mute);
+
         Self {
-            color: mix(ink, look.p.t3, mute),
-            hot: mix(danger(light), look.p.t3, mute),
+            color: tint(ink),
+            hot: tint(danger(light)),
             gain,
         }
     }
