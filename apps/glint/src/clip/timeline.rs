@@ -13,7 +13,7 @@ use super::wave::{WAVES, Waveform};
 use super::clicklane::{Axis, Clock};
 use super::{ClipApp, Play, Selected, scan};
 
-const TOP: f32 = 18.0;
+pub(super) const TOP: f32 = 18.0;
 const VIDEO_H: f32 = 52.0;
 const GAP: f32 = 6.0;
 const HEAD_H: f32 = 18.0;
@@ -382,9 +382,9 @@ fn grips(rows: &Rows, x: f32) -> Vec<Rect> {
 }
 
 fn lane_slot(rows: &Rows, y: f32) -> usize {
-    let (Some(first), n) = (rows.lanes.first(), rows.lanes.len()) else { return 0 };
-    let pitch = first.height() + GAP;
-    (((y - first.top() + GAP / 2.0) / pitch).floor().max(0.0) as usize).min(n - 1)
+    rows.lanes.iter().enumerate()
+        .min_by(|(_, a), (_, b)| (a.center().y - y).abs().total_cmp(&(b.center().y - y).abs()))
+        .map_or(0, |(k, _)| k)
 }
 
 fn kept_bounds(piece: Segment, range: math::Range) -> math::Range {
@@ -745,6 +745,30 @@ impl ClipApp {
         true
     }
 
+    pub(super) fn timeline_layout(&self, area: Rect, lane_h: f32) -> Vec<(Id, Rect)> {
+        let lanes = &self.edit.lanes;
+        let rows = rows(area, lanes.len(), lane_h, self.edit.clicks.is_some(), self.edit.keys.is_some());
+        let mut layout = vec![(Id::unique("picture"), rows.video)];
+        if !lanes.is_empty() {
+            layout.push((Id::unique("sound-header"), rows.head));
+        }
+        for (i, lane) in lanes.iter().enumerate() {
+            let id = match lane.source {
+                Some(track) => Id::unique(("lane", track)),
+                None => {
+                    let occurrence = lanes[..i].iter()
+                        .filter(|l| l.source.is_none() && l.name == lane.name)
+                        .count();
+
+                    Id::unique(("empty", &lane.name, occurrence))
+                }
+            };
+            layout.push((id, rows.lanes[i]));
+        }
+
+        layout
+    }
+
     pub(super) fn timeline(&mut self, ui: &mut Ui, look: &Look, area: Rect, lane_h: f32, follow: Option<i64>) {
         let p = look.p;
         let stretching = matches!(self.drag, Some(Drag::Stretch(_)));
@@ -752,7 +776,19 @@ impl ClipApp {
             ui.painter().rect_filled(Rect::from_min_size(area.min + vec2(0.0, TOP), vec2(area.width(), VIDEO_H)), 6, p.ctl);
             return;
         };
-        let rows = rows(area, self.edit.lanes.len(), lane_h, self.edit.clicks.is_some(), self.edit.keys.is_some());
+        let mut rows = rows(area, self.edit.lanes.len(), lane_h, self.edit.clicks.is_some(), self.edit.keys.is_some());
+        if let Some(head) = self.row_motion.rows().nth(1) {
+            rows.head = head;
+            for (lane, shown) in rows.lanes.iter_mut().zip(self.row_motion.rows().skip(2)) {
+                *lane = shown;
+            }
+            if let Some(band) = rows.lanes.iter().copied().reduce(Rect::union) {
+                rows.bands[1] = band;
+                rows.span.max.y = band.bottom();
+            }
+        }
+        rows.add = rows.add.translate(vec2(0.0, area.bottom() - SCROLL_H - rows.add.bottom()));
+        rows.bar = rows.bar.translate(vec2(0.0, rows.add.bottom() + 4.0 - rows.bar.top()));
         let source_dur = info.duration.max(1);
         let interrupted = ui.input(|i| i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::MouseWheel { .. })));
         let transition = self.reset_motion.and_then(|m| {
@@ -826,7 +862,7 @@ impl ClipApp {
                     ui.painter().layout_no_wrap(if piece { "· piece muted".into() } else { MUTED.into() }, sans(12.0), p.t2).size().x + 6.0
                 } else { 0.0 };
                 let l = rows.lanes[k];
-                let h = (l.height() - 6.0).min(26.0);
+                let h = (l.height() - 6.0).clamp(0.0, 26.0);
                 let rect = Rect::from_min_size(pos2(l.left() + 8.0, l.center().y - h / 2.0), vec2(h + 6.0 + name_w + extra + 8.0, h));
                 let tip = if piece {
                     "click to mute or unmute the selected piece"
@@ -999,7 +1035,7 @@ impl ClipApp {
             .collect();
         let all_muted = lanes.iter().all(|l| l.muted);
         let link_text = if all_muted { "unmute all" } else { "mute all" };
-        let link = (!lanes.is_empty()).then(|| {
+        let link = (!lanes.is_empty() && rows.head.height() >= 14.0).then(|| {
             let g = ui.painter().layout_no_wrap(link_text.into(), sans(12.0), p.t2);
             let r = Rect::from_min_size(pos2(rows.head.right() - g.size().x - 2.0, rows.head.center().y - 9.0), vec2(g.size().x + 2.0, 18.0));
             let resp = ui.interact(r, Id::unique("clip-mute-all"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -1435,7 +1471,7 @@ impl ClipApp {
             }
         }
 
-        if !lanes.is_empty() {
+        if !lanes.is_empty() && rows.head.height() >= 14.0 {
             let (header, color) = if self.grouped() { (HEADER, p.t3) } else { (UNGROUPED, p.acct) };
             painter.text(rows.head.left_center(), egui::Align2::LEFT_CENTER, header, sans(12.0), color);
         }
@@ -1443,6 +1479,10 @@ impl ClipApp {
         let mut line_grab: Option<(usize, math::Range)> = None;
         let mut line_reset = None;
         for (k, l) in rows.lanes.iter().enumerate() {
+            if l.height() < 3.0 {
+                continue;
+            }
+
             let id = Id::unique(("clip-lane-fade", &self.path, lanes[k].source.ok_or(k)));
             let mute = mute_level(ui, id, lanes[k].muted);
             let fade = 1.0 - 0.62 * mute;

@@ -268,6 +268,7 @@ impl ClipApp {
         fresh.project_media = std::mem::take(&mut self.project_media);
         if self.switching {
             fresh.adding = self.adding.take();
+            fresh.row_motion = std::mem::take(&mut self.row_motion);
             fresh.tex = self.tex.take();
             fresh.image = self.image.take();
             fresh.still = self.still.take();

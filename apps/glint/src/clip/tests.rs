@@ -12,6 +12,7 @@ use glint_core::record::keys;
 use super::*;
 
 mod project_preview;
+mod row_motion;
 
 const SCREEN: egui::Vec2 = vec2(WINDOW[0], WINDOW[1]);
 

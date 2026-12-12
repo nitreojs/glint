@@ -42,6 +42,7 @@ mod panel;
 mod player;
 mod preview;
 mod projectplay;
+mod row_motion;
 mod scan;
 mod share;
 mod sound_reset;
@@ -413,6 +414,7 @@ struct ClipApp {
     switching: bool,
     /// Where the timeline was last drawn, for dropping videos onto it.
     line_rect: Rect,
+    row_motion: row_motion::RowMotion,
     /// A single video is edited on the strip too (the app; tests keep the clip's own timeline).
     strip_single: bool,
     /// Several videos playing as one.
@@ -556,6 +558,7 @@ impl ClipApp {
             adding: None,
             switching: false,
             line_rect: Rect::NOTHING,
+            row_motion: row_motion::RowMotion::default(),
             strip_single: false,
             engine: None,
             still: None,
@@ -1484,6 +1487,15 @@ impl eframe::App for ClipApp {
         }
         let side = Rect::from_min_max(pos2(body.right() - SIDE_W, body.top()), body.max);
         let main = Rect::from_min_max(body.min + vec2(PAD, PAD), pos2(side.left() - PAD, body.bottom() - GAP));
+        self.ensure_project();
+        let modal = self.confirm_delete || self.confirm_cleanup.is_some();
+        if self.info.is_ok() && !modal {
+            self.strip_keys(&ctx);
+            self.keys(&ctx);
+        }
+        self.tick_project(&ctx);
+        self.poll_adding(&ctx);
+
         let lanes = if self.info.is_ok() { self.edit.lanes.len() } else { 0 };
         let room = (main.height() - FILE_H - HINT_H - 3.0 * GAP) * 0.45;
         let clicks = self.info.is_ok() && self.edit.clicks.is_some();
@@ -1503,40 +1515,40 @@ impl eframe::App for ClipApp {
         let strip = Rect::from_min_max(pos2(main.left(), line.top() - GAP - strip_h), pos2(main.right(), line.top() - GAP));
         let above = if strip_h > 0.0 { strip.top() } else { line.top() };
         let file = Rect::from_min_size(main.min, vec2(main.width(), FILE_H));
-        let preview = Rect::from_min_max(
+        let preview = |above: f32| Rect::from_min_max(
             pos2(main.left(), file.bottom() + GAP),
             pos2(main.right(), (above - 4.0).max(file.bottom() + GAP + 80.0)),
         );
-        self.line_rect = if own_line { line } else { strip };
-
-        self.ensure_project();
-        let modal = self.confirm_delete || self.confirm_cleanup.is_some();
-        if self.info.is_ok() && !modal {
-            self.strip_keys(&ctx);
-            self.keys(&ctx);
-        }
-        self.tick_project(&ctx);
         if self.live && self.info.is_ok() && self.confirm_cleanup.is_none() && !self.closing
             && self.project_canvas().is_none()
         {
-            let (shown, settled) = self.decode_target(&ctx, preview);
+            let (shown, settled) = self.decode_target(&ctx, preview(above));
             self.start_media(&ctx, shown, settled);
         }
         let follow = self.poll_player(&ctx);
         self.follow_project(&ctx);
-        self.poll_adding(&ctx);
         self.poll_scan(&ctx);
         self.poll_task(&ctx);
         self.poll_upload(&ctx);
 
-        self.file_row(ui, &look, file);
-        self.preview(ui, &look, preview);
-        self.strip(ui, &look, strip);
-        if own_line {
-            self.timeline(ui, &look, line, lane, follow);
+        let layout = if own_line {
+            self.timeline_layout(line, lane)
         } else {
-            self.divider(ui, &look, strip, room_h);
+            self.strip_layout(strip)
+        };
+        let rect = self.row_motion.update(&ctx, self.now, if own_line { line } else { strip }, layout);
+        self.line_rect = rect;
+
+        self.file_row(ui, &look, file);
+        self.preview(ui, &look, preview(rect.top()));
+        let start = self.row_motion.begin(ui, self.now);
+        if own_line {
+            self.timeline(ui, &look, rect, lane, follow);
+        } else {
+            self.strip(ui, &look, rect);
+            self.divider(ui, &look, rect, room_h);
         }
+        self.row_motion.remember(ui, start);
         self.hint_row(ui, &look, hint);
         self.panel(ui, &look, side);
         window::border(ui, full, p.line2);
