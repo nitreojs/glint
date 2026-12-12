@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use eframe::egui::{
     Context, CursorIcon, Id, Painter, PointerButton, Rect, Sense, Stroke, Ui, WidgetInfo, pos2,
     vec2,
@@ -6,7 +8,7 @@ use glint_core::clip::math::{Range, SECOND, fmt_time};
 use glint_core::clip::project::{Project, SoundFades};
 use glint_ui::widgets::Look;
 
-use super::{HANDLE_HIT, SoundSelection, fade_curve, fade_curves};
+use super::{HANDLE_HIT, SoundSelection, fade_curve, shade_fade};
 
 pub(super) struct FadeChange {
     key: u32,
@@ -84,27 +86,34 @@ impl FadeRow {
         rect: Rect,
         x_of: impl Fn(i64) -> f32,
         fades: SoundFades,
+        shaded: &mut HashSet<(usize, i64, i64)>,
     ) {
-        let left = x_of(self.span.start);
-        let right = x_of(self.span.end);
-        let x_in = x_of(self.span.start + fades.fade_in);
-        let x_out = x_of(self.span.end - fades.fade_out);
-        let ink = |incoming| {
-            if painter.ctx().is_being_dragged(self.id(incoming)) {
+        let Range { start, end } = self.span;
+        for (incoming, automatic, from, to) in [
+            (true, fades.cross_in, start, start + fades.fade_in),
+            (false, fades.cross_out, end - fades.fade_out, end),
+        ] {
+            if from >= to {
+                continue;
+            }
+
+            let (left, right) = (x_of(from), x_of(to));
+            if automatic && right - left < 2.0 {
+                continue;
+            }
+
+            if automatic && shaded.insert((self.row, from, to)) {
+                shade_fade(painter, rect, left, right);
+            }
+
+            let ink = if automatic && !incoming {
+                look.p.t1.gamma_multiply(0.6)
+            } else if !automatic && painter.ctx().is_being_dragged(self.id(incoming)) {
                 look.p.acc
             } else {
                 look.p.t1
-            }
-        };
-
-        if fades.cross_in {
-            fade_curves(painter, rect, left, x_in, look.p.t1, true);
-        } else if fades.fade_in > 0 {
-            fade_curve(painter, rect, left, x_in, ink(true), true);
-        }
-
-        if !fades.cross_out && fades.fade_out > 0 {
-            fade_curve(painter, rect, x_out, right, ink(false), false);
+            };
+            fade_curve(painter, rect, left, right, ink, incoming);
         }
     }
 

@@ -11,7 +11,7 @@ mod fades;
 mod markers;
 mod sound;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32};
@@ -2246,8 +2246,9 @@ impl ClipApp {
         if line_grab.is_some() {
             state.line = line_grab;
         }
+        let mut shaded = HashSet::new();
         for (row, preview) in &fade_rows {
-            row.curves(&lanes, look, sound_row(row.row), x_of, *preview);
+            row.curves(&lanes, look, sound_row(row.row), x_of, *preview, &mut shaded);
         }
         let mut row_act: Option<(String, RowAct)> = None;
         let playhead = lanes.add(Shape::Noop);
@@ -3445,11 +3446,15 @@ fn fade_curves(painter: &egui::Painter, row: Rect, left: f32, right: f32, color:
         return;
     }
     if shade {
-        let r = Rect::from_x_y_ranges(left..=right, row.y_range());
-        painter.rect_filled(r, CornerRadius::ZERO, egui::Color32::from_black_alpha(90));
+        shade_fade(painter, row, left, right);
     }
     fade_curve(painter, row, left, right, color.gamma_multiply(0.6), false);
     fade_curve(painter, row, left, right, color, true);
+}
+
+fn shade_fade(painter: &egui::Painter, row: Rect, left: f32, right: f32) {
+    let r = Rect::from_x_y_ranges(left..=right, row.y_range());
+    painter.rect_filled(r, CornerRadius::ZERO, egui::Color32::from_black_alpha(90));
 }
 
 fn fade_curve(painter: &egui::Painter, row: Rect, left: f32, right: f32, color: Color32, rising: bool) {

@@ -2023,7 +2023,7 @@ fn dragging_a_clip_over_the_end_of_another_crossfades_and_covering_one_is_refuse
     // drawn as two fade curves crossing over the overlap: one falling, one rising
     let (x0, x1) = h.block_edges("second.mp4");
     let x1 = x0 + (x1 - x0) * fade_in as f32 / second.len() as f32;
-    for y in [h.block("second.mp4").y, h.at("desktop").y] {
+    let curves = |h: &Harness, y: f32| {
         let crossing = h.lines.iter().filter(|[a, b]| {
             (a.x - x0).abs() < 2.0
                 && (b.x - x1).abs() < 2.0
@@ -2033,8 +2033,22 @@ fn dragging_a_clip_over_the_end_of_another_crossfades_and_covering_one_is_refuse
         let falling = crossing.clone().filter(|[a, b]| a.y < b.y).count();
         let rising = crossing.filter(|[a, b]| a.y > b.y).count();
 
-        assert_eq!((falling, rising), (1, 1), "row at {y}");
-    }
+        (falling, rising)
+    };
+
+    assert_eq!(curves(&h, h.block("second.mp4").y), (1, 1));
+    assert_eq!(curves(&h, h.at("desktop").y), (1, 1));
+
+    let from = h.widget(("clip-sound-block", second.key, 0_usize)).center() + vec2(0.0, 5.0);
+    h.shift_drag(from, pos2(from.x, h.at("+ add sound").y));
+    let outgoing = curves(&h, h.at("desktop").y);
+    let incoming = curves(&h, h.at("desktop 2").y);
+
+    assert_eq!(outgoing, (1, 0));
+    assert_eq!(incoming, (0, 1));
+    assert_eq!(curves(&h, h.block("second.mp4").y), (1, 1));
+    h.undo();
+    assert_eq!(curves(&h, h.at("desktop").y), (1, 1));
 
     // all of it over the first is refused, and nothing moves
     let from = h.block("second.mp4");
