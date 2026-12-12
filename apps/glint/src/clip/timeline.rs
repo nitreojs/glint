@@ -457,7 +457,11 @@ pub(super) enum LineGesture {
     Reset,
 }
 
-pub(super) fn line_gesture(resp: egui::Response, held: bool) -> Option<LineGesture> {
+pub(super) fn line_gesture(
+    resp: egui::Response,
+    held: bool,
+    reset: Option<&mut super::sound_reset::SoundReset>,
+) -> Option<LineGesture> {
     let resp = resp
         .on_hover_cursor(CursorIcon::ResizeVertical)
         .on_hover_text("drag up or down for volume · double-click for 100%");
@@ -470,16 +474,23 @@ pub(super) fn line_gesture(resp: egui::Response, held: bool) -> Option<LineGestu
         return Some(LineGesture::Reset);
     }
 
-    let moved = resp.is_pointer_button_down_on()
-        && resp.ctx.input(|input| {
-            let pointer = &input.pointer;
+    if !resp.is_pointer_button_down_on() {
+        return None;
+    }
 
-            pointer.primary_down()
-                && pointer
-                    .press_origin()
-                    .zip(pointer.interact_pos())
-                    .is_some_and(|(from, to)| from.y != to.y)
-        });
+    if let Some(reset) = reset {
+        reset.hold_line(resp.id);
+    }
+
+    let moved = resp.ctx.input(|input| {
+        let pointer = &input.pointer;
+
+        pointer.primary_down()
+            && pointer
+                .press_origin()
+                .zip(pointer.interact_pos())
+                .is_some_and(|(from, to)| from.y != to.y)
+    });
 
     moved.then_some(LineGesture::Drag)
 }
@@ -790,7 +801,15 @@ impl ClipApp {
         let hover = ui.input(|i| i.pointer.hover_pos()).filter(|at| area.contains(*at));
         let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
         let body = ui.interact(Rect::from_min_max(area.min, rows.span.max), Id::unique("clip-track"), Sense::click_and_drag());
-        let lanes = self.edit.lanes.clone();
+        let mut lanes = self.edit.lanes.clone();
+        if let Some(reset) = &self.sound_reset {
+            for (k, lane) in lanes.iter_mut().enumerate() {
+                if let Some(preview) = reset.preview(None, k, lane) {
+                    *lane = preview;
+                }
+            }
+        }
+
         let renaming = self.renaming.as_ref().map(|(k, _)| *k);
         let pill_w = ui.painter().layout_no_wrap("200%".into(), mono(11.0), p.t2).size().x + 14.0;
         let still = self.drag.is_none() && self.lane_drag.is_none() && !menus;
@@ -1484,14 +1503,15 @@ impl ClipApp {
                         continue;
                     }
                     let (v, muted) = lanes[k].piece_mix(a);
-                    let y = volume_y(*l, if muted { 0 } else { v });
+                    let volume = if muted { 0 } else { v };
+                    let y = volume_y(*l, volume);
                     let band = Rect::from_x_y_ranges(xa..=xb, (y - 3.0)..=(y + 3.0)).intersect(*l);
                     let id = Id::unique(("clip-volume-line", k, a));
                     let resp = ui.interact(band, id, Sense::click_and_drag());
                     let stretch = math::Range { start: a, end: b };
-                    match line_gesture(resp, held.is_some()) {
+                    match line_gesture(resp, held.is_some(), self.sound_reset.as_mut()) {
                         Some(LineGesture::Drag) => line_grab = Some((k, stretch)),
-                        Some(LineGesture::Reset) => line_reset = Some((k, stretch)),
+                        Some(LineGesture::Reset) => line_reset = Some((id, k, stretch, volume)),
                         None => {}
                     }
                 }
@@ -1511,8 +1531,12 @@ impl ClipApp {
             }
         }
 
-        if let Some((lane, stretch)) = line_reset {
-            self.reset_volume_line(None, lane, stretch);
+        if let Some((id, lane, stretch, volume)) = line_reset {
+            self.reset_volume_line(ui.ctx(), id, None, lane, stretch, volume);
+        }
+
+        if line_grab.is_some() {
+            self.sound_reset = None;
         }
 
         self.drag_volume_line(ui, look, &rows.lanes, line_grab, &painter);

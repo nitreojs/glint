@@ -8,6 +8,7 @@ use glint_core::clip::math::{Range, SECOND, fmt_time};
 use glint_core::clip::project::{Project, SoundFades};
 use glint_ui::widgets::Look;
 
+use super::super::sound_reset::SoundReset;
 use super::{HANDLE_HIT, SoundSelection, fade_curve, shade_fade};
 
 pub(super) struct FadeChange {
@@ -15,10 +16,11 @@ pub(super) struct FadeChange {
     lane: Option<usize>,
     incoming: bool,
     length: i64,
+    pub(super) reset: Option<SoundReset>,
 }
 
 impl FadeChange {
-    pub(super) fn apply(self, project: &mut Project) -> bool {
+    pub(super) fn apply(&self, project: &mut Project) -> bool {
         let Some(clip) = project.all_clips_mut().find(|clip| clip.key == self.key) else {
             return false;
         };
@@ -60,9 +62,25 @@ impl FadeRow {
         }
     }
 
-    pub(super) fn preview(&self, ctx: &Context, t_of: impl Fn(f32) -> i64) -> SoundFades {
+    pub(super) fn preview(
+        &self,
+        ctx: &Context,
+        t_of: impl Fn(f32) -> i64,
+        reset: Option<&SoundReset>,
+    ) -> SoundFades {
         let Some(drag) = ctx.dragged_id().or_else(|| ctx.drag_stopped_id()) else {
-            return self.fades;
+            let mut fades = self.fades;
+            if let Some(reset) = reset {
+                if fades.fade_in == 0 && !fades.cross_in {
+                    fades.fade_in = reset.fade_length(self.id(true)).unwrap_or(0);
+                }
+
+                if fades.fade_out == 0 && !fades.cross_out {
+                    fades.fade_out = reset.fade_length(self.id(false)).unwrap_or(0);
+                }
+            }
+
+            return fades;
         };
         let Some(pt) = ctx.input(|i| i.pointer.interact_pos()) else {
             return self.fades;
@@ -192,6 +210,11 @@ impl FadeRow {
                     lane: self.lane,
                     incoming,
                     length: if released { length } else { 0 },
+                    reset: if released {
+                        None
+                    } else {
+                        SoundReset::fade(ui.ctx(), id, length)
+                    },
                 });
             }
 

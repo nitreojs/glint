@@ -2029,6 +2029,8 @@ impl ClipApp {
                 let id_mute = mute_id.with((c.key, c.source, lane.source.ok_or(k)));
                 let mute = mute_level(ui, id_mute, lane.muted);
                 let fade = 1.0 - 0.62 * mute;
+                let visual = self.sound_reset.as_ref().and_then(|reset| reset.preview(Some(c.key), k, lane));
+                let lane = visual.as_ref().unwrap_or(lane);
                 let r = sound_row(j);
                 let block = Rect::from_min_max(pos2(x_of(c.at), r.top()), pos2(x_of(c.end()).max(x_of(c.at) + 4.0), r.bottom()));
                 let peaks = lane.source.and_then(|track| {
@@ -2138,7 +2140,7 @@ impl ClipApp {
                     span: clip_span,
                     fades,
                 };
-                let preview = fade_row.preview(&ctx, t_of);
+                let preview = fade_row.preview(&ctx, t_of, self.sound_reset.as_ref());
                 fade_rows.push((fade_row, preview));
                 let quiet = held.as_ref().filter(|d| d.key == c.key && d.lane == k).map(|d| d.range);
                 // flat at 100 % the line only hints; it says how much once it moves
@@ -2187,7 +2189,8 @@ impl ClipApp {
                 // drags up and down, wherever the clip plays it
                 for stretch in stretches(lane, info.duration).into_iter().filter(|_| !shift) {
                     let (v, muted) = lane.piece_mix(stretch.start);
-                    let y = volume_y(r, if muted { 0 } else { v });
+                    let volume = if muted { 0 } else { v };
+                    let y = volume_y(r, volume);
                     for &(span, piece) in &played {
                         let (a, b) = (stretch.start.max(piece.range.start), stretch.end.min(piece.range.end));
                         if b <= a {
@@ -2204,7 +2207,7 @@ impl ClipApp {
                             continue;
                         }
 
-                        match line_gesture(resp, held.is_some()) {
+                        match line_gesture(resp, held.is_some(), self.sound_reset.as_mut()) {
                             Some(LineGesture::Drag) => {
                                 line_grab = Some(LineHold {
                                     key: c.key,
@@ -2214,7 +2217,7 @@ impl ClipApp {
                                     before: c.edit.clone(),
                                 });
                             }
-                            Some(LineGesture::Reset) => line_reset = Some((c.key, k, stretch)),
+                            Some(LineGesture::Reset) => line_reset = Some((id, c.key, k, stretch, volume)),
                             None => {}
                         }
                     }
@@ -2251,6 +2254,7 @@ impl ClipApp {
         }
         state.sound_drag = sound_drag;
         if line_grab.is_some() {
+            self.sound_reset = None;
             state.line = line_grab;
         }
         let mut shaded = HashSet::new();
@@ -2671,6 +2675,7 @@ impl ClipApp {
         if let Some(change) = fade_change
             && self.change_project(|pr| change.apply(pr))
         {
+            self.sound_reset = change.reset;
             self.take_project_edit();
             self.sync_gains();
         }
@@ -2776,8 +2781,8 @@ impl ClipApp {
                 lanes.rect_stroke(ghost, 4, Stroke::new(1.5, p.acc), StrokeKind::Inside);
             }
         }
-        if let Some((key, lane, stretch)) = line_reset {
-            self.reset_volume_line(Some(key), lane, stretch);
+        if let Some((id, key, lane, stretch, volume)) = line_reset {
+            self.reset_volume_line(&ctx, id, Some(key), lane, stretch, volume);
         }
 
         self.drag_sound_line(&ctx, look);
@@ -3063,12 +3068,20 @@ impl ClipApp {
         self.sync_gains();
     }
 
-    pub(super) fn reset_volume_line(&mut self, key: Option<u32>, lane: usize, range: math::Range) {
+    pub(super) fn reset_volume_line(
+        &mut self,
+        ctx: &egui::Context,
+        id: Id,
+        key: Option<u32>,
+        lane: usize,
+        range: math::Range,
+        volume: u16,
+    ) {
         let reset = |edit: &mut Edit| {
             edit.set_range_mix(lane, range, glint_core::clip::edit::FULL_VOLUME, false)
         };
 
-        if let Some(key) = key
+        let changed = if let Some(key) = key
             && self.project.as_ref().is_none_or(|state| state.current != key)
         {
             self.change_project(|project| {
@@ -3076,9 +3089,18 @@ impl ClipApp {
                     .all_clips_mut()
                     .find(|clip| clip.key == key)
                     .is_some_and(|clip| reset(&mut clip.edit))
-            });
-        } else if self.change(reset) {
-            self.sync_gains();
+            })
+        } else {
+            let changed = self.change(reset);
+            if changed {
+                self.sync_gains();
+            }
+
+            changed
+        };
+
+        if changed {
+            self.sound_reset = super::sound_reset::SoundReset::line(ctx, id, key, lane, range, volume);
         }
     }
 

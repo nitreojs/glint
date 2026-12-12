@@ -44,6 +44,7 @@ mod preview;
 mod projectplay;
 mod scan;
 mod share;
+mod sound_reset;
 mod start;
 mod timeline;
 mod tracks;
@@ -348,6 +349,7 @@ struct ClipApp {
     selected: Option<Selected>,
     view: View,
     reset_motion: Option<timeline::ResetMotion>,
+    sound_reset: Option<sound_reset::SoundReset>,
     refit: Option<(View, View, f64)>,
     drag: Option<Drag>,
     viewer: Viewer,
@@ -502,6 +504,7 @@ impl ClipApp {
             selected: None,
             view: View::full(duration),
             reset_motion: None,
+            sound_reset: None,
             refit: None,
             drag: None,
             viewer: Viewer::default(),
@@ -1426,6 +1429,12 @@ impl eframe::App for ClipApp {
         #[cfg(windows)]
         window::shots(&ctx);
         self.now = ctx.input(|i| i.time);
+        if let Some(reset) = &mut self.sound_reset
+            && !reset.advance(&ctx, self.now)
+        {
+            self.sound_reset = None;
+        }
+
         let light = ctx.system_theme() == Some(egui::Theme::Light);
         let p = widgets::palette(light, self.accent);
         if self.light != Some(light) {

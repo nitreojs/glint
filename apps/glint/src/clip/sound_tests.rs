@@ -1115,3 +1115,216 @@ fn the_ruler_over_an_audio_tail_keeps_s_from_cutting_a_previously_selected_video
     assert_eq!(h.app.edit, before);
     assert_eq!(sounds(&h).len(), 2);
 }
+
+fn reset_and_step(h: &mut Harness, at: Pos2) {
+    let button = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+
+    h.frame(vec![Event::PointerMoved(at), button(true)]);
+    h.frame(vec![button(false)]);
+    h.frame(vec![button(true)]);
+    h.frame(vec![button(false)]);
+    h.frame(Vec::new());
+    h.frame(Vec::new());
+}
+
+fn painted_line_and_wave(h: &mut Harness, start: Pos2) -> (Pos2, f32) {
+    let output = h.render(Vec::new());
+    let mut line = None;
+    let mut height = None;
+    for shape in output.shapes {
+        match shape.shape {
+            egui::epaint::Shape::Path(path) if path.points.len() == 6 => {
+                let a = path.points[2];
+                let b = path.points[3];
+                if a.x < start.x && b.x > start.x && (a.y - start.y).abs() < 30.0 {
+                    line = Some(pos2(start.x, a.y));
+                }
+            }
+            egui::epaint::Shape::Mesh(mesh)
+                if shape.clip_rect.contains(start) && mesh.vertices.len() > 100 =>
+            {
+                height = Some(mesh.calc_bounds().height());
+            }
+            _ => {}
+        }
+    }
+
+    (line.unwrap(), height.unwrap())
+}
+
+#[test]
+fn a_resetting_line_shows_its_level_and_can_be_grabbed_on_either_timeline() {
+    for strip in [false, true] {
+        let mut h = Harness::new(1);
+        h.app.strip_single = strip;
+        h.app.peaks = vec![vec![200; (42 * SECOND / wave::BUCKET) as usize]];
+        h.app
+            .change(|edit| edit.set_range_mix(0, edit.range, 25, false));
+        h.settle();
+        let before = h.app.edit.clone();
+        let id = if strip {
+            Id::unique((
+                "clip-sound-line",
+                h.project_clip(0).key,
+                0_usize,
+                0_i64,
+                0_i64,
+            ))
+        } else {
+            Id::unique(("clip-volume-line", 0_usize, 0_i64))
+        };
+
+        let start = h.ctx.read_response(id).unwrap().rect.center();
+        let (_, initial) = painted_line_and_wave(&mut h, start);
+        reset_and_step(&mut h, start);
+
+        assert!(h.app.edit.lanes[0].gains.is_empty());
+        if widgets::motion() {
+            let (moving, height) = painted_line_and_wave(&mut h, start);
+
+            assert!(moving.y < start.y);
+            assert!(initial < height && height < 2.0 * initial);
+            assert!(h.texts.iter().any(|(s, _)| {
+                s.strip_suffix('%')
+                    .and_then(|v| v.parse::<u16>().ok())
+                    .is_some_and(|v| (26..100).contains(&v))
+            }));
+
+            h.drag(moving, start);
+            assert!(!h.app.edit.lanes[0].gains.is_empty());
+            h.undo();
+            assert!(h.app.edit.lanes[0].gains.is_empty());
+        }
+
+        h.settle();
+        if strip {
+            assert!(h.ctx.read_response(id).unwrap().rect.center().y < start.y);
+        } else {
+            assert!(h.ctx.read_response(id).is_none());
+        }
+
+        h.undo();
+        assert_eq!(h.app.edit, before);
+    }
+}
+
+#[test]
+fn a_fade_reset_moves_the_dot_and_curve_together_after_clearing_the_fade() {
+    for imported in [false, true] {
+        let mut h = Harness::new(1);
+        h.app.strip_single = true;
+        h.settle();
+        let id = if imported {
+            added(&mut h, "bell", 5 * SECOND);
+            Id::unique(("clip-sound-fade-knob", sounds(&h)[0].key, false))
+        } else {
+            Id::unique(("clip-lane-fade-knob", h.project_clip(0).key, 0_usize, false))
+        };
+
+        let fade = |h: &Harness| {
+            if imported {
+                sounds(h)[0].sound_fades.1
+            } else {
+                h.app.edit.lanes[0].fades.1
+            }
+        };
+
+        let dot = |h: &Harness| h.ctx.read_response(id).unwrap().rect.center();
+        let end = dot(&h);
+        h.drag(end, end - vec2(140.0, 0.0));
+        let start = dot(&h);
+        let before = fade(&h);
+        reset_and_step(&mut h, start);
+        assert!(before > 0);
+        assert_eq!(fade(&h), 0);
+        if widgets::motion() {
+            let moving = h
+                .circles
+                .iter()
+                .map(|(center, ..)| center)
+                .find(|p| p.y == start.y && start.x < p.x && p.x < end.x)
+                .unwrap();
+
+            assert!(
+                h.lines
+                    .iter()
+                    .any(|[a, b]| (a.x - moving.x).abs() < 0.5 && b.x > end.x && b.y > a.y)
+            );
+        } else {
+            assert_eq!(dot(&h), end);
+        }
+
+        h.settle();
+        assert_eq!(dot(&h), end);
+        h.undo();
+        assert_eq!(fade(&h), before);
+    }
+}
+
+#[test]
+fn grabbing_a_different_piece_during_reset_uses_the_range_on_screen() {
+    if !widgets::motion() {
+        return;
+    }
+
+    let range = math::Range {
+        start: 8 * SECOND,
+        end: 32 * SECOND,
+    };
+    let left = math::Range {
+        start: 0,
+        end: range.start,
+    };
+    let right = math::Range {
+        start: range.end,
+        end: 42 * SECOND,
+    };
+
+    for expected in [range, left, right] {
+        let mut h = Harness::new(1);
+        h.app.strip_single = true;
+        h.app.change(|edit| {
+            edit.split(20 * SECOND, 1);
+            edit.set_speed(1, Speed::from_milli(1500));
+            edit.set_range_mix(0, range, 25, false)
+        });
+        h.settle();
+        let key = h.project_clip(0).key;
+        let row = h.widget(("clip-sound-block", key, 0_usize));
+        let id = |a, b| ("clip-sound-line", key, 0_usize, a, b);
+        let reset = h.widget(id(range.start, 0_i64)).center();
+        let target = if expected == range {
+            h.widget(id(20 * SECOND, 20 * SECOND)).center()
+        } else if expected == left {
+            h.widget(id(0_i64, 0_i64)).center()
+        } else {
+            h.widget(id(range.end, 20 * SECOND)).center()
+        };
+
+        reset_and_step(&mut h, reset);
+        let volume = h
+            .texts
+            .iter()
+            .filter_map(|(s, _)| s.strip_suffix('%')?.parse::<u16>().ok())
+            .find(|v| (26..100).contains(v))
+            .unwrap();
+        let from = if expected == range {
+            pos2(target.x, timeline::volume_y(row, volume))
+        } else {
+            target
+        };
+        let to = pos2(from.x, timeline::volume_y(row, 10));
+        h.drag(from, to);
+        let gains = &h.app.edit.lanes[0].gains;
+
+        assert_eq!(gains.len(), 1);
+        assert_eq!(gains[0].range, expected);
+        h.undo();
+        assert!(h.app.edit.lanes[0].gains.is_empty());
+    }
+}
