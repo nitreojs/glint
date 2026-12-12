@@ -100,6 +100,19 @@ impl Compress {
             Compress::Strong => 0.44,
         }
     }
+
+    pub(super) fn encode(self, source_bitrate: f64, mode: CompressionMode) -> (u32, Option<u32>) {
+        match mode {
+            CompressionMode::Quality => (sane_bps(source_bitrate * self.share()), Some(self.qp())),
+            CompressionMode::Bitrate => ((f64::from(sane_bps(source_bitrate)) * self.share()).round() as u32, None),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CompressionMode {
+    Quality,
+    Bitrate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -562,6 +575,10 @@ pub fn plan(edit: &Edit, s: &Settings, src: &Source) -> Job {
 
 /// [`plan`], and why its picture is made anew: empty exactly when the video is copied, lossless.
 pub fn plan_why(edit: &Edit, s: &Settings, src: &Source) -> (Job, Vec<Reencode>) {
+    plan_why_with(edit, s, src, CompressionMode::Quality)
+}
+
+pub fn plan_why_with(edit: &Edit, s: &Settings, src: &Source, mode: CompressionMode) -> (Job, Vec<Reencode>) {
     let size = src.info.size;
     let timed = edit.timed();
     let crop = edit.crop.filter(|c| !c.is_full(size)).map(|c| c.even(size));
@@ -672,7 +689,7 @@ pub fn plan_why(edit: &Edit, s: &Settings, src: &Source) -> (Job, Vec<Reencode>)
         (None, None, Some(c)) => {
             let carried = carried_bitrate(src.video_bps(), src.info, out, fps, codec);
 
-            (sane_bps(carried * c.share()), Some(c.qp()))
+            c.encode(carried, mode)
         }
         (None, None, None) => {
             let bps = if retimed {
@@ -686,7 +703,11 @@ pub fn plan_why(edit: &Edit, s: &Settings, src: &Source) -> (Job, Vec<Reencode>)
             let carried = carried_bitrate(bps, src.info, out, fps, codec);
             let cap = ceiling(src, out, fps, codec);
 
-            if retimed || carried > cap { (sane_bps(carried.min(cap)), None) } else { (sane_bps(carried), Some(KEEP_QP)) }
+            if retimed || carried > cap || mode == CompressionMode::Bitrate {
+                (sane_bps(carried.min(cap)), None)
+            } else {
+                (sane_bps(carried), Some(KEEP_QP))
+            }
         }
     };
     job.video = Video::Encode { crop, size: out, bitrate, fps, codec, qp };
@@ -821,6 +842,13 @@ pub(super) mod tests {
         assert_eq!((sources(&v), v.combine), (vec![Some(0), Some(2)], true));
         e.lanes.iter_mut().for_each(|l| l.muted = true);
         assert!(sounds(&e, &info).is_empty());
+    }
+
+    #[test]
+    fn bitrate_presets_stay_distinct_for_a_low_bitrate_source() {
+        let presets = [Compress::Light, Compress::Medium, Compress::Strong]
+            .map(|preset| preset.encode(400_000.0, CompressionMode::Bitrate));
+        assert_eq!(presets, [(272_000, None), (220_000, None), (176_000, None)]);
     }
 
     fn sources(v: &VideoJob) -> Vec<Option<usize>> {

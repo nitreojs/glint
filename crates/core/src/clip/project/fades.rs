@@ -48,6 +48,15 @@ pub struct FadePiece {
 }
 
 impl FadePiece {
+    pub fn envelope_at(self, at: i64) -> (Range, SoundFades) {
+        let span = Range {
+            start: at + self.span.start,
+            end: at + self.span.end,
+        };
+
+        (span, self.fades)
+    }
+
     pub fn level(self, source: i64) -> f32 {
         let offset = self
             .piece

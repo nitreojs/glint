@@ -66,6 +66,8 @@ impl SettingsApp {
     }
 
     pub(in crate::settings) fn general(&mut self, ui: &mut Ui, look: &Look) {
+        #[cfg(target_os = "macos")]
+        crate::settings::macos::hotkey_rows(&mut self.cfg, ui, look);
         #[cfg(windows)]
         self.hotkey_list(ui, look);
         let text = if self.cfg.launch_at_startup { "on" } else { "off" };

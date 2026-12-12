@@ -3,6 +3,8 @@ use crate::platform::ScreenshotTarget;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecordTarget {
     Region,
+    #[cfg(target_os = "macos")]
+    Window,
 }
 
 #[derive(Clone, Copy)]
@@ -17,6 +19,8 @@ pub(crate) enum Effect {
     SelectRecording(RecordTarget),
     CancelPicker,
     CancelCountdown,
+    #[cfg(target_os = "macos")]
+    CancelStarting,
     StopRecording,
     TogglePause,
 }
@@ -44,6 +48,8 @@ impl<P, E, C, S, R, F> State<P, E, C, S, R, F> {
                 Some(Effect::CancelPicker)
             }
             (Self::Countdown(_), Command::Record(RecordTarget::Region)) => Some(Effect::CancelCountdown),
+            #[cfg(target_os = "macos")]
+            (Self::Starting(_), Command::Record(_)) => Some(Effect::CancelStarting),
             (Self::Recording(_), Command::Record(RecordTarget::Region)) => Some(Effect::StopRecording),
             (Self::Recording(_), Command::Pause) => Some(Effect::TogglePause),
             _ => None,

@@ -27,6 +27,8 @@ const CARD_GAP: f32 = 12.0;
 const ZONE_MAX_W: f32 = 720.0;
 #[cfg(windows)]
 pub(super) const ONLY_VIDEOS: &str = "opens mp4, mov, m4v, mkv and .glint projects";
+#[cfg(target_os = "macos")]
+pub(super) const ONLY_VIDEOS: &str = "opens mp4, mov, m4v and .glint projects";
 
 /// The start screen's newest recordings, read off the UI thread.
 #[derive(Default)]
@@ -171,7 +173,7 @@ impl ClipApp {
                 Some(path) if is_sound(&path) => self.add_sound(path),
                 Some(path) if on_timeline && is_video(&path) => self.add_video(path),
                 Some(path) => self.open(path, None),
-                None if accepts_sound => self.toast(Note::Info("opens mp4, mov, m4v, mkv and .glint projects · adds mp3 and wav".into())),
+                None if accepts_sound => self.toast(Note::Info(format!("{ONLY_VIDEOS} · adds mp3 and wav"))),
                 None => self.toast(Note::Info(ONLY_VIDEOS.into())),
             }
         }
@@ -198,6 +200,10 @@ impl ClipApp {
         Some(pos2(pt.x as f32 / scale, pt.y as f32 / scale))
     }
 
+    #[cfg(target_os = "macos")]
+    fn drag_cursor(&self, ctx: &egui::Context) -> Option<Pos2> {
+        self.hwnd.and_then(super::backend::mouse).or_else(|| ctx.input(|i| i.pointer.hover_pos()))
+    }
 
     /// Asks for a video and opens it.
     pub(super) fn browse(&mut self) {
@@ -356,7 +362,7 @@ impl ClipApp {
         let (title, sub) = match (held, opening) {
             (Some(h), _) => (if h.video { "drop to open" } else { "not a video" }, name_of(&h.path)),
             (None, Some(name)) => ("opening…", name),
-            (None, None) => ("drop a video or project", "mp4 · mov · m4v · mkv · glint".to_string()),
+            (None, None) => ("drop a video or project", format!("{} · glint", super::VIDEO_EXTS.join(" · "))),
         };
         painter.text(c + vec2(0.0, -2.0), Align2::CENTER_CENTER, title, semibold(18.0), p.t1);
         let sub_w = zone.width() - 48.0;

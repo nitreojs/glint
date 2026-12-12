@@ -95,7 +95,9 @@ pub(super) fn shrunk(img: &Image, w: u32, h: u32) -> Image {
 /// Reads the strip's pictures: the clipboard history's, then the latest screenshots', calling
 /// `each` with the list so far after every one (the same picture only once). Blocks: run it
 /// off the UI thread, in a COM apartment.
-pub(crate) fn load_recents(mut each: impl FnMut(&[Recent])) {
+pub(crate) fn load_recents(
+    #[cfg(target_os = "macos")] clipboard: Option<Image>, mut each: impl FnMut(&[Recent]),
+) {
     let mut out: Vec<Recent> = Vec::new();
     let mut add = |out: &mut Vec<Recent>, img: Image, full: Full, shot: bool| {
         let thumb = thumbnail(&img, THUMB);
@@ -109,6 +111,10 @@ pub(crate) fn load_recents(mut each: impl FnMut(&[Recent])) {
         if let Some(img) = Image::decode(&bytes) {
             add(&mut out, img, Full::Bytes(Arc::new(bytes)), false);
         }
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(img) = clipboard {
+        add(&mut out, img.clone(), Full::Ready(Arc::new(img)), false);
     }
     for path in glint_core::history::recent_shots() {
         if let Some(img) = std::fs::read(&path).ok().and_then(|b| Image::decode(&b)) {

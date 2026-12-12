@@ -78,6 +78,13 @@ pub fn sources(own: Maker) -> Vec<Source> {
                 Maker::Glint => documents().unwrap_or_else(|| user("Documents")).join("glint"),
                 Maker::Afterglow => videos().unwrap_or_else(|| m.dir(&appdata)).join("afterglow"),
             });
+            #[cfg(target_os = "macos")]
+            {
+                let home = std::env::home_dir().unwrap_or_else(std::env::temp_dir);
+                let mut source = Source::read(m, &appdata, || home.join("Pictures").join(m.name()));
+                source.root = home.join(source.root.strip_prefix("~").unwrap_or(&source.root));
+                source
+            }
         })
         .collect()
 }

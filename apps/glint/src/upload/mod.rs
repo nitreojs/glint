@@ -20,6 +20,53 @@ pub(crate) const WM_UPLOAD_PROGRESS: u32 = WM_APP + 51;
 
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
+struct ActiveUpload;
+
+impl ActiveUpload {
+    fn start() -> Self {
+        ACTIVE.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for ActiveUpload {
+    fn drop(&mut self) {
+        let _remaining_before_drop = ACTIVE.fetch_sub(1, Ordering::SeqCst);
+        #[cfg(target_os = "macos")]
+        if _remaining_before_drop == 1 {
+            glint_shell::macos::uploads_finished();
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+use std::sync::{Arc, Mutex, Weak, atomic::AtomicBool};
+
+#[cfg(target_os = "macos")]
+static TRANSFERS: Mutex<Vec<(Option<PathBuf>, Weak<AtomicBool>)>> = Mutex::new(Vec::new());
+
+#[cfg(target_os = "macos")]
+fn transfer(path: Option<&Path>) -> Arc<AtomicBool> {
+    let token = Arc::new(AtomicBool::new(false));
+    let mut list = TRANSFERS.lock().unwrap();
+    list.retain(|(_, other)| other.strong_count() > 0);
+    list.push((path.map(Path::to_path_buf), Arc::downgrade(&token)));
+    token
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn cancel(path: Option<&Path>) {
+    let transfers = TRANSFERS.lock().unwrap();
+    let tokens = transfers.iter().filter(|(file, _)| path.is_none() || file.as_deref() == path)
+        .filter_map(|(_, token)| Weak::upgrade(token));
+    for token in tokens {
+        token.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) const CANCELLED: &str = http::CANCELLED;
+
 pub(crate) struct Done {
     pub kind: Kind,
     pub path: Option<PathBuf>,
@@ -28,14 +75,21 @@ pub(crate) struct Done {
     pub result: Result<String, String>,
 }
 
-pub(crate) fn upload(dest: &Destination, file: Payload) -> Result<Uploaded, String> {
-    upload_with(dest, file, &mut |_, _| {})
+pub(crate) fn upload(dest: &Destination, file: Payload, #[cfg(target_os = "macos")] path: &Path) -> Result<Uploaded, String> {
+    upload_with(dest, file, &mut |_, _| {},
+        #[cfg(target_os = "macos")]
+        &transfer(Some(path)),
+    )
 }
 
-fn upload_with(dest: &Destination, file: Payload, progress: &mut dyn FnMut(u64, u64)) -> Result<Uploaded, String> {
+fn upload_with(dest: &Destination, file: Payload, progress: &mut dyn FnMut(u64, u64),
+    #[cfg(target_os = "macos")] cancel: &AtomicBool,
+) -> Result<Uploaded, String> {
     let (name, request) = dest.request(file)?;
     #[cfg(windows)]
     let response = http::send(&request, dest.proxy(), progress)?;
+    #[cfg(target_os = "macos")]
+    let response = http::send_cancelable(&request, dest.proxy(), progress, cancel)?;
     dest.response(&name, &response)
 }
 
@@ -57,10 +111,13 @@ pub(crate) fn spawn(
 ) -> Result<(), String> {
     let dest = Destination::from_config(cfg)?;
     dest.check_size(&file)?;
-    ACTIVE.fetch_add(1, Ordering::SeqCst);
+    let active = ActiveUpload::start();
+    #[cfg(target_os = "macos")]
+    let cancel = transfer(path.as_deref());
     std::thread::Builder::new()
         .name("upload".into())
         .spawn(move || {
+            let _active = active;
             let size = file.size;
             let mut shown = None;
             let mut progress = |sent: u64, total: u64| {
@@ -70,20 +127,19 @@ pub(crate) fn spawn(
                     notify(Event::Progress(percent));
                 }
             };
-            let result = upload_with(&dest, file, &mut progress).map(|up| {
+            let result = upload_with(&dest, file, &mut progress,
+                #[cfg(target_os = "macos")]
+                &cancel,
+            ).map(|up| {
                 if let Some(d) = &up.deletion_url {
                     log(&format!("uploaded {} to {}, delete with {d}", up.url, dest.name));
                 }
                 up.url
             });
-            ACTIVE.fetch_sub(1, Ordering::SeqCst);
             notify(Event::Finished(Done { kind, path, size, host: dest.name, result }));
         })
         .map(|_| ())
-        .map_err(|e| {
-            ACTIVE.fetch_sub(1, Ordering::SeqCst);
-            format!("can't start the upload: {e}")
-        })
+        .map_err(|e| format!("can't start the upload: {e}"))
 }
 
 #[cfg(windows)]

@@ -1,10 +1,12 @@
 # glint
 
-screenshots and screen recording for windows, living in your tray
+screenshots and screen recording for windows and macos, living in your tray or menu bar
 
 **[download glint](https://github.com/nitreojs/glint/releases/latest)** · [afterglow](#afterglow)
 
-run the exe and look in your tray. glint checks for updates from there.
+on windows, run the exe and look in your tray. glint checks for updates from there.
+
+on macos, [build the menu bar app](#macos).
 
 <p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="docs/readme/hero-light.png"><img src="docs/readme/hero.png" alt="glint: grab it, record it, trim it, send it" width="880"></picture></p>
 
@@ -117,3 +119,38 @@ cargo build --release -p glint
 the exe ends up in `target/release/glint.exe`. use `-p afterglow` to build afterglow instead.
 
 </details>
+
+## macos
+
+macos 15.2 or newer. build with rust and the xcode command line tools.
+
+```sh
+./tools/macos-app.sh
+open target/macos/glint.app
+```
+
+to keep screen recording permission across rebuilds, sign with the same apple development identity. set it once with `GLINT_SIGN_IDENTITY="<certificate name or fingerprint>" ./tools/macos-app.sh`. builds reuse the selected identity from `target/macos/signing-identity`.
+
+if a previous ad-hoc build still appears enabled after changing the signing identity, reset the old screen recording grant with `tccutil reset ScreenCapture io.github.nitreojs.glint`. open the rebuilt app and grant access again.
+
+look for the glint icon in the menu bar. when a screen capture needs permission, glint opens screen & system audio recording in system settings. allow glint there and reopen it. microphone access is needed only if you turn on the microphone in recording settings.
+
+- `ctrl+shift+4` selects a screenshot region. the editor stays on the frozen screen with its toolbar next to the selection. drag the selection handles to reframe, or use the toolbar to draw, add text, or blur part of the image. `enter` uses your screenshot settings, `cmd+c` copies, `cmd+s` saves, and `esc` closes the editor.
+- `ctrl+shift+3` captures the monitor under the pointer. add `option` to capture all displays and open a preview.
+- `ctrl+option+shift+4` selects a recording region. press the same shortcut again to stop. use **record window…** in the menu for a single window. a countdown can be set in recording settings. pause or resume with **ctrl+option+shift+p**. system sound and the microphone are saved as separate tracks.
+- screenshots can go to the clipboard, disk, or both. recordings save to mp4. the default folder is `~/Pictures/glint`. **recent** in the menu opens saved captures.
+
+both systems use the same screenshot editor for the toolbar, marks, text styling, selection, clipboard strip, and undo. windows draws it with direct2d and directwrite. macos takes input through appkit and draws it with core graphics and textkit. the clipboard strip shows the current clipboard image and recent glint screenshots. the crosshair and pixel magnifier can be turned on in general settings. **draw first** and **pin to screen** are available on macos.
+
+settings, diagnostics, the gallery, and the clip editor use the same views on both platforms. recordings open in the clip editor from the gallery or **trim last recording** in the menu. macos uses avfoundation for clip playback and export. gallery files can be dragged out, and screenshots and recordings can be uploaded using the same upload settings. the updater and afterglow are windows-only.
+
+the same script can package a notarized release. use a developer id application certificate and a `notarytool` keychain profile. use a separate target directory to keep the development app and its screen recording grant.
+
+```sh
+GLINT_TARGET_DIR="$PWD/target/distribution" \
+  GLINT_SIGN_IDENTITY="Developer ID Application: …" \
+  GLINT_NOTARY_PROFILE="glint-release" \
+  ./tools/macos-app.sh release
+```
+
+the notarized zip is written under `target/distribution/macos`. set `GLINT_MACOS_TARGET` to `aarch64-apple-darwin` or `x86_64-apple-darwin` to build for a specific architecture.

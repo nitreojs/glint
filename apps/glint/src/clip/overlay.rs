@@ -35,7 +35,10 @@ const KEYS: [(&[&str], &str, &str); 22] = [
     (&["I", "O"], "", "trim start / end here"),
     (&["S"], "", "cut here"),
     (&["shift"], "+ drag", "move a clip"),
+    #[cfg(windows)]
     (&["ctrl", "D"], "", "duplicate a sound clip"),
+    #[cfg(target_os = "macos")]
+    (&["cmd", "D"], "", "duplicate a sound clip"),
     (&["G"], "", "group / ungroup tracks"),
     (&["delete"], "", "remove the selected piece or clicks"),
     (&["M"], "", "add marker"),

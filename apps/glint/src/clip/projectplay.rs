@@ -184,7 +184,7 @@ impl Engine {
     }
 
     /// The clips whose sound is playing.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     fn sounding(&self) -> Vec<u32> {
         let mut keys: Vec<u32> = self.voices.iter().filter(|(_, v)| v.audio_on && v.audio.is_some()).map(|(k, _)| *k).collect();
         keys.sort_unstable();
@@ -442,7 +442,7 @@ fn blend(canvas: &mut ColorImage, over: &ColorImage, k: f32) {
 #[cfg(test)]
 mod preview_tests;
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 

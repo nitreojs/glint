@@ -20,6 +20,8 @@ impl Files {
         let dir =
             std::env::temp_dir().join(format!("glint-project-{}-{stamp}", std::process::id()));
         fs::create_dir(&dir).unwrap();
+        #[cfg(target_os = "macos")]
+        let dir = dir.canonicalize().unwrap();
 
         Self(dir)
     }

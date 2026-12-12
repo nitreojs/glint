@@ -1,10 +1,14 @@
 use std::sync::atomic::{AtomicBool, AtomicU32};
 
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod local;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(target_os = "macos")]
+pub(super) use macos::*;
 #[cfg(windows)]
 pub(super) use local::local_file;
 
