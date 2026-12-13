@@ -310,15 +310,73 @@ fn a_mask_covers_whole_words_with_room_to_spare() {
 fn a_mask_covers_the_matched_part_of_a_word_and_a_little_more() {
     let page = page_of(&["Email:john@x.com, please"]);
     let word = page.lines[0].words[0].rect;
-    let unit = word.w / 15;
 
     let m = &find(&page)[0];
 
     assert_eq!(m.text, "john@x.com");
-    assert!(m.rect.x > word.x + 4 * unit, "not the label: {:?} in {word:?}", m.rect);
-    assert!(m.rect.x < word.x + 6 * unit, "but not short of the address");
-    assert!(m.rect.right() >= word.x + 15 * unit - 2 * unit, "through its end");
-    assert!(m.rect.right() <= word.right(), "not the comma's far side");
+    assert!(m.rect.x <= word.x + 6 * 8, "from the address: {:?} in {word:?}", m.rect);
+    assert!(m.rect.right() >= word.x + 16 * 8, "through its end");
+    assert!(m.rect.right() <= word.right() + 4, "not into the next word");
+}
+
+/// A word whose letters are 4 px wide (i, l, _), 14 px (W) or 8 px, laid out from `x`.
+fn proportional(text: &str, x: i32) -> (Word, Vec<i32>) {
+    let mut at = x;
+    let mut edges = vec![x];
+    for c in text.chars() {
+        at += match c {
+            'i' | 'l' | '_' => 4,
+            'W' => 14,
+            _ => 8,
+        };
+        edges.push(at);
+    }
+
+    (Word { text: text.into(), rect: Rect { x, y: 10, w: at - x, h: 14 } }, edges)
+}
+
+#[test]
+fn a_mask_reaches_a_secret_whatever_the_widths_of_the_letters_around_it() {
+    for (before, after) in [("iiiiiiii=", ""), ("WWWWWWWW=", ""), ("iiiiiiii=", ",WWWWWWWWWWWW"), ("WWWWWWWW=", ",iiiiiiiiiiiiiiiiiiiiii")] {
+        for body in ["i", "W"] {
+            let secret: String = format!("ghp_{}", body.repeat(36));
+            let (word, edges) = proportional(&format!("{before}{secret}{after}"), 20);
+            let page = Page { lines: vec![Line { words: vec![word] }] };
+
+            let found = find(&page);
+
+            let from = before.chars().count();
+            let (start, end) = (edges[from], edges[from + secret.chars().count()]);
+            assert_eq!(found.len(), 1, "{before}{secret}{after}: {found:?}");
+            assert!(found[0].rect.x <= start, "{before}{secret}{after}: starts at {} after {start}", found[0].rect.x);
+            assert!(found[0].rect.right() >= end, "{before}{secret}{after}: ends at {} before {end}", found[0].rect.right());
+        }
+    }
+}
+
+#[test]
+fn a_match_a_few_letters_from_the_end_of_a_word_runs_to_it() {
+    let page = page_of(&["see (a@b.io)"]);
+    let word = page.lines[0].words[1].rect;
+
+    let m = &find(&page)[0];
+
+    assert!(m.rect.x <= word.x && m.rect.right() >= word.right(), "{:?} in {word:?}", m.rect);
+}
+
+#[test]
+fn basic_authorization_is_a_token_and_prose_about_it_is_not() {
+    only("Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==", Kind::Token, "dXNlcjpwYXNzd29yZDEyMw==");
+    nothing("Basic Configuration and basic troubleshooting");
+}
+
+#[test]
+fn four_part_numbers_after_a_version_word_are_not_addresses() {
+    nothing("version 1.2.3.4 is out");
+    nothing("Build: 10.2.3.4");
+    nothing("Release v. 1.2.3.4");
+    nothing("agent 1.2.3.4-beta");
+    only("server 10.2.3.4 is up", Kind::Ip, "10.2.3.4");
 }
 
 #[test]

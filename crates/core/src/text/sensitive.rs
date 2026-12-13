@@ -100,6 +100,13 @@ fn pattern(source: &str) -> Regex {
     Regex::new(source).expect("a valid pattern")
 }
 
+/// A match this few characters from the end of a word is taken to run to it.
+const EDGE_CHARS: usize = 3;
+
+/// How far, per character in the rest of a word, a mask reaches past where equal-width letters
+/// would put the edge of a match: letters differ in width a good deal.
+const SLACK: f32 = 0.6;
+
 static EMAIL: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"[A-Za-z0-9._%+\-]+(?:@ ?| ?@)[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+"));
 static PROMPT: LazyLock<Regex> =
@@ -126,6 +133,9 @@ static PREFIXED: LazyLock<Regex> = LazyLock::new(|| {
 });
 static JWT: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"(?:^|[^A-Za-z0-9_\-])(eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})"));
+static BASIC: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r#"(?i)authorization\s*[:=]\s*["']?basic\s+([A-Za-z0-9+/]{8,}={0,2})"#));
+static VERSIONED: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)(?:^|[^a-z])(?:version|ver|build|release|rev|v)\.?:?\s*$"));
 static BEARER: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)\bbearer\s+([A-Za-z0-9._~+/=\-]{16,})"));
 static KEYED: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
@@ -206,7 +216,8 @@ fn ipv4(text: &str, hits: &mut Vec<Hit>) {
         let octets: Vec<u32> = address.split('.').filter_map(|o| o.parse().ok()).collect();
         let valid = octets.len() == 4 && octets.iter().all(|o| *o <= 255);
         let local = octets.first() == Some(&127) || octets == [0, 0, 0, 0] || octets == [255, 255, 255, 255];
-        if !valid || local {
+        let version = VERSIONED.is_match(&text[..range.start]);
+        if !valid || local || version {
             continue;
         }
         if let Some(port) = rest.strip_prefix(':')
@@ -219,6 +230,7 @@ fn ipv4(text: &str, hits: &mut Vec<Hit>) {
         let spills = match (next.next(), next.next()) {
             (Some(c), _) if alnum(c) => true,
             (Some('.'), Some(d)) => d.is_ascii_digit(),
+            (Some('-' | '+'), Some(d)) => d.is_ascii_alphabetic(),
             _ => false,
         };
         if !spills {
@@ -472,7 +484,7 @@ fn tokens(text: &str, hits: &mut Vec<Hit>) {
             hit(hits, range, Kind::Token);
         }
     }
-    for caps in JWT.captures_iter(text).chain(BEARER.captures_iter(text)) {
+    for caps in JWT.captures_iter(text).chain(BEARER.captures_iter(text)).chain(BASIC.captures_iter(text)) {
         hit(hits, group(&caps, 1), Kind::Token);
     }
     for caps in KEYED.captures_iter(text) {
@@ -610,8 +622,17 @@ impl<'a> Run<'a> {
             let through = self.text[span.start..to].chars().count();
             let r = word.rect;
             let unit = (r.w as f32 / chars as f32).max(1.0);
-            let x0 = if before == 0 { r.x } else { r.x + (before as f32 * unit - unit / 2.0).round() as i32 };
-            let x1 = if through == chars { r.right() } else { r.x + (through as f32 * unit + unit / 2.0).round() as i32 };
+            let after = chars - through;
+            let x0 = if before <= EDGE_CHARS {
+                r.x
+            } else {
+                r.x + ((before as f32 - 2.0 - before as f32 * SLACK) * unit).round().max(0.0) as i32
+            };
+            let x1 = if after <= EDGE_CHARS {
+                r.right()
+            } else {
+                r.x + ((through as f32 + 2.0 + after as f32 * SLACK) * unit).round().min(r.w as f32) as i32
+            };
             let part = Rect { x: x0, y: r.y, w: (x1 - x0).max(1), h: r.h };
             out = Some(out.map_or(part, |o| super::union(o, part)));
         }
