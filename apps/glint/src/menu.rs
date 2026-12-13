@@ -59,7 +59,7 @@ pub(crate) fn items(state: MenuState) -> Vec<Item> {
     }
     menu.push(item(Region, "screenshot", idle));
     if state.copy_text {
-        menu.push(item(CopyText, "copy text…", idle));
+        menu.push(item(CopyText, "copy text", idle));
     }
     menu.extend([item(AllScreens, "all screens", idle), item(Monitor, "this monitor", idle), separator()]);
     if let Some(can_trim) = state.trim {
