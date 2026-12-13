@@ -1,8 +1,13 @@
 //! Putting things on the clipboard: a picture (as PNG and DIB, so every app can paste it), text,
 //! or files (as Explorer copies them).
+//!
+//! Test runs on a desktop in use set `GLINT_CLIPBOARD_DIR`: what would be copied is written there
+//! instead (`<n>.png`, `<n>.txt`, `<n>.files.txt`), and the clipboard is never touched.
 
 use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use glint_media::image::{ImageFormat, encode, on_black, straight};
@@ -28,6 +33,9 @@ pub fn copy_image(
 ) -> Result<(), String> {
     // Everything slow happens before OpenClipboard so other apps are locked out only briefly.
     let png = encode(pixels, w, h, alpha, ImageFormat::Png, 100)?;
+    if let Some(dir) = SINK.as_deref() {
+        return sink(dir, "png", &png);
+    }
     let png_format = unsafe { RegisterClipboardFormatW(w!("PNG")) };
     if png_format == 0 {
         return Err(format!("RegisterClipboardFormatW: {}", Error::from_thread()));
@@ -79,6 +87,9 @@ pub fn copy_image(
 }
 
 pub fn copy_text(owner: Option<HWND>, text: &str) -> Result<(), String> {
+    if let Some(dir) = SINK.as_deref() {
+        return sink(dir, "txt", text.as_bytes());
+    }
     let utf16: Vec<u8> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
     let mem = Global::new(utf16.len(), |buf| buf.copy_from_slice(&utf16))?;
     let _clipboard = Clipboard::open(owner)?;
@@ -87,6 +98,10 @@ pub fn copy_text(owner: Option<HWND>, text: &str) -> Result<(), String> {
 }
 
 pub fn copy_files(owner: Option<HWND>, paths: &[PathBuf]) -> Result<(), String> {
+    if let Some(dir) = SINK.as_deref() {
+        let list: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+        return sink(dir, "files.txt", list.join("\n").as_bytes());
+    }
     let list = file_list(paths)?;
     let effect = copy_effect()?;
     let _clipboard = Clipboard::open(owner)?;
@@ -139,6 +154,16 @@ fn dib<H>(header: &H, pixels: &[u32], w: u32, px: impl Fn(u32) -> u32) -> Result
             }
         }
     })
+}
+
+static SINK: LazyLock<Option<PathBuf>> =
+    LazyLock::new(|| std::env::var_os("GLINT_CLIPBOARD_DIR").filter(|d| !d.is_empty()).map(PathBuf::from));
+static SUNK: AtomicU32 = AtomicU32::new(0);
+
+fn sink(dir: &Path, ext: &str, bytes: &[u8]) -> Result<(), String> {
+    let name = format!("{}-{}.{ext}", std::process::id(), SUNK.fetch_add(1, Ordering::Relaxed));
+
+    std::fs::write(dir.join(name), bytes).map_err(|e| format!("clipboard sink: {e}"))
 }
 
 /// 'sRGB' (LCS_sRGB lives in UI_ColorSystem, not worth a crate feature for one constant).
