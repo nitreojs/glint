@@ -105,7 +105,7 @@ fn scrollbar(r: usize, x: usize, band: usize, top: usize, doc_rows: usize) -> u3
     const ARROW: usize = 10;
     const THUMB: usize = 24;
     if r < ARROW || r >= band - ARROW {
-        return if x % 3 == 0 { 0xFF40_4050 } else { 0xFF80_8090 };
+        return if x.is_multiple_of(3) { 0xFF40_4050 } else { 0xFF80_8090 };
     }
     let room = band - 2 * ARROW - THUMB;
     let at = ARROW + top * room / (doc_rows - band);
@@ -504,4 +504,18 @@ fn blank_margins_are_not_mistaken_for_a_scrollbar() {
     }
 
     assert_eq!((st.cropped(), st.output_width()), ((0, 0), W));
+}
+
+#[test]
+fn repeating_rows_beside_a_scrollbar_are_placed_by_the_expected_step() {
+    let screen = Screen::chromed(table(2400, 24), 16, 12).with_bar(12);
+    let mut st = cropping();
+    let tops: Vec<usize> = (0..14).map(|i| i * 60).collect();
+
+    let outcomes: Vec<Outcome> = tops.iter().enumerate().map(|(i, &t)| st.push(&screen.frame(t), (i > 0).then_some(60))).collect();
+
+    assert!(outcomes[1..].iter().all(|o| matches!(o, Outcome::Placed { shift: 60, .. })), "{outcomes:?}");
+    let (rows, want) = (st.image(), crop(&screen.expected(0, *tops.last().unwrap()), W - 12));
+    assert_eq!(rows.len(), want.len());
+    assert!(rows.iter().zip(&want).all(|(a, b)| (a ^ b) & 0xFF_FFFF == 0));
 }

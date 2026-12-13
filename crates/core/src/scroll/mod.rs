@@ -384,9 +384,9 @@ impl Stitcher {
     }
 
     fn place(&self, frame: &[u32], info: &Info, band: &Range<usize>, known: usize, expect: Option<i32>) -> Option<(Candidate, bool)> {
-        let mut found = self.exact(info, band, known, expect);
+        let mut found = if self.edge == (0, 0) { self.central(frame, band, known, expect) } else { Vec::new() };
         if found.is_empty() {
-            found = self.central(frame, band, known, expect);
+            found = self.exact(info, band, known, expect);
         }
         if found.is_empty() {
             found = self.tolerant(frame, band, known, expect);
@@ -433,8 +433,9 @@ impl Stitcher {
         }
     }
 
-    /// [`Stitcher::exact`] on the middle half of the columns only, near where the frame was, for
-    /// when something at the edges (a scrollbar, a sidebar) stays put while the rest scrolls.
+    /// [`Stitcher::exact`] on the middle half of the columns only, near where the frame was: until
+    /// static bands at the edges (a scrollbar, a sidebar) are known, they would otherwise pull the
+    /// choice between look-alike placements towards no movement.
     fn central(&self, frame: &[u32], band: &Range<usize>, known: usize, expect: Option<i32>) -> Vec<Candidate> {
         let w = self.w;
         if w < 64 {
@@ -533,17 +534,20 @@ impl Stitcher {
         found.sort_by(|a, b| b.score().total_cmp(&a.score()).then(b.matched.cmp(&a.matched)));
         let best = *found.first()?;
         let weak = |c: &Candidate| c.matched < WEAK_MATCHED;
+        let shift = |c: &Candidate| c.y - self.y;
+        let near = |c: &Candidate| {
+            expect.is_some_and(|e| shift(c).signum() == e.signum() && (shift(c) - e).abs() <= (e.abs() / 4).max(6))
+        };
+        let close = |c: &Candidate| c.score() >= best.score() - RIVAL_GAP;
         let rivals: Vec<Candidate> = found[1..]
             .iter()
             .copied()
-            .filter(|c| c.score() >= best.score() - RIVAL_GAP && c.matched * 2 >= best.matched)
+            .filter(|c| close(c) && (c.matched * 2 >= best.matched || near(c) && c.matched >= WEAK_MATCHED / 2))
             .collect();
         if rivals.is_empty() {
             return Some((best, weak(&best)));
         }
         let Some(expected) = expect else { return Some((best, true)) };
-        let shift = |c: &Candidate| c.y - self.y;
-        let near = |c: &Candidate| shift(c).signum() == expected.signum() && (shift(c) - expected).abs() <= (expected.abs() / 4).max(6);
         let mut agreeing: Vec<Candidate> = std::iter::once(best).chain(rivals).filter(near).collect();
         agreeing.sort_by_key(|c| (shift(c) - expected).abs());
         match agreeing.as_slice() {
