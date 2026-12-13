@@ -104,35 +104,11 @@ pub(crate) fn save_shot(
     Ok((path, size))
 }
 
-/// Reads the text in the screenshot just saved into the index, in the background.
+/// Has the screenshot just saved read into the index, in the background.
 #[cfg(windows)]
 fn find_text(path: &Path, cfg: &Config) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use glint_core::gallery::text::Store;
-    use glint_shell::indexing;
-    use glint_shell::ocr::Error;
-
-    static NO_LANGUAGE: AtomicBool = AtomicBool::new(false);
-
-    if !cfg.find_text || !indexing::indexable(path) {
-        return;
-    }
-    let path = path.to_path_buf();
-    let spawned = std::thread::Builder::new().name("find-text".into()).spawn(move || {
-        let wanted = || Config::load().is_ok_and(|cfg| cfg.find_text);
-        match indexing::index(&Store::glint(), &path, wanted) {
-            Ok(()) => {}
-            Err(Error::NoLanguage) => {
-                if !NO_LANGUAGE.swap(true, Ordering::Relaxed) {
-                    log(&format!("find text: {}", Error::NoLanguage.message()));
-                }
-            }
-            Err(error) => log(&format!("find text: {}: {}", path.display(), error.message())),
-        }
-    });
-    if let Err(error) = spawned {
-        log(&format!("find text: {error}"));
+    if cfg.find_text && glint_shell::indexing::indexable(path) {
+        glint_shell::indexing::queue(path.to_path_buf());
     }
 }
 

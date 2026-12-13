@@ -37,7 +37,7 @@ impl Found {
         let stamp = self.store.stamp();
         if force || stamp != self.stamp {
             self.stamp = stamp;
-            self.read = self.store.load().len();
+            self.read = self.store.lines();
         }
     }
 

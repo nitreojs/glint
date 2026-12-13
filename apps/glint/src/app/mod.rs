@@ -1021,6 +1021,7 @@ pub fn run() {
             }
         }
         app.schedule_update_check(update::FIRST_CHECK_MS);
+        glint_shell::indexing::start();
         log(&format!(
             "started, hotkeys record {:?}, screenshot {:?}, all screens {:?}, monitor {:?}",
             app.hotkey, app.shot_hotkey, app.full_hotkey, app.monitor_hotkey

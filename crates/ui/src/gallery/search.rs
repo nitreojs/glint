@@ -11,6 +11,7 @@ use eframe::egui::{
 };
 use glint_core::format::human_size;
 use glint_core::gallery::filter::{self, Facet, Filters, Length, MONTHS, Narrow, Suggestion, Token, Vocabulary, When, kind_word};
+use glint_core::gallery::text::Needle;
 use glint_core::gallery::{Date, Filter, Kind, Maker};
 
 use super::Gallery;
@@ -172,7 +173,8 @@ impl Gallery {
                 let (tokens, words) = filter::read(&query[..s.from], &vocab);
                 let set = self.search.filters.with(&tokens).with(std::slice::from_ref(&s.token));
                 let narrow = Narrow::new(&set, &self.index, self.today);
-                let count = filter::count(&self.index, &narrow, |i| !pending.holds(items[i].id) && items[i].holds_with(&words, read_of.get(&items[i].id).map(|t| &**t)));
+                let needles = Needle::all(&words);
+                let count = filter::count(&self.index, &narrow, |i| !pending.holds(items[i].id) && items[i].holds_with(&needles, read_of.get(&items[i].id).map(|t| &**t)));
                 Offer { s, count }
             })
             .collect()

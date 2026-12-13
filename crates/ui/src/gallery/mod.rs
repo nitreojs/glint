@@ -20,7 +20,7 @@ use eframe::egui::Id;
 use glint_core::config::{DEFAULT_ACCENT, parse_hex};
 use glint_core::gallery::filter::{self, Counts, Index, Narrow, Vocabulary};
 use glint_core::gallery::grid::{Grid, Spec, Step};
-use glint_core::gallery::text::{Reads, Text};
+use glint_core::gallery::text::{Excerpt, Needle, Reads, Text};
 #[cfg(windows)]
 use glint_core::gallery::text::Store;
 use glint_core::gallery::thumb::{self, Meta};
@@ -65,6 +65,7 @@ use reading::{Done as Read, Filler};
 use search::Search;
 use textures::{Texture, Textures};
 pub use texts::Finding;
+use texts::Found;
 use thumbs::{Done, Job, Pool};
 use view::Flip;
 
@@ -84,6 +85,8 @@ const HOVER: f64 = 0.5;
 /// How long a deletion can be undone before the file goes to the recycle bin.
 const UNDO: f64 = 6.0;
 /// New textures a frame at most, so a burst of thumbnails doesn't stall one.
+/// Characters of text kept around a match, to show as much of them as a tile has room for.
+const EXCERPT: usize = 96;
 const UPLOADS_PER_FRAME: usize = 3;
 /// Textures kept at least; far-away ones beyond this go.
 const KEEP_TEXTURES: usize = 240;
@@ -521,9 +524,11 @@ struct Gallery {
     read_of: HashMap<u64, Arc<Text>>,
     /// What this session read itself, kept over whatever the index file says meanwhile.
     filled: Vec<(u64, u64, Arc<Text>)>,
-    /// The search's words, and the items that hold them only in their text.
-    words: Vec<String>,
-    only_text: HashSet<u64>,
+    /// What the text index is used for now, as the list thread found it.
+    active: Finding,
+    /// The search's words, and for each item that holds them only in its text, what to show of it.
+    needles: Vec<Needle>,
+    why: HashMap<u64, Excerpt>,
     #[cfg(windows)]
     filler: Option<Filler>,
     /// Screenshots handed to the filler, by id and file key.
@@ -623,8 +628,9 @@ impl Gallery {
             reads: Arc::new(Reads::default()),
             read_of: HashMap::new(),
             filled: Vec::new(),
-            words: Vec::new(),
-            only_text: HashSet::new(),
+            active: Finding::Off,
+            needles: Vec::new(),
+            why: HashMap::new(),
             #[cfg(windows)]
             filler: None,
             #[cfg(windows)]
@@ -692,11 +698,17 @@ impl Gallery {
         // the search box's whole phrases narrow as they're typed, the rest is searched for
         let (tokens, words) = filter::read(&self.search.query, &vocab);
         let narrow = Narrow::new(&self.search.filters.with(&tokens), &self.index, self.today);
+        let needles = Needle::all(&words);
         let (items, pending, read_of) = (&self.items, &self.pending, &self.read_of);
-        let visible = |i: usize| !pending.holds(items[i].id) && items[i].holds_with(&words, read_of.get(&items[i].id).map(|t| &**t));
+        let visible = |i: usize| !pending.holds(items[i].id) && items[i].holds_with(&needles, read_of.get(&items[i].id).map(|t| &**t));
         filter::apply(&self.index, &narrow, visible, &mut self.shown, &mut self.counts);
-        self.only_text = if words.is_empty() { HashSet::new() } else { self.shown.iter().map(|&i| &items[i]).filter(|i| !i.holds(&words)).map(|i| i.id).collect() };
-        self.words = words;
+        self.why = if words.is_empty() {
+            HashMap::new()
+        } else {
+            let only_text = self.shown.iter().map(|&i| &items[i]).filter(|i| !i.holds(&words));
+            only_text.filter_map(|i| Some((i.id, read_of.get(&i.id)?.excerpt(&needles, EXCERPT)?))).collect()
+        };
+        self.needles = needles;
         self.search.offers = self.offers();
         // grouped by position in `items`, whose local times are made already
         self.days = gallery::days(self.shown.iter().map(|&i| i as u64), |i| self.locals[i as usize]);
@@ -705,7 +717,11 @@ impl Gallery {
 
     /// What was read in each of the screenshots as they are now.
     fn match_reads(&mut self) {
-        self.read_of = self.items.iter().filter_map(|i| Some((i.id, self.reads.get(i.id, i.key())?.clone()))).collect();
+        self.read_of = if self.active == Finding::Off {
+            HashMap::new()
+        } else {
+            self.items.iter().filter_map(|i| Some((i.id, self.reads.get(i.id, i.key())?.clone()))).collect()
+        };
         #[cfg(windows)]
         {
             self.feed_due = true;
@@ -713,7 +729,12 @@ impl Gallery {
     }
 
     /// The index file changed: what it says, and what this session read since.
-    fn set_reads(&mut self, mut reads: Arc<Reads>) {
+    fn set_reads(&mut self, found: Found) {
+        self.active = found.finding;
+        if found.finding == Finding::Off || !found.present {
+            self.filled.clear();
+        }
+        let mut reads = found.reads;
         let own = Arc::make_mut(&mut reads);
         for (id, key, text) in &self.filled {
             own.insert(*id, *key, text.clone());
@@ -726,11 +747,13 @@ impl Gallery {
     /// Hands the screenshots nobody read to the reading thread, and takes in what it read.
     #[cfg(windows)]
     fn fill_reads(&mut self, ctx: &egui::Context) {
-        let filling = Finding::load(&self.finding) == Finding::Fill;
-        if !filling {
-            if let Some(filler) = self.filler.as_mut().filter(|_| !self.queued.is_empty()) {
-                filler.stop();
-                self.queued.clear();
+        if self.active != Finding::Fill {
+            if let Some(filler) = self.filler.as_mut() {
+                while filler.poll().is_some() {}
+                if !self.queued.is_empty() {
+                    filler.stop();
+                    self.queued.clear();
+                }
             }
             return;
         }
@@ -755,7 +778,7 @@ impl Gallery {
                 }
             }
         }
-        if changed && !self.words.is_empty() {
+        if changed && !self.needles.is_empty() {
             self.refilter();
         }
         if !self.feed_due || !self.loaded {
@@ -776,7 +799,7 @@ impl Gallery {
             return;
         }
         self.queued.extend(todo.iter().map(|(id, key, _)| (*id, *key)));
-        let filler = self.filler.get_or_insert_with(|| Filler::start(ctx, Store::glint()));
+        let filler = self.filler.get_or_insert_with(|| Filler::start(ctx, Store::glint(), self.library.appended.clone()));
         filler.read(todo.into_iter().map(|(_, _, path)| path).collect());
     }
 
@@ -796,6 +819,8 @@ impl Gallery {
         }
         let fresh = loaded.items.first().map(|i| i.id).filter(|id| !first && !before.contains_key(id));
         self.items = loaded.items;
+        let keys: HashMap<u64, u64> = self.items.iter().map(|i| (i.id, i.key())).collect();
+        self.filled.retain(|(id, key, _)| keys.get(id) == Some(key));
         self.match_reads();
         let locals = &self.locals;
         self.index = Index::new(&self.items, |i| locals[i].map(Date::of));
