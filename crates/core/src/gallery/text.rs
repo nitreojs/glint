@@ -330,11 +330,6 @@ impl Store {
         reads
     }
 
-    /// How many lines the file has.
-    pub fn lines(&self) -> usize {
-        std::fs::read(&self.file).map_or(0, |bytes| bytes.iter().filter(|&&b| b == b'\n').count())
-    }
-
     /// How many different pictures the file holds lines of.
     pub fn pictures(&self) -> usize {
         #[derive(Deserialize)]
