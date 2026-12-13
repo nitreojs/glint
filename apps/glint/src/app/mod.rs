@@ -484,7 +484,8 @@ impl App {
     fn read_text(&mut self, shot: Shot) {
         let hwnd = self.hwnd.0 as isize;
         let spawned = std::thread::Builder::new().name("glint-read".into()).spawn(move || {
-            let found = read::read(&shot.pixels, shot.w, shot.h);
+            let reading = std::panic::catch_unwind(|| read::read(&shot.pixels, shot.w, shot.h, shot.alpha));
+            let found = reading.unwrap_or_else(|_| Err(ocr::Error::Failed("reading the text crashed".into())));
             unsafe {
                 let boxed = Box::into_raw(Box::new(found));
                 if PostMessageW(Some(HWND(hwnd as _)), WM_APP_TEXT, WPARAM(0), LPARAM(boxed as isize)).is_err() {
@@ -512,8 +513,9 @@ impl App {
             }
         };
         match read::copy(found, Some(self.hwnd)) {
-            Ok(Copied::Text { text, lines, .. }) => {
-                let text = format!("{}\n{}, ready to paste", read::preview(&text, 60), read::lines(lines));
+            Ok(Copied::Text { text, lines, codes }) => {
+                let also = if codes.is_empty() { "" } else { " · select the qr code alone for what it holds" };
+                let text = format!("{}\n{}, ready to paste{also}", read::preview(&text, 60), read::lines(lines));
                 self.notify_done("Text copied", &text, ClickTarget::None);
             }
             Ok(Copied::Codes(codes)) => {
