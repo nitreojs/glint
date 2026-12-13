@@ -545,10 +545,9 @@ fn review_redact_shots() {
 }
 
 #[test]
-#[ignore = "needs a Windows text recognition language and D:\\glint-wt\\live\\redact-source.png: cargo test --release -p glint --lib -- --ignored --nocapture redact_fixture"]
+#[ignore = "needs a Windows text recognition language: cargo test --release -p glint --lib -- --ignored --nocapture redact_fixture"]
 fn redact_fixture_leaves_no_part_of_the_token_or_the_path_readable() {
-    let bytes = std::fs::read(r"D:\glint-wt\live\redact-source.png").expect("the live fixture");
-    let image = glint_shell::paste::Image::decode(&bytes).expect("a png");
+    let image = glint_shell::paste::Image::decode(include_bytes!("fixtures/redact-source.png")).expect("a png");
     let (w, h) = (image.w as i32, image.h as i32);
     let mut bright = Dib::new(w, h).unwrap();
     bright.pixels_mut().copy_from_slice(&image.px);
