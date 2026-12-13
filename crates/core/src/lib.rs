@@ -11,6 +11,7 @@ pub mod log;
 pub mod markup;
 pub mod naming;
 pub mod paths;
+pub mod qr;
 pub mod record;
 pub mod text;
 pub mod update;
