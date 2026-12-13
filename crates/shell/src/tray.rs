@@ -127,6 +127,9 @@ pub fn notify(hwnd: HWND, title: &str, text: &str, error: bool) {
     copy_wstr(&mut d.szInfoTitle, title);
     copy_wstr(&mut d.szInfo, text);
     d.dwInfoFlags = if error { NIIF_ERROR } else { NIIF_INFO };
+    if crate::instance::test_run() {
+        d.dwInfoFlags |= NIIF_NOSOUND;
+    }
     unsafe {
         let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
     }
