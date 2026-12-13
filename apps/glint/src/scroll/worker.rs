@@ -17,6 +17,10 @@ use super::layout::Status;
 use super::target::Target;
 use crate::platform::capture::grab_still;
 
+/// Equal grabs in a row that a settled frame takes by hand, and while scrolling by itself, where a
+/// frame caught mid-step would be placed one repeat off in repeating content.
+const MANUAL_QUIET: u32 = 1;
+const AUTO_QUIET: u32 = 3;
 const TICK: Duration = Duration::from_millis(33);
 pub(super) const MAX_ROWS: usize = 30_000;
 const MAX_PIXELS: usize = 60_000_000;
@@ -91,12 +95,14 @@ fn run(region: Rect, monitors: &[Rect], control: &Control, shared: &Mutex<Shared
                 }
                 Phase::Auto { .. } if !wants_auto => {
                     settle.rearm(now);
+                    settle.set_quiet(MANUAL_QUIET);
                     set_status(shared, Status::Manual);
                     Phase::Manual
                 }
                 Phase::Auto { target, mut steps, mut sent_at } => {
                     if !target.holds() {
                         control.auto.store(false, Ordering::Relaxed);
+                        settle.set_quiet(MANUAL_QUIET);
                         set_status(shared, Status::Gone);
                         Phase::Manual
                     } else if verdict != Verdict::Settled {
@@ -116,6 +122,7 @@ fn run(region: Rect, monitors: &[Rect], control: &Control, shared: &Mutex<Shared
                             }
                             done => {
                                 control.auto.store(false, Ordering::Relaxed);
+                                settle.set_quiet(MANUAL_QUIET);
                                 let status = match done {
                                     Step::End => Status::End,
                                     Step::Unsupported => Status::Unsupported,
@@ -152,6 +159,7 @@ fn begin_auto(centre: (i32, i32), settle: &mut Settle, now: u64, control: &Contr
         target.wheel(notches);
     }
     settle.rearm(now);
+    settle.set_quiet(AUTO_QUIET);
     set_status(shared, Status::Auto);
     Phase::Auto { target, steps, sent_at: now }
 }

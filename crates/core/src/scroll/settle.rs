@@ -25,12 +25,18 @@ pub struct Settle {
     previous: Vec<u32>,
     handed: Vec<u32>,
     quiet: u32,
+    need: u32,
     since_ms: u64,
 }
 
 impl Settle {
     pub fn new(w: usize) -> Settle {
-        Settle { w, previous: Vec::new(), handed: Vec::new(), quiet: 0, since_ms: 0 }
+        Settle { w, previous: Vec::new(), handed: Vec::new(), quiet: 0, need: QUIET, since_ms: 0 }
+    }
+
+    /// Takes `n` grabs in a row without big changes, instead of the usual one, as settled.
+    pub fn set_quiet(&mut self, n: u32) {
+        self.need = n;
     }
 
     /// Forgets what was handed over, so the next settled frame is handed over again (after the
@@ -53,7 +59,7 @@ impl Settle {
         self.previous.clear();
         self.previous.extend_from_slice(frame);
         let timed_out = now_ms.saturating_sub(self.since_ms) >= TIMEOUT_MS;
-        if self.quiet < QUIET && !timed_out {
+        if self.quiet < self.need && !timed_out {
             return Verdict::Moving;
         }
         let new = self.handed.is_empty() || self.change(&self.handed, frame).is_some_and(|area| area > SMALL_AREA);

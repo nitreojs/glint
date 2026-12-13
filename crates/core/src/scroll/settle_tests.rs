@@ -66,3 +66,14 @@ fn rearming_hands_over_the_same_frame_again() {
 
     assert_eq!(verdicts, [Verdict::Settled, Verdict::Idle]);
 }
+
+#[test]
+fn asking_for_more_equal_grabs_waits_for_them() {
+    let mut settle = Settle::new(W);
+    settle.set_quiet(3);
+    let (a, b) = (frame(1), frame(2));
+
+    let verdicts = [(&a, 0), (&b, 30), (&b, 60), (&b, 90), (&b, 120), (&b, 150)].map(|(f, t)| settle.feed(f, t));
+
+    assert_eq!(verdicts, [Verdict::Moving, Verdict::Moving, Verdict::Moving, Verdict::Moving, Verdict::Settled, Verdict::Idle]);
+}
