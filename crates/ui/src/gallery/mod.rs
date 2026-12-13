@@ -526,9 +526,11 @@ struct Gallery {
     filled: Vec<(u64, u64, Arc<Text>)>,
     /// What the text index is used for now, as the list thread found it.
     active: Finding,
-    /// The search's words, and for each item that holds them only in its text, what to show of it.
+    /// The search's words, the items that hold them only in their text, and what to show of each
+    /// once it's drawn.
     needles: Vec<Needle>,
-    why: HashMap<u64, Excerpt>,
+    only_text: HashSet<u64>,
+    why: HashMap<u64, Option<Excerpt>>,
     #[cfg(windows)]
     filler: Option<Filler>,
     /// Screenshots handed to the filler, by id and file key.
@@ -630,6 +632,7 @@ impl Gallery {
             filled: Vec::new(),
             active: Finding::Off,
             needles: Vec::new(),
+            only_text: HashSet::new(),
             why: HashMap::new(),
             #[cfg(windows)]
             filler: None,
@@ -702,12 +705,12 @@ impl Gallery {
         let (items, pending, read_of) = (&self.items, &self.pending, &self.read_of);
         let visible = |i: usize| !pending.holds(items[i].id) && items[i].holds_with(&needles, read_of.get(&items[i].id).map(|t| &**t));
         filter::apply(&self.index, &narrow, visible, &mut self.shown, &mut self.counts);
-        self.why = if words.is_empty() {
-            HashMap::new()
+        self.only_text = if words.is_empty() {
+            HashSet::new()
         } else {
-            let only_text = self.shown.iter().map(|&i| &items[i]).filter(|i| !i.holds(&words));
-            only_text.filter_map(|i| Some((i.id, read_of.get(&i.id)?.excerpt(&needles, EXCERPT)?))).collect()
+            self.shown.iter().map(|&i| &items[i]).filter(|i| !i.holds(&words)).map(|i| i.id).collect()
         };
+        self.why.clear();
         self.needles = needles;
         self.search.offers = self.offers();
         // grouped by position in `items`, whose local times are made already
@@ -801,6 +804,15 @@ impl Gallery {
         self.queued.extend(todo.iter().map(|(id, key, _)| (*id, *key)));
         let filler = self.filler.get_or_insert_with(|| Filler::start(ctx, Store::glint(), self.library.appended.clone()));
         filler.read(todo.into_iter().map(|(_, _, path)| path).collect());
+    }
+
+    /// What of the text read in `id` its tile shows, when only that text matched the search.
+    fn why(&mut self, id: u64) -> Option<&Excerpt> {
+        if !self.only_text.contains(&id) {
+            return None;
+        }
+        let (read_of, needles) = (&self.read_of, &self.needles);
+        self.why.entry(id).or_insert_with(|| read_of.get(&id)?.excerpt(needles, EXCERPT)).as_ref()
     }
 
     fn set_items(&mut self, loaded: library::Loaded) {
