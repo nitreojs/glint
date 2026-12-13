@@ -9,6 +9,9 @@ const CAUTIOUS: f32 = 0.45;
 const MAX_NOTCHES: i32 = 40;
 /// Steps in a row that change nothing before the scroll counts as over.
 const STALLS: u32 = 2;
+/// How long a step may take to show once a notch's distance is known, and before.
+const GRACE_MS: u64 = 140;
+const FIRST_GRACE_MS: u64 = 700;
 
 /// What an automatic scroll does next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,28 +29,41 @@ pub enum Step {
 }
 
 pub struct Auto {
-    band: i32,
     notch: Option<f32>,
     sent: i32,
+    /// Notches posted since a step last moved the content, resends included.
+    pending: i32,
     stalls: u32,
 }
 
+impl Default for Auto {
+    fn default() -> Auto {
+        Auto::new()
+    }
+}
+
 impl Auto {
-    /// For frames whose moving part is `band` rows tall.
-    pub fn new(band: usize) -> Auto {
-        Auto { band: band as i32, notch: None, sent: 1, stalls: 0 }
+    pub fn new() -> Auto {
+        Auto { notch: None, sent: 1, pending: 1, stalls: 0 }
+    }
+
+    /// How long to wait for a step to show before taking it for a stall: a target that has never
+    /// moved may start slowly.
+    pub fn grace_ms(&self) -> u64 {
+        if self.notch.is_some() { GRACE_MS } else { FIRST_GRACE_MS }
     }
 
     /// The first step is a single notch, which tells how far one goes.
     pub fn first(&mut self) -> Step {
         self.sent = 1;
+        self.pending = 1;
         self.stalls = 0;
         Step::Wheel(1)
     }
 
     /// The shift expected from the step just sent, once a notch's distance is known.
     pub fn expected(&self) -> Option<i32> {
-        self.notch.map(|n| (n * self.sent as f32).round() as i32)
+        self.notch.map(|n| (n * self.pending as f32).round() as i32)
     }
 
     pub fn pixels_per_notch(&self) -> Option<f32> {
@@ -55,13 +71,15 @@ impl Auto {
     }
 
     /// What follows the step just sent, given what its settled frame did to the image.
-    pub fn settled(&mut self, outcome: Outcome) -> Step {
+    /// `band` is how tall the moving part of the frames is now.
+    pub fn settled(&mut self, outcome: Outcome, band: usize) -> Step {
         match outcome {
             Outcome::Placed { shift, uncertain, .. } if shift > 0 => {
                 self.stalls = 0;
                 self.learn(shift);
                 let share = if uncertain { CAUTIOUS } else { TARGET };
-                self.sent = ((self.band as f32 * share / self.notch.unwrap_or(1.0)).round() as i32).clamp(1, MAX_NOTCHES);
+                self.sent = ((band as f32 * share / self.notch.unwrap_or(1.0)).round() as i32).clamp(1, MAX_NOTCHES);
+                self.pending = self.sent;
                 Step::Wheel(self.sent)
             }
             Outcome::Placed { .. } | Outcome::Lost => Step::Lost,
@@ -69,7 +87,10 @@ impl Auto {
             Outcome::Unchanged => {
                 self.stalls += 1;
                 match (self.stalls >= STALLS, self.notch) {
-                    (false, _) => Step::Wheel(self.sent),
+                    (false, _) => {
+                        self.pending += self.sent;
+                        Step::Wheel(self.sent)
+                    }
                     (true, Some(_)) => Step::End,
                     (true, None) => Step::Unsupported,
                 }
@@ -80,7 +101,7 @@ impl Auto {
 
     /// A shift shorter than expected is the end of the content nearing, not a shorter notch.
     fn learn(&mut self, shift: i32) {
-        let per_notch = shift as f32 / self.sent as f32;
+        let per_notch = shift as f32 / self.pending.max(1) as f32;
         self.notch = match self.notch {
             None => Some(per_notch),
             Some(known) if per_notch >= known * 0.8 => Some((known + per_notch) / 2.0),
