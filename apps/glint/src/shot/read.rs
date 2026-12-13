@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use glint_core::qr::{self, Found};
-use glint_core::text::Page;
+use glint_core::text::{self, Page};
 use glint_shell::{clipboard, ocr};
 use windows::Win32::Foundation::HWND;
 
@@ -20,8 +20,16 @@ pub(crate) enum Copied {
 }
 
 /// Reads `w`×`h` 0xAARRGGBB rows: their QR codes, and their text unless the codes are most of the
-/// picture. Slow for big pictures: call it off the UI thread.
-pub(crate) fn read(px: &[u32], w: u32, h: u32) -> Result<Found, ocr::Error> {
+/// picture. With `alpha`, transparent parts read as white. Slow for big pictures: call it off the
+/// UI thread.
+pub(crate) fn read(px: &[u32], w: u32, h: u32, alpha: bool) -> Result<Found, ocr::Error> {
+    let flat: Vec<u32>;
+    let px = if alpha {
+        flat = px.iter().map(|p| text::on_white(*p)).collect();
+        &flat
+    } else {
+        px
+    };
     let codes = qr::find(px, w, h);
     let page = if qr::mostly(&codes, (w, h)) {
         Page::default()
@@ -40,7 +48,7 @@ pub(crate) fn read(px: &[u32], w: u32, h: u32) -> Result<Found, ocr::Error> {
 pub(crate) fn read_file(path: &Path) -> Result<Found, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("can't open {}: {e}", path.display()))?;
     let (w, h, px) = glint_media::image::decode(&bytes)?;
-    read(&px, w, h).map_err(|e| e.message())
+    read(&px, w, h, true).map_err(|e| e.message())
 }
 
 /// Puts what `found` holds on the clipboard, owned by `owner`.

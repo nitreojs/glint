@@ -100,18 +100,31 @@ fn merged_passes_keep_each_line_once_in_picture_pixels() {
 #[test]
 fn enlarging_keeps_flat_colour_and_edges() {
     let px = vec![0xFF20_4060; 6];
-    let level = grey(0xFF20_4060) as u32;
+    let edge = [0xFF00_0000, 0xFF00_0000, 0xFFFF_FFFF, 0xFFFF_FFFF];
 
     let flat = enlarge(&px, 3, 2, 2);
+    let step = enlarge(&edge, 4, 1, 2);
 
     assert_eq!(flat.len(), 24);
-    assert!(flat.iter().all(|p| *p == 0xFF00_0000 | level << 16 | level << 8 | level));
-    assert_eq!(enlarge(&px, 3, 2, 1).len(), 6);
-    let edge: Vec<u32> = [0xFF00_0000, 0xFF00_0000, 0xFFFF_FFFF, 0xFFFF_FFFF].to_vec();
-    let out = enlarge(&edge, 4, 1, 2);
-    assert_eq!(out[0] & 0xFF, 0);
-    assert_eq!(out[7] & 0xFF, 0xFF);
-    assert!(out[..8].windows(2).all(|p| (p[0] & 0xFF) <= (p[1] & 0xFF)), "no ringing worth seeing");
+    assert!(flat.iter().all(|v| *v == grey(0xFF20_4060)));
+    assert_eq!(enlarge(&px, 3, 2, 1), vec![grey(0xFF20_4060); 6]);
+    assert_eq!((step[0], step[7]), (0, 0xFF));
+    assert!(step[..8].windows(2).all(|p| p[0] <= p[1]), "no ringing worth seeing");
+}
+
+#[test]
+fn cut_out_parts_read_as_white() {
+    assert_eq!(on_white(0x0012_3456), 0xFFFF_FFFF);
+    assert_eq!(on_white(0xFF12_3456), 0xFF12_3456);
+    assert_eq!(on_white(0x8000_0000), 0xFF7F_7F7F, "half-covered black is grey");
+}
+
+#[test]
+fn tiny_engine_limits_still_plan() {
+    let plan = passes(150, 200, 300);
+
+    assert!(!plan.is_empty());
+    assert!(plan.iter().all(|p| p.crop.h * p.scale as i32 <= 322));
 }
 
 #[test]

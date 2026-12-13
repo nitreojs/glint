@@ -3,8 +3,6 @@
 //! per script; the first reads the picture, and the others are asked about the lines it read
 //! doubtfully ([`glint_core::text::script`]).
 
-use std::cell::RefCell;
-
 use glint_core::geom::rect::Rect;
 use glint_core::text::{self, Line, Page, Pass, Word, script};
 use windows::Globalization::Language;
@@ -39,12 +37,8 @@ impl From<windows::core::Error> for Error {
     }
 }
 
-thread_local! {
-    static ENGINES: RefCell<Option<Vec<OcrEngine>>> = const { RefCell::new(None) };
-}
-
 /// An engine for each script among the user's languages, in their order.
-fn create() -> Result<Vec<OcrEngine>, Error> {
+fn engines() -> Result<Vec<OcrEngine>, Error> {
     let mut engines = Vec::new();
     let mut scripts: Vec<HSTRING> = Vec::new();
     for tag in GlobalizationPreferences::Languages()? {
@@ -64,31 +58,12 @@ fn create() -> Result<Vec<OcrEngine>, Error> {
     if engines.is_empty() {
         engines.extend(OcrEngine::TryCreateFromUserProfileLanguages().ok());
     }
+
     if engines.is_empty() { Err(Error::NoLanguage) } else { Ok(engines) }
 }
 
-fn engines() -> Result<Vec<OcrEngine>, Error> {
-    ENGINES.with(|cell| {
-        let mut cached = cell.borrow_mut();
-        if cached.is_none() {
-            *cached = Some(create()?);
-        }
-        Ok(cached.clone().unwrap_or_default())
-
-    })
-}
-
-/// Whether Windows can read text in one of the user's languages.
-pub fn available() -> bool {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    }
-
-    engines().is_ok()
-}
-
-/// Reads the text in `w`×`h` 0xAARRGGBB rows (alpha ignored). Slow for big pictures: call it off
-/// the UI thread.
+/// Reads the text in `w`×`h` opaque 0xAARRGGBB rows (alpha ignored). Slow for big pictures: call
+/// it off the UI thread.
 pub fn read(px: &[u32], w: u32, h: u32) -> Result<Page, Error> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -123,8 +98,10 @@ fn run(engine: &OcrEngine, px: &[u32], w: u32, pass: Pass) -> Result<Page, Error
         part.extend_from_slice(&px[row + crop.x as usize..row + crop.right() as usize]);
     }
     let k = scale.max(1) as usize;
-    let big = text::enlarge(&part, crop.w as usize, crop.h as usize, k);
-    let bytes: Vec<u8> = big.iter().flat_map(|p| (p | 0xFF00_0000).to_le_bytes()).collect();
+    let levels = text::enlarge(&part, crop.w as usize, crop.h as usize, k);
+    drop(part);
+    let bytes: Vec<u8> = levels.iter().flat_map(|&v| [v, v, v, 0xFF]).collect();
+    drop(levels);
     let writer = DataWriter::new()?;
     writer.WriteBytes(&bytes)?;
     let buffer = writer.DetachBuffer()?;

@@ -27,9 +27,30 @@ fn render(w: i32, h: i32, text: &str) -> Dib {
 fn read_finds_text() {
     let dib = render(480, 60, "Copy this sentence, please");
 
-    let found = read(dib.pixels(), 480, 60).unwrap();
+    let found = read(dib.pixels(), 480, 60, false).unwrap();
 
     assert_eq!(found, Found::Text { text: "Copy this sentence, please".into(), codes: Vec::new() });
+}
+
+#[test]
+#[ignore = "needs a Windows text recognition language: cargo test -p glint -- --ignored read_"]
+fn read_sees_transparent_cut_outs_as_white() {
+    let dib = render(480, 60, "Copy this sentence, please");
+    let cut: Vec<u32> = dib.pixels().iter().enumerate().map(|(i, p)| if i % 480 < 240 { *p } else { 0 }).collect();
+
+    let found = read(&cut, 480, 60, true).unwrap();
+
+    assert!(matches!(&found, Found::Text { text, .. } if text.starts_with("Copy this")), "{found:?}");
+}
+
+#[test]
+#[ignore = "needs a Windows text recognition language: cargo test -p glint -- --ignored read_"]
+fn read_finds_nothing_in_a_tiny_picture() {
+    let dib = render(12, 8, "");
+
+    let found = read(dib.pixels(), 12, 8, false).unwrap();
+
+    assert_eq!(found, Found::Nothing);
 }
 
 #[test]
@@ -37,7 +58,7 @@ fn read_finds_text() {
 fn read_finds_nothing_on_a_blank_picture() {
     let dib = render(300, 200, "");
 
-    let found = read(dib.pixels(), 300, 200).unwrap();
+    let found = read(dib.pixels(), 300, 200, false).unwrap();
 
     assert_eq!(found, Found::Nothing);
 }

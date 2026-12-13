@@ -133,7 +133,7 @@ pub fn passes(w: u32, h: u32, max: u32) -> Vec<Pass> {
     let enlarge = w as i64 * h as i64 <= ENLARGE_UP_TO && 2 * w <= max;
     let scale = if enlarge { 2 } else { 1 };
     let side = max / scale;
-    let tall = ((PASS_PIXELS / (scale * scale) as i64) / w.min(side) as i64).clamp(2 * OVERLAP as i64 + 2, side as i64) as i32;
+    let tall = ((PASS_PIXELS / (scale * scale) as i64) / w.min(side) as i64).max(2 * OVERLAP as i64 + 2).min(side as i64) as i32;
     let spans = |len: i32, step: i32| -> Vec<(i32, i32)> {
         if len <= step {
             return vec![(0, len)];
@@ -203,16 +203,24 @@ pub fn grey(p: u32) -> u8 {
     ((r * 54 + g * 183 + b * 19 + 128) >> 8) as u8
 }
 
-/// `w`×`h` 0xAARRGGBB rows in grey, enlarged `k` times smoothly (Catmull-Rom), as engines read
-/// best; opaque grey 0xAARRGGBB rows again.
-pub fn enlarge(px: &[u32], w: usize, h: usize, k: usize) -> Vec<u32> {
+/// A premultiplied 0xAARRGGBB pixel over white, opaque: what a cut-out shot's transparent parts
+/// should read as, not black.
+pub fn on_white(p: u32) -> u32 {
+    let a = p >> 24;
+    if a == 0xFF {
+        return p;
+    }
+    let lift = |shift: u32| (((p >> shift) & 0xFF) + 0xFF - a).min(0xFF) << shift;
+
+    0xFF00_0000 | lift(16) | lift(8) | lift(0)
+}
+
+/// `w`×`h` 0xAARRGGBB rows as grey levels, enlarged `k` times smoothly (Catmull-Rom), as
+/// engines read best.
+pub fn enlarge(px: &[u32], w: usize, h: usize, k: usize) -> Vec<u8> {
     let k = k.max(1);
-    let opaque = |v: f32| {
-        let v = v.round().clamp(0.0, 255.0) as u32;
-        0xFF00_0000 | v << 16 | v << 8 | v
-    };
     if k == 1 {
-        return px.iter().map(|p| opaque(grey(*p) as f32)).collect();
+        return px.iter().map(|p| grey(*p)).collect();
     }
     let cubic = |x: f32| {
         let x = x.abs();
@@ -242,7 +250,7 @@ pub fn enlarge(px: &[u32], w: usize, h: usize, k: usize) -> Vec<u32> {
             *out = (0..4).map(|j| wt[j] * src[(base - 1 + j as isize).clamp(0, w as isize - 1) as usize]).sum();
         }
     }
-    let mut out = vec![0u32; ow * oh];
+    let mut out = vec![0u8; ow * oh];
     for oy in 0..oh {
         let (offset, wt) = taps[oy % k];
         let base = (oy / k) as isize + offset;
@@ -250,8 +258,9 @@ pub fn enlarge(px: &[u32], w: usize, h: usize, k: usize) -> Vec<u32> {
             let sy = (base - 1 + j as isize).clamp(0, h as isize - 1) as usize;
             &rows[sy * ow..(sy + 1) * ow]
         });
-        for (ox, px) in out[oy * ow..(oy + 1) * ow].iter_mut().enumerate() {
-            *px = opaque(wt[0] * src[0][ox] + wt[1] * src[1][ox] + wt[2] * src[2][ox] + wt[3] * src[3][ox]);
+        for (ox, level) in out[oy * ow..(oy + 1) * ow].iter_mut().enumerate() {
+            let v = wt[0] * src[0][ox] + wt[1] * src[1][ox] + wt[2] * src[2][ox] + wt[3] * src[3][ox];
+            *level = v.round().clamp(0.0, 255.0) as u8;
         }
     }
 
