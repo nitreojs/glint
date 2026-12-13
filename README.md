@@ -25,6 +25,9 @@ or don't stop there: pens, arrows, boxes, numbered steps, text in any font you h
   turn on the magnifier if you need it
 - hold `shift` while drawing with the pen for a straight line
 - with **blur** or **pixelate**, drag a box or `shift+drag` to paint just the bits you want
+- **redact** (`k`) hides emails, phone numbers, ips, usernames, local paths and tokens on windows: it reads the shot and puts solid masks over them\
+  click a mask to keep that one after all, drag to hide something it missed\
+  masks are burned into whatever you copy, save, upload or pin
 
 <img src="docs/readme/1-screenshot.avif" alt="taking a screenshot and marking it up" width="880">
 
