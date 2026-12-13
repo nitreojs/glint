@@ -4,10 +4,10 @@
 //! path wins, and a line whose key isn't the file's any more says nothing. [`Store::compact`]
 //! drops what's superseded, changed or gone, through a temporary file and a rename.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
@@ -116,13 +116,13 @@ impl Needle {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Text {
     plain: String,
-    folded: OnceLock<String>,
+    folded: String,
 }
 
 impl Text {
     /// `kept` is text as [`clean`] makes it.
     pub fn new(kept: String) -> Text {
-        Text { plain: kept, folded: OnceLock::new() }
+        Text { folded: fold(&kept), plain: kept }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -137,7 +137,7 @@ impl Text {
     /// Where in characters the picture first shows `needle`, and how long it is.
     fn find(&self, needle: &Needle) -> Option<(usize, usize)> {
         let (text, word) = match &needle.folded {
-            Some(folded) => (self.folded.get_or_init(|| fold(&self.plain)).as_str(), folded.as_str()),
+            Some(folded) => (self.folded.as_str(), folded.as_str()),
             None => (self.plain.as_str(), needle.word.as_str()),
         };
         let byte = text.find(word)?;
@@ -198,9 +198,15 @@ impl Excerpt {
 #[derive(Clone, Debug, Default)]
 pub struct Reads {
     by_id: HashMap<u64, (u64, Arc<Text>)>,
+    bytes: u64,
 }
 
 impl Reads {
+    /// How many bytes of the file these were read from.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
     /// How many pictures were read.
     pub fn len(&self) -> usize {
         self.by_id.len()
@@ -315,7 +321,7 @@ impl Store {
     /// Everything in the file; a line that isn't one (a write cut short) is skipped.
     pub fn load(&self) -> Reads {
         let Ok(bytes) = std::fs::read(&self.file) else { return Reads::default() };
-        let mut reads = Reads::default();
+        let mut reads = Reads { bytes: bytes.len() as u64, ..Reads::default() };
         for line in String::from_utf8_lossy(&bytes).lines() {
             if let Ok(line) = serde_json::from_str::<Line>(line) {
                 reads.insert(line.id, line.key, Arc::new(Text::new(line.text)));
@@ -324,22 +330,50 @@ impl Store {
         reads
     }
 
-    /// How many lines the file has: about how many pictures were read.
+    /// How many lines the file has.
     pub fn lines(&self) -> usize {
         std::fs::read(&self.file).map_or(0, |bytes| bytes.iter().filter(|&&b| b == b'\n').count())
     }
 
-    /// Rewrites the file without what's superseded, what its picture's file has changed since, and
-    /// what's gone with its file: a file missing from a drive that is there. A picture on a drive
-    /// that's away stays. How many lines went.
-    pub fn compact(&self) -> Result<usize, String> {
+    /// How many different pictures the file holds lines of.
+    pub fn pictures(&self) -> usize {
+        #[derive(Deserialize)]
+        struct Id {
+            id: u64,
+        }
+        let Ok(bytes) = std::fs::read(&self.file) else { return 0 };
+        let ids: HashSet<u64> = String::from_utf8_lossy(&bytes).lines().filter_map(|l| serde_json::from_str::<Id>(l).ok()).map(|i| i.id).collect();
+        ids.len()
+    }
+
+    /// Looks at the files of the pictures read, without holding the lock (a drive can be slow):
+    /// which lines to drop are those superseded, whose file changed since, and whose file is gone
+    /// from a drive that is there. A picture on a drive that's away stays.
+    pub fn judge(&self) -> Verdicts {
+        let mut roots: HashMap<PathBuf, bool> = HashMap::new();
+        self.judge_with(|path| *roots.entry(volume(path)).or_insert_with_key(|root| root.exists()))
+    }
+
+    /// [`Store::judge`] with `present` saying whether the drive a path is on is there.
+    pub fn judge_with(&self, mut present: impl FnMut(&Path) -> bool) -> Verdicts {
+        let Ok(bytes) = std::fs::read(&self.file) else { return Verdicts::default() };
+        let text = String::from_utf8_lossy(&bytes);
+        let lines: Vec<Line> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let last: HashMap<u64, &Line> = lines.iter().map(|l| (l.id, l)).collect();
+        let dead = last.values().filter(|l| !still_there(l, &mut present)).map(|l| (l.id, l.key)).collect();
+        Verdicts { dead }
+    }
+
+    /// Rewrites the file without what `verdicts` found dead and what's superseded; a line added
+    /// since they were made is kept. How many lines went.
+    pub fn apply(&self, verdicts: &Verdicts) -> Result<usize, String> {
         self.locked(|| {
             let Ok(bytes) = std::fs::read(&self.file) else { return Ok(0) };
             let text = String::from_utf8_lossy(&bytes);
             let total = text.lines().count();
             let lines: Vec<Line> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
             let last: HashMap<u64, usize> = lines.iter().enumerate().map(|(i, l)| (l.id, i)).collect();
-            let mut keep: Vec<usize> = last.into_values().filter(|&i| still_there(&lines[i])).collect();
+            let mut keep: Vec<usize> = last.into_values().filter(|&i| !verdicts.dead.contains(&(lines[i].id, lines[i].key))).collect();
             if keep.len() == total {
                 return Ok(0);
             }
@@ -356,6 +390,11 @@ impl Store {
             }
             Ok(total - keep.len())
         })
+    }
+
+    /// Tidies the file: [`Store::judge`], then [`Store::apply`].
+    pub fn compact(&self) -> Result<usize, String> {
+        self.apply(&self.judge())
     }
 
     /// Forgets everything read.
@@ -375,8 +414,14 @@ impl Store {
     }
 }
 
+/// Which lines of the file (by picture id and key) hold nothing worth keeping.
+#[derive(Debug, Default)]
+pub struct Verdicts {
+    dead: HashSet<(u64, u64)>,
+}
+
 /// The line's picture is as it was read, or is on a drive that's away.
-fn still_there(line: &Line) -> bool {
+fn still_there(line: &Line, present: &mut impl FnMut(&Path) -> bool) -> bool {
     if line.path.is_empty() {
         return false;
     }
@@ -387,7 +432,7 @@ fn still_there(line: &Line) -> bool {
             key(path, meta.len(), modified) == line.key
         }
         Ok(_) => false,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => !volume(path).exists(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => !present(path),
         Err(_) => true,
     }
 }

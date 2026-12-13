@@ -106,7 +106,7 @@ fn lines_append_across_processes_and_the_last_one_wins() {
     assert!(reads.get(1, 11).unwrap().has(&Needle::new("changed")));
     assert!(reads.get(2, 20).unwrap().is_empty());
     assert!(reads.get(3, 30).is_some() && reads.get(4, 40).is_some());
-    assert_eq!(store.lines(), 6);
+    assert_eq!(store.pictures(), 4);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -163,16 +163,67 @@ fn compaction_drops_what_changed_or_went_and_leaves_the_rest() {
 fn a_drive_that_is_away_keeps_its_entries() {
     let dir = dir("away");
     let store = store(&dir);
-    let away = if cfg!(windows) { r"Q:\nowhere\a.png" } else { "relative/nowhere/a.png" };
-    store.append(1, 1, Path::new(away), "on a drive that is unplugged", yes).unwrap();
-    let local = dir.join("nowhere").join("b.png");
-    store.append(2, 2, &local, "in a folder that went", yes).unwrap();
+    let away = dir.join("unplugged");
+    store.append(1, 1, &away.join("a.png"), "on a drive that is unplugged", yes).unwrap();
+    store.append(2, 2, &dir.join("nowhere").join("b.png"), "in a folder that went", yes).unwrap();
 
-    let dropped = store.compact();
+    let verdicts = store.judge_with(|path| !path.starts_with(&away));
+    let dropped = store.apply(&verdicts);
 
-    let expected = if cfg!(windows) { 1 } else { 2 };
-    assert_eq!(dropped, Ok(expected));
-    assert_eq!(store.load().len(), 2 - expected);
+    assert_eq!(dropped, Ok(1));
+    let after = store.load();
+    assert!(after.get(1, 1).is_some() && after.get(2, 2).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn verdicts_leave_what_was_added_while_they_were_made() {
+    let dir = dir("grew");
+    let store = store(&dir);
+    let (gone, gone_key) = picture(&dir, "gone.png", b"one");
+    let (kept, kept_key) = picture(&dir, "kept.png", b"two");
+    let (again, again_key) = picture(&dir, "again.png", b"three");
+    store.append(1, gone_key, &gone, "deleted", yes).unwrap();
+    store.append(2, kept_key, &kept, "kept", yes).unwrap();
+    store.append(3, again_key, &again, "read before", yes).unwrap();
+    std::fs::remove_file(&gone).unwrap();
+    std::fs::remove_file(&again).unwrap();
+    let verdicts = store.judge();
+
+    store.append(4, 4, &kept, "read while judging", yes).unwrap();
+    store.append(3, 99, &again, "read again meanwhile", yes).unwrap();
+    let dropped = store.apply(&verdicts);
+
+    assert_eq!(dropped, Ok(2));
+    let after = store.load();
+    assert!(after.get(1, gone_key).is_none() && after.get(3, again_key).is_none());
+    assert!(after.get(2, kept_key).is_some() && after.get(4, 4).is_some() && after.get(3, 99).is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_load_says_how_much_of_the_file_it_read() {
+    let dir = dir("bytes");
+    let store = store(&dir);
+    store.append(1, 1, &dir, "first", yes).unwrap();
+    let first = store.load();
+    store.append(2, 2, &dir, "second", yes).unwrap();
+
+    assert!(first.bytes() > 0);
+    assert_eq!(store.load().bytes(), store.stamp().unwrap().1);
+    assert!(first.bytes() < store.stamp().unwrap().1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pictures_are_counted_once_however_often_they_were_read() {
+    let dir = dir("count");
+    let store = store(&dir);
+    assert_eq!(store.pictures(), 0);
+    for (id, key) in [(1, 1), (2, 2), (1, 3), (1, 4)] {
+        store.append(id, key, &dir, "x", yes).unwrap();
+    }
+    assert_eq!(store.pictures(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
