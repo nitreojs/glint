@@ -97,10 +97,10 @@ impl Texts {
                 log(&format!("gallery: can't tidy the text index: {e}"));
             }
         }
-        let reads = if finding == Finding::Off { Reads::default() } else { self.store.load() };
-        let stamp = if finding == Finding::Off { None } else { self.store.stamp() };
         let own = self.own.load(Ordering::Relaxed);
-        self.loaded = Some(Loaded { finding, len: stamp.map_or(0, |(_, len)| len), own });
-        Some(Found { reads: Arc::new(reads), finding, present: stamp.is_some() })
+        let reads = if finding == Finding::Off { Reads::default() } else { self.store.load() };
+        self.loaded = Some(Loaded { finding, len: reads.bytes(), own });
+        let present = finding != Finding::Off && self.store.stamp().is_some();
+        Some(Found { reads: Arc::new(reads), finding, present })
     }
 }

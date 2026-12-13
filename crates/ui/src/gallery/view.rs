@@ -370,8 +370,10 @@ impl Gallery {
 
     fn tile(&mut self, painter: &Painter, look: &Look, origin: egui::Pos2, i: usize, pointer: Option<egui::Pos2>, last: &mut HashMap<u64, Rect>) {
         let p = look.p;
+        let id = self.items[self.shown[i]].id;
+        let why = self.why(id).cloned();
         let item = &self.items[self.shown[i]];
-        let (id, kind) = (item.id, item.kind);
+        let kind = item.kind;
         let (rect, shown) = self.flip.place(id, self.grid.tile(i), self.now);
         last.insert(id, rect);
         let screen = rect.translate(origin.to_vec2());
@@ -429,8 +431,8 @@ impl Gallery {
             painter.circle_filled(c, 7.5, GLASS.gamma_multiply(alpha));
             super::search::mark(painter, c, 5.0, self.accents[item.maker as usize], alpha);
         }
-        if !previewing && let Some(why) = self.why.get(&id) {
-            let chars = ((r.width() - 24.0) / 6.6) as usize;
+        let chars = ((r.width() - 24.0) / 6.6) as usize;
+        if !previewing && let Some(why) = &why {
             marked(&painter.with_clip_rect(r.intersect(painter.clip_rect())), r, &why.fit(chars), arrived * shown * (1.0 - h));
         }
         if h > 0.0 && !previewing && let Some(local) = self.locals[self.shown[i]] {
@@ -553,6 +555,7 @@ impl Gallery {
             ctx.request_repaint();
         }
         let info = ((t - 0.6) / 0.4).clamp(0.0, 1.0);
+        let why = if info > 0.0 { self.why(pv.id).cloned() } else { None };
         if info > 0.0 && let Some(item) = self.item(pv.id) {
             let mut text = item.name();
             if meta.width > 0 {
@@ -564,8 +567,8 @@ impl Gallery {
             text += &format!(" · {}", human_size(item.size));
             let clip = painter.with_clip_rect(rect.intersect(self.panel));
             badge(&clip, rect.shrink(4.0), &text, false, info);
-            if let Some(why) = self.why.get(&pv.id) {
-                let chars = ((rect.width() - 32.0) / 6.6) as usize;
+            let chars = ((rect.width() - 32.0) / 6.6) as usize;
+            if let Some(why) = &why {
                 marked(&clip, rect.shrink(4.0).translate(vec2(0.0, -26.0)), &why.fit(chars), info);
             }
         }
