@@ -164,7 +164,7 @@ impl Gallery {
             return Vec::new();
         }
         let vocab = Vocabulary { index: &self.index, today: self.today };
-        let (items, pending) = (&self.items, &self.pending);
+        let (items, pending, read_of) = (&self.items, &self.pending, &self.read_of);
         filter::suggest(query, &vocab, &self.search.filters)
             .into_iter()
             .map(|s| {
@@ -172,7 +172,7 @@ impl Gallery {
                 let (tokens, words) = filter::read(&query[..s.from], &vocab);
                 let set = self.search.filters.with(&tokens).with(std::slice::from_ref(&s.token));
                 let narrow = Narrow::new(&set, &self.index, self.today);
-                let count = filter::count(&self.index, &narrow, |i| !pending.holds(items[i].id) && items[i].holds(&words));
+                let count = filter::count(&self.index, &narrow, |i| !pending.holds(items[i].id) && items[i].holds_with(&words, read_of.get(&items[i].id).map(|t| &**t)));
                 Offer { s, count }
             })
             .collect()

@@ -11,15 +11,12 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::Item;
 use crate::log::log;
 use crate::paths::local_dir_for;
 
 pub const FILE: &str = "text.jsonl";
 /// The most characters kept of one picture's text.
 const MOST: usize = 20_000;
-/// Characters of context each side of a match in an excerpt.
-const AROUND: usize = 28;
 
 #[derive(Serialize, Deserialize)]
 struct Line {
@@ -85,8 +82,8 @@ impl Text {
         self.folded.contains(&fold(word))
     }
 
-    /// The first of `words` the picture shows, with a little of what's around it.
-    pub fn excerpt(&self, words: &[String]) -> Option<String> {
+    /// `width` characters of the text around the first of `words` it shows, with `…` where it's cut.
+    pub fn excerpt(&self, words: &[String], width: usize) -> Option<String> {
         let (at, len) = words
             .iter()
             .filter_map(|w| {
@@ -96,7 +93,8 @@ impl Text {
             })
             .min()?;
         let total = self.plain.chars().count();
-        let (from, to) = (at.saturating_sub(AROUND), (at + len + AROUND).min(total));
+        let from = (at + len / 2).saturating_sub(width / 2).min(total.saturating_sub(width));
+        let to = (from + width).min(total);
         let piece: String = self.plain.chars().skip(from).take(to - from).collect();
         let lead = if from > 0 { "…" } else { "" };
         let tail = if to < total { "…" } else { "" };
@@ -129,11 +127,6 @@ impl Reads {
 
     pub fn insert(&mut self, id: u64, key: u64, text: Arc<Text>) {
         self.by_id.insert(id, (key, text));
-    }
-
-    /// For each of `items`, what was read in it.
-    pub fn of(&self, items: &[Item]) -> Vec<Option<Arc<Text>>> {
-        items.iter().map(|i| self.get(i.id, i.key()).cloned()).collect()
     }
 
     /// The lines kept (`live` maps ids to their files' keys), or `None` if they're all in use.

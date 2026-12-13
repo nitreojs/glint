@@ -33,12 +33,14 @@ fn recognition_mix_ups_still_match() {
 }
 
 #[test]
-fn an_excerpt_shows_the_first_match_with_its_surroundings() {
+fn an_excerpt_centres_the_first_match_and_marks_the_cuts() {
     let text = Text::new(clean("the quick brown fox jumps over the lazy dog and keeps running far away from here"));
-    assert_eq!(text.excerpt(&words("fox")).as_deref(), Some("the quick brown fox jumps over the lazy dog and…"));
-    assert_eq!(text.excerpt(&words("here")).as_deref(), Some("…keeps running far away from here"));
-    assert_eq!(text.excerpt(&words("zebra")), None);
-    assert!(text.excerpt(&words("lazy quick")).unwrap().starts_with("the quick"));
+    assert_eq!(text.excerpt(&words("fox"), 20).as_deref(), Some("…ck brown fox jumps o…"));
+    assert_eq!(text.excerpt(&words("the"), 12).as_deref(), Some("the quick br…"));
+    assert_eq!(text.excerpt(&words("here"), 12).as_deref(), Some("…ay from here"));
+    assert_eq!(text.excerpt(&words("zebra"), 20), None);
+    assert_eq!(text.excerpt(&words("lazy quick"), 400).as_deref(), Some(text.excerpt(&words("quick"), 400).unwrap().as_str()));
+    assert_eq!(Text::new(clean("short")).excerpt(&words("ort"), 40).as_deref(), Some("short"));
 }
 
 #[test]

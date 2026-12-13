@@ -411,6 +411,12 @@ impl Gallery {
             painter.circle_filled(c, 7.5, GLASS.gamma_multiply(alpha));
             super::search::mark(painter, c, 5.0, self.accents[item.maker as usize], alpha);
         }
+        if !previewing && self.only_text.contains(&id) && let Some(read) = self.read_of.get(&id) {
+            let chars = ((r.width() - 24.0) / 6.6) as usize;
+            if let Some(why) = read.excerpt(&self.words, chars) {
+                badge(&painter.with_clip_rect(r.intersect(painter.clip_rect())), r, &why, false, arrived * shown * (1.0 - h));
+            }
+        }
         if h > 0.0 && !previewing && let Some(local) = self.locals[self.shown[i]] {
             let text = match &item.app {
                 Some(app) => format!("{:02}:{:02} · {app} · {}", local.hour, local.minute, human_size(item.size)),
@@ -542,6 +548,12 @@ impl Gallery {
             text += &format!(" · {}", human_size(item.size));
             let clip = painter.with_clip_rect(rect.intersect(self.panel));
             badge(&clip, rect.shrink(4.0), &text, false, info);
+            if self.only_text.contains(&pv.id) && let Some(read) = self.read_of.get(&pv.id) {
+                let chars = ((rect.width() - 32.0) / 6.6) as usize;
+                if let Some(why) = read.excerpt(&self.words, chars) {
+                    badge(&clip, rect.shrink(4.0).translate(vec2(0.0, -26.0)), &why, false, info);
+                }
+            }
         }
         false
     }

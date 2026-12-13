@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU8;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
@@ -19,6 +20,9 @@ use eframe::egui::Id;
 use glint_core::config::{DEFAULT_ACCENT, parse_hex};
 use glint_core::gallery::filter::{self, Counts, Index, Narrow, Vocabulary};
 use glint_core::gallery::grid::{Grid, Spec, Step};
+use glint_core::gallery::text::{Reads, Text};
+#[cfg(windows)]
+use glint_core::gallery::text::Store;
 use glint_core::gallery::thumb::{self, Meta};
 use glint_core::gallery::{self, Date, Day, Item, Kind, Maker, path_id};
 use glint_core::history::Local;
@@ -43,8 +47,11 @@ mod decode;
 mod library;
 mod overlay;
 mod play;
+#[cfg(windows)]
+mod reading;
 mod search;
 mod textures;
+mod texts;
 mod thumbs;
 mod view;
 
@@ -53,8 +60,11 @@ pub use library::{length, list, sources};
 pub use thumbs::drag_preview;
 use library::Library;
 use play::Playback;
+#[cfg(windows)]
+use reading::{Done as Read, Filler};
 use search::Search;
 use textures::{Texture, Textures};
+pub use texts::Finding;
 use thumbs::{Done, Job, Pool};
 use view::Flip;
 
@@ -155,6 +165,12 @@ pub trait Host {
     /// The extra `key` was picked on `item`; work it starts runs with a bar on the tile.
     fn pick(&mut self, _key: u32, _item: &Item, _owner: Handle) -> Result<Option<Work>, String> {
         Ok(None)
+    }
+
+    /// What search does with the text read in screenshots; asked again whenever the window comes
+    /// back to the front.
+    fn finding(&self) -> Finding {
+        Finding::Read
     }
 
     /// The window came back to the front: the settings may have changed since.
@@ -272,7 +288,9 @@ pub fn run(setup: Setup, host: impl Host + 'static, select: Option<PathBuf>) {
     let started = Instant::now();
     let ctx_cell = Arc::new(OnceLock::new());
     // the list is read while the window comes up
-    let library = Library::start(setup.maker(), thumbs::cache_dir(setup.app), ctx_cell.clone());
+    let finding = Arc::new(AtomicU8::new(0));
+    host.finding().store(&finding);
+    let library = Library::start(setup.maker(), thumbs::cache_dir(setup.app), ctx_cell.clone(), finding.clone());
     let saved_at = app_dir_for(setup.app).join("gallery.json");
     let saved = Saved::load(&saved_at);
     let viewport = egui::ViewportBuilder::default()
@@ -483,6 +501,22 @@ struct Gallery {
     /// The marks of the apps that made the captures, by [`Maker::ALL`].
     accents: [[u8; 3]; 2],
     search: Search,
+    finding: Arc<AtomicU8>,
+    /// What's been read in the screenshots, and in which of them now: by item id.
+    reads: Arc<Reads>,
+    read_of: HashMap<u64, Arc<Text>>,
+    /// What this session read itself, kept over whatever the index file says meanwhile.
+    filled: Vec<(u64, u64, Arc<Text>)>,
+    /// The search's words, and the items that hold them only in their text.
+    words: Vec<String>,
+    only_text: HashSet<u64>,
+    #[cfg(windows)]
+    filler: Option<Filler>,
+    /// Screenshots handed to the filler, by id and file key.
+    #[cfg(windows)]
+    queued: HashSet<(u64, u64)>,
+    #[cfg(windows)]
+    feed_due: bool,
     /// Indices into `items`: what the filters and search let through, newest first.
     shown: Vec<usize>,
     days: Vec<Day>,
@@ -541,6 +575,7 @@ impl Gallery {
     ) -> Result<Gallery, String> {
         let gl = cc.gl.clone().ok_or("the gallery draws with OpenGL, and there's none")?;
         let cache = thumbs::cache_dir(setup.app);
+        let finding = library.finding.clone();
         Ok(Gallery {
             pool: Pool::start(&cc.egui_ctx, cache.clone()),
             textures: Textures::new(gl),
@@ -570,6 +605,18 @@ impl Gallery {
             today: today(),
             accents: [parse_hex(DEFAULT_ACCENT).unwrap_or_default(), glint_core::gallery::source::AMBER],
             search: Search::default(),
+            finding,
+            reads: Arc::new(Reads::default()),
+            read_of: HashMap::new(),
+            filled: Vec::new(),
+            words: Vec::new(),
+            only_text: HashSet::new(),
+            #[cfg(windows)]
+            filler: None,
+            #[cfg(windows)]
+            queued: HashSet::new(),
+            #[cfg(windows)]
+            feed_due: true,
             shown: Vec::new(),
             days: Vec::new(),
             grid: Grid::default(),
@@ -631,13 +678,92 @@ impl Gallery {
         // the search box's whole phrases narrow as they're typed, the rest is searched for
         let (tokens, words) = filter::read(&self.search.query, &vocab);
         let narrow = Narrow::new(&self.search.filters.with(&tokens), &self.index, self.today);
-        let (items, pending) = (&self.items, &self.pending);
-        let visible = |i: usize| !pending.holds(items[i].id) && items[i].holds(&words);
+        let (items, pending, read_of) = (&self.items, &self.pending, &self.read_of);
+        let visible = |i: usize| !pending.holds(items[i].id) && items[i].holds_with(&words, read_of.get(&items[i].id).map(|t| &**t));
         filter::apply(&self.index, &narrow, visible, &mut self.shown, &mut self.counts);
+        self.only_text = if words.is_empty() { HashSet::new() } else { self.shown.iter().map(|&i| &items[i]).filter(|i| !i.holds(&words)).map(|i| i.id).collect() };
+        self.words = words;
         self.search.offers = self.offers();
         // grouped by position in `items`, whose local times are made already
         self.days = gallery::days(self.shown.iter().map(|&i| i as u64), |i| self.locals[i as usize]);
         self.dirty = true;
+    }
+
+    /// What was read in each of the screenshots as they are now.
+    fn match_reads(&mut self) {
+        self.read_of = self.items.iter().filter_map(|i| Some((i.id, self.reads.get(i.id, i.key())?.clone()))).collect();
+        #[cfg(windows)]
+        {
+            self.feed_due = true;
+        }
+    }
+
+    /// The index file changed: what it says, and what this session read since.
+    fn set_reads(&mut self, mut reads: Arc<Reads>) {
+        let own = Arc::make_mut(&mut reads);
+        for (id, key, text) in &self.filled {
+            own.insert(*id, *key, text.clone());
+        }
+        self.reads = reads;
+        self.match_reads();
+        self.refilter();
+    }
+
+    /// Hands the screenshots nobody read to the reading thread, and takes in what it read.
+    #[cfg(windows)]
+    fn fill_reads(&mut self, ctx: &egui::Context) {
+        let filling = Finding::load(&self.finding) == Finding::Fill;
+        if !filling {
+            if let Some(filler) = self.filler.as_mut().filter(|_| !self.queued.is_empty()) {
+                filler.stop();
+                self.queued.clear();
+            }
+            return;
+        }
+        let mut changed = false;
+        while let Some(done) = self.filler.as_ref().and_then(Filler::poll) {
+            match done {
+                Read::Read { id, key, text } => {
+                    let text = Arc::new(Text::new(text));
+                    Arc::make_mut(&mut self.reads).insert(id, key, text.clone());
+                    self.filled.push((id, key, text.clone()));
+                    if self.item(id).is_some_and(|i| i.key() == key) {
+                        self.read_of.insert(id, text);
+                        changed = true;
+                    }
+                }
+                Read::NoLanguage => {
+                    log("gallery: Windows can't read text in any of the user's languages");
+                    if let Some(filler) = &mut self.filler {
+                        filler.stop();
+                    }
+                    self.feed_due = false;
+                }
+            }
+        }
+        if changed && !self.words.is_empty() {
+            self.refilter();
+        }
+        if !self.feed_due || !self.loaded {
+            return;
+        }
+        if !self.reported && self.started.elapsed() < Duration::from_secs(4) {
+            ctx.request_repaint_after(Duration::from_secs(1));
+            return;
+        }
+        self.feed_due = false;
+        let todo: Vec<(u64, u64, PathBuf)> = self
+            .items
+            .iter()
+            .filter(|i| i.kind == Kind::Shot && !self.read_of.contains_key(&i.id) && !self.queued.contains(&(i.id, i.key())))
+            .map(|i| (i.id, i.key(), i.path.clone()))
+            .collect();
+        if todo.is_empty() {
+            return;
+        }
+        self.queued.extend(todo.iter().map(|(id, key, _)| (*id, *key)));
+        let filler = self.filler.get_or_insert_with(|| Filler::start(ctx, Store::glint()));
+        filler.read(todo.into_iter().map(|(_, _, path)| path).collect());
     }
 
     fn set_items(&mut self, loaded: library::Loaded) {
@@ -656,6 +782,7 @@ impl Gallery {
         }
         let fresh = loaded.items.first().map(|i| i.id).filter(|id| !first && !before.contains_key(id));
         self.items = loaded.items;
+        self.match_reads();
         let locals = &self.locals;
         self.index = Index::new(&self.items, |i| locals[i].map(Date::of));
         #[cfg(windows)]
@@ -688,6 +815,11 @@ impl Gallery {
         if let Some(l) = self.library.poll() {
             self.set_items(l);
         }
+        if let Some(reads) = self.library.poll_reads() {
+            self.set_reads(reads);
+        }
+        #[cfg(windows)]
+        self.fill_reads(ctx);
         // every texture this frame may take is made before anything is uploaded: the thumbnails,
         // a screenshot's preview and a playing preview's first frame
         self.textures.reserve(frame, UPLOADS_PER_FRAME + 3);
@@ -991,12 +1123,14 @@ impl Gallery {
         (self.items, self.locals) = items.into_iter().zip(locals).filter(|(i, _)| !ids.contains(&i.id)).unzip();
         self.refilter();
         let paths: Vec<PathBuf> = gone.into_iter().map(|i| i.path).collect();
+        let asker = self.library.asker();
         let recycle = move || {
             for p in &paths {
                 if let Err(e) = glint_shell::files::trash(p) {
                     log(&format!("gallery: can't delete {}: {e}", p.display()));
                 }
             }
+            let _ = asker.send(());
         };
         if all {
             recycle();
@@ -1281,6 +1415,11 @@ impl eframe::App for Gallery {
         if focused && !self.focused {
             self.library.refresh();
             self.host.refocus();
+            self.host.finding().store(&self.finding);
+            #[cfg(windows)]
+            {
+                self.feed_due = true;
+            }
         }
         self.focused = focused;
         self.poll(&ctx, frame);

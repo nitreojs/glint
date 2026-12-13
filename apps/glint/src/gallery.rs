@@ -11,7 +11,7 @@ use glint_core::gallery::{Item, Kind};
 use glint_core::history::{self, Entry, Kind as HistoryKind};
 use glint_core::log::log;
 use glint_core::upload::{Destination, Payload};
-use glint_ui::gallery::{self, Handle, Host, Setup};
+use glint_ui::gallery::{self, Finding, Handle, Host, Setup};
 use glint_ui::gallery::{Extra, Note, Work};
 #[cfg(windows)]
 use windows::Win32::Foundation::HWND;
@@ -93,6 +93,14 @@ impl Host for Glint {
                 Ok(None)
             }
             _ => Ok(None),
+        }
+    }
+
+    fn finding(&self) -> Finding {
+        match (Config::load().unwrap_or_default().find_text, cfg!(windows)) {
+            (false, _) => Finding::Off,
+            (true, true) => Finding::Fill,
+            (true, false) => Finding::Read,
         }
     }
 
