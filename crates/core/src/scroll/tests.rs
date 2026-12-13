@@ -44,15 +44,25 @@ struct Screen {
     doc: Vec<u32>,
     header: Vec<u32>,
     footer: Vec<u32>,
+    bar: usize,
+    side: usize,
 }
 
 impl Screen {
     fn plain(doc: Vec<u32>) -> Screen {
-        Screen { doc, header: Vec::new(), footer: Vec::new() }
+        Screen { doc, header: Vec::new(), footer: Vec::new(), bar: 0, side: 0 }
     }
 
     fn chromed(doc: Vec<u32>, header: usize, footer: usize) -> Screen {
-        Screen { doc, header: chrome(header, 0xA), footer: chrome(footer, 0xB) }
+        Screen { doc, header: chrome(header, 0xA), footer: chrome(footer, 0xB), bar: 0, side: 0 }
+    }
+
+    fn with_bar(self, bar: usize) -> Screen {
+        Screen { bar, ..self }
+    }
+
+    fn with_side(self, side: usize) -> Screen {
+        Screen { side, ..self }
     }
 
     fn band(&self) -> usize {
@@ -64,6 +74,15 @@ impl Screen {
         let mut frame = self.header.clone();
         frame.extend_from_slice(&self.doc[top * W..(top + band) * W]);
         frame.extend_from_slice(&self.footer);
+        let first = self.header.len() / W;
+        for r in 0..band {
+            for x in 0..self.bar {
+                frame[(first + r) * W + W - self.bar + x] = scrollbar(r, x, band, top, self.doc.len() / W);
+            }
+            for x in 0..self.side {
+                frame[(first + r) * W + x] = 0xFF00_0000 | mix(r as u32, x as u32, 77) & 0x00FF_FFFF | 0x0010_1010;
+            }
+        }
         frame
     }
 
@@ -80,6 +99,21 @@ impl Screen {
 fn assert_image(got: &[u32], want: &[u32], what: &str) {
     let diff = got.iter().zip(want).position(|(a, b)| a != b);
     assert!(got.len() == want.len() && diff.is_none(), "{what}: {} rows against {} wanted, first difference at row {:?}", got.len() / W, want.len() / W, diff.map(|i| i / W));
+}
+
+fn scrollbar(r: usize, x: usize, band: usize, top: usize, doc_rows: usize) -> u32 {
+    const ARROW: usize = 10;
+    const THUMB: usize = 24;
+    if r < ARROW || r >= band - ARROW {
+        return if x.is_multiple_of(3) { 0xFF40_4050 } else { 0xFF80_8090 };
+    }
+    let room = band - 2 * ARROW - THUMB;
+    let at = ARROW + top * room / (doc_rows - band);
+    if (at..at + THUMB).contains(&r) { 0xFFA0_A0B0 } else { 0xFFE0_E0E0 }
+}
+
+fn crop(image: &[u32], keep: usize) -> Vec<u32> {
+    image.chunks_exact(W).flat_map(|row| row[..keep].to_vec()).collect()
 }
 
 fn opaque(px: &[u32]) -> Vec<u32> {
@@ -405,4 +439,83 @@ fn the_image_can_be_moved_out() {
     let moved = st.into_image();
 
     assert_image(&moved, &copied, "moved");
+}
+
+fn cropping() -> Stitcher {
+    Stitcher::new(W, H, 30_000).crop_edges_up_to(16)
+}
+
+#[test]
+fn a_scrollbar_is_left_out_of_the_image_and_the_content_stays_exact() {
+    let screen = Screen::chromed(text(1200, 18), 16, 12).with_bar(12);
+    let mut st = cropping();
+    let tops = [0, 20, 40, 60, 80, 100, 120, 140, 160, 180, 200];
+
+    let outcomes: Vec<Outcome> = tops.iter().map(|&t| st.push(&screen.frame(t), None)).collect();
+
+    assert!(outcomes[1..].iter().all(|o| matches!(o, Outcome::Placed { shift: 20, uncertain: false, .. })), "{outcomes:?}");
+    assert_eq!(st.cropped(), (0, 12));
+    assert_eq!(st.output_width(), W - 12);
+    let (rows, want) = (st.image(), crop(&screen.expected(0, 200), W - 12));
+    assert_eq!(rows.len(), want.len());
+    assert!(rows.iter().zip(&want).all(|(a, b)| (a ^ b) & 0xFF_FFFF == 0), "the content is pixel-identical");
+}
+
+#[test]
+fn the_cropped_image_can_be_moved_out_too() {
+    let screen = Screen::chromed(text(900, 19), 16, 12).with_bar(12);
+    let mut st = cropping();
+    for top in [0, 20, 40, 60, 80, 100] {
+        st.push(&screen.frame(top), None);
+    }
+    let copied = st.image();
+
+    let moved = st.into_image();
+
+    assert_eq!(moved, copied);
+}
+
+#[test]
+fn a_wide_static_band_does_not_disturb_matching_and_is_kept() {
+    let screen = Screen::chromed(text(1200, 20), 16, 12).with_side(24);
+    let mut st = cropping();
+    let tops = [0, 20, 40, 60, 80, 100, 120];
+
+    let outcomes: Vec<Outcome> = tops.iter().map(|&t| st.push(&screen.frame(t), None)).collect();
+
+    assert!(outcomes[1..].iter().all(|o| matches!(o, Outcome::Placed { shift: 20, uncertain: false, .. })), "{outcomes:?}");
+    assert_eq!(st.output_width(), W, "wider than a scrollbar: left in");
+    let (rows, want) = (st.image(), screen.expected(0, 120));
+    let content_differs = rows.chunks_exact(W).zip(want.chunks_exact(W)).any(|(a, b)| a[24..].iter().zip(&b[24..]).any(|(p, q)| (p ^ q) & 0xFF_FFFF != 0));
+    assert!(!content_differs);
+}
+
+#[test]
+fn blank_margins_are_not_mistaken_for_a_scrollbar() {
+    let mut doc = text(1200, 21);
+    for row in doc.chunks_exact_mut(W) {
+        row[W - 10..].fill(WHITE);
+    }
+    let screen = Screen::chromed(doc, 16, 12);
+    let mut st = cropping();
+
+    for top in [0, 20, 40, 60, 80, 100, 120] {
+        st.push(&screen.frame(top), None);
+    }
+
+    assert_eq!((st.cropped(), st.output_width()), ((0, 0), W));
+}
+
+#[test]
+fn repeating_rows_beside_a_scrollbar_are_placed_by_the_expected_step() {
+    let screen = Screen::chromed(table(2400, 24), 16, 12).with_bar(12);
+    let mut st = cropping();
+    let tops: Vec<usize> = (0..14).map(|i| i * 60).collect();
+
+    let outcomes: Vec<Outcome> = tops.iter().enumerate().map(|(i, &t)| st.push(&screen.frame(t), (i > 0).then_some(60))).collect();
+
+    assert!(outcomes[1..].iter().all(|o| matches!(o, Outcome::Placed { shift: 60, .. })), "{outcomes:?}");
+    let (rows, want) = (st.image(), crop(&screen.expected(0, *tops.last().unwrap()), W - 12));
+    assert_eq!(rows.len(), want.len());
+    assert!(rows.iter().zip(&want).all(|(a, b)| (a ^ b) & 0xFF_FFFF == 0));
 }

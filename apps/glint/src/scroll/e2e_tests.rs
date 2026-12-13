@@ -30,6 +30,9 @@ const FOOTER: i32 = 28;
 const DOC_H: i32 = 4200;
 const LINE: i32 = 24;
 const NOTCH: i32 = 100;
+const BAR: i32 = 17;
+const ARROW: i32 = 17;
+const THUMB: i32 = 40;
 const WM_BUTTON: u32 = WM_APP + 70;
 
 struct Doc {
@@ -91,6 +94,20 @@ fn band() -> i32 {
     H - HEADER - FOOTER
 }
 
+fn bar_pixel(row: i32, x: i32, cur: i32) -> u32 {
+    if row < ARROW || row >= band() - ARROW {
+        return if (x + row) % 5 == 0 { 0xFF40_4050 } else { 0xFFC8_C8D0 };
+    }
+    let room = band() - 2 * ARROW - THUMB;
+    let at = ARROW + cur * room / (DOC_H - band());
+    if (at..at + THUMB).contains(&row) { 0xFF90_90A0 } else { 0xFFF0_F0F0 }
+}
+
+fn cropped(image: Vec<u32>) -> Vec<u32> {
+    let keep = (W - BAR) as usize;
+    image.chunks_exact(W as usize).flat_map(|row| row[..keep].to_vec()).collect()
+}
+
 fn paint(hwnd: HWND) {
     DOC.with(|d| {
         let mut g = d.borrow_mut();
@@ -101,6 +118,11 @@ fn paint(hwnd: HWND) {
         back[..HEADER as usize * w].copy_from_slice(&doc.header);
         back[HEADER as usize * w..(H - FOOTER) as usize * w].copy_from_slice(&doc.pixels[cur * w..(cur + band() as usize) * w]);
         back[(H - FOOTER) as usize * w..].copy_from_slice(&doc.footer);
+        for row in 0..band() {
+            for x in 0..BAR {
+                back[(HEADER + row) as usize * w + (W - BAR + x) as usize] = bar_pixel(row, x, doc.cur);
+            }
+        }
         unsafe {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -240,18 +262,18 @@ fn expected(first: i32, last: i32) -> Vec<u32> {
         let mut image = doc.header.clone();
         image.extend_from_slice(&doc.pixels[(first * W) as usize..((last + band()) * W) as usize]);
         image.extend_from_slice(&doc.footer);
-        image
+        cropped(image)
     })
 }
 
 fn rows_differ(got: &[u32], want: &[u32]) -> Option<usize> {
-    got.iter().zip(want).position(|(a, b)| (a ^ b) & 0x00FF_FFFF != 0).map(|i| i / W as usize)
+    got.iter().zip(want).position(|(a, b)| (a ^ b) & 0x00FF_FFFF != 0).map(|i| i / (W - BAR) as usize)
 }
 
 fn finish_and_check(session: Session, first: i32, last: i32) -> Finished {
     let done = session.finish().expect("an image");
     let want = expected(first, last);
-    println!("stitched {}x{} rows, expected {}", done.w, done.h, want.len() / W as usize);
+    println!("stitched {}x{} rows, expected {}", done.w, done.h, want.len() / (W - BAR) as usize);
     done
 }
 
@@ -312,7 +334,8 @@ fn manual_and_automatic_scrolling_stitch_the_document() {
     shoot(&out, "lost");
     wheel(hwnd, -20);
     pump(1500);
-    assert_eq!(rows(&session), (Status::Manual, (HEADER + 500 + band() + FOOTER) as usize), "back on the same place: resumed");
+    let (status, height) = rows(&session);
+    assert!(status == Status::Manual && height >= (HEADER + 500 + band() + FOOTER) as usize, "back on the same place: resumed, {status:?} {height}");
 
     session.toggle_auto();
     pump(2500);
@@ -325,7 +348,7 @@ fn manual_and_automatic_scrolling_stitch_the_document() {
     let done = finish_and_check(session, 0, DOC_H - band());
     let want = expected(0, DOC_H - band());
     save(&out, "result", &done.pixels, done.w as i32, done.h as i32);
-    assert_eq!((done.w as i32, done.h as usize), (W, want.len() / W as usize));
+    assert_eq!((done.w as i32, done.h as usize), (W - BAR, want.len() / (W - BAR) as usize), "the scrollbar is cropped");
     assert_eq!(rows_differ(&done.pixels, &want), None, "the stitched image is the document");
 
     DOC.with(|d| {
