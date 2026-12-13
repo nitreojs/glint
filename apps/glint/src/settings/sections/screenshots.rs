@@ -37,6 +37,8 @@ impl SettingsApp {
             ui.spacing_mut().item_spacing.y = 6.0;
             widgets::reveal(ui, Id::unique("no-capture-action"), none, |ui| hint(ui, "with all off, enter still copies", p.warn));
         });
+        #[cfg(windows)]
+        self.find_text(ui, look);
         row(ui, look, "in the editor", 1.0, |ui| {
             #[cfg(windows)]
             let keys =

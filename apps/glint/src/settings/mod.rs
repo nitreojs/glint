@@ -36,6 +36,8 @@ pub use hotkey_capture::{CAPTURE_ARG, capture_keys};
 #[cfg(windows)]
 use hotkey_capture::{HotkeyField, release_tray_hotkeys};
 #[cfg(windows)]
+use sections::found::Found;
+#[cfg(windows)]
 use sections::output::Mover;
 use sections::toolbar::ToolbarRows;
 use sections::uploads::Uploaders;
@@ -81,6 +83,8 @@ struct SettingsApp {
     audio: AudioEditor,
     #[cfg(windows)]
     mover: Mover,
+    #[cfg(windows)]
+    found: Found,
     /// What's typed in the custom accent field; `cfg.accent` follows it while it's a colour.
     accent_text: String,
     /// The editor toolbar page's list.
@@ -111,6 +115,8 @@ impl SettingsApp {
             audio: AudioEditor::default(),
             #[cfg(windows)]
             mover: Mover::default(),
+            #[cfg(windows)]
+            found: Found::new(),
             toolbar: ToolbarRows::default(),
         }
     }
@@ -200,6 +206,9 @@ impl Pages for SettingsApp {
                         remember_previous_output_dir(&before);
                     }
                     ipc::post_to_main(WM_RELOAD, 0);
+                    if self.saved.find_text && !self.cfg.find_text {
+                        self.found.forget();
+                    }
                 }
                 self.saved = self.cfg.clone();
                 self.error = None;
