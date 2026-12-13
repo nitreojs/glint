@@ -1,0 +1,351 @@
+use std::time::Instant;
+
+use super::*;
+
+const W: usize = 96;
+const H: usize = 120;
+const WHITE: u32 = 0xFFFF_FFFF;
+
+fn mix(a: u32, b: u32, c: u32) -> u32 {
+    let mut h = a.wrapping_mul(0x9E37_79B1) ^ b.wrapping_mul(0x85EB_CA6B) ^ c.wrapping_mul(0xC2B2_AE35);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^ (h >> 13)
+}
+
+/// Text-like rows: lines of 16 rows with a blank margin, every row different.
+fn text(rows: usize, seed: u32) -> Vec<u32> {
+    let mut doc = vec![WHITE; rows * W];
+    for y in 0..rows {
+        let (line, k) = (y as u32 / 16, y as u32 % 16);
+        if !(3..13).contains(&k) {
+            continue;
+        }
+        for x in 0..W {
+            if mix(line + seed * 7919, x as u32 / 3, k).is_multiple_of(3) {
+                doc[y * W + x] = 0xFF20_2020 | (mix(line, k, 1) & 0x3F00);
+            }
+        }
+    }
+    doc
+}
+
+/// Rows that depend on `y % period` only.
+fn table(rows: usize, period: usize) -> Vec<u32> {
+    let one = text(period, 3);
+    (0..rows).flat_map(|y| one[(y % period) * W..(y % period + 1) * W].to_vec()).collect()
+}
+
+fn chrome(rows: usize, tag: u32) -> Vec<u32> {
+    (0..rows * W).map(|i| 0xFF00_0000 | mix((i / W) as u32, (i % W) as u32 / 4, tag) | 0x0040_4040).collect()
+}
+
+struct Screen {
+    doc: Vec<u32>,
+    header: Vec<u32>,
+    footer: Vec<u32>,
+}
+
+impl Screen {
+    fn plain(doc: Vec<u32>) -> Screen {
+        Screen { doc, header: Vec::new(), footer: Vec::new() }
+    }
+
+    fn chromed(doc: Vec<u32>, header: usize, footer: usize) -> Screen {
+        Screen { doc, header: chrome(header, 0xA), footer: chrome(footer, 0xB) }
+    }
+
+    fn band(&self) -> usize {
+        H - (self.header.len() + self.footer.len()) / W
+    }
+
+    fn frame(&self, top: usize) -> Vec<u32> {
+        let band = self.band();
+        let mut frame = self.header.clone();
+        frame.extend_from_slice(&self.doc[top * W..(top + band) * W]);
+        frame.extend_from_slice(&self.footer);
+        frame
+    }
+
+    /// What stitching frames from `first` to `last` (tops) gives.
+    fn expected(&self, first: usize, last: usize) -> Vec<u32> {
+        let band = self.band();
+        let mut image = self.header.clone();
+        image.extend_from_slice(&self.doc[first * W..(last + band) * W]);
+        image.extend_from_slice(&self.footer);
+        image
+    }
+}
+
+fn assert_image(got: &[u32], want: &[u32], what: &str) {
+    let diff = got.iter().zip(want).position(|(a, b)| a != b);
+    assert!(got.len() == want.len() && diff.is_none(), "{what}: {} rows against {} wanted, first difference at row {:?}", got.len() / W, want.len() / W, diff.map(|i| i / W));
+}
+
+fn opaque(px: &[u32]) -> Vec<u32> {
+    px.iter().map(|p| p | 0xFF00_0000).collect()
+}
+
+fn stitcher() -> Stitcher {
+    Stitcher::new(W, H, 30_000)
+}
+
+fn walk(screen: &Screen, tops: &[usize]) -> (Stitcher, Vec<Outcome>) {
+    let mut st = stitcher();
+    let outcomes = tops.iter().map(|&t| st.push(&screen.frame(t), None)).collect();
+    (st, outcomes)
+}
+
+#[test]
+fn the_first_frame_seeds_and_the_same_frame_changes_nothing() {
+    let screen = Screen::plain(text(600, 1));
+    let mut st = stitcher();
+
+    let first = st.push(&screen.frame(0), None);
+    let again = st.push(&screen.frame(0), None);
+
+    assert_eq!((first, again), (Outcome::Seeded, Outcome::Unchanged));
+    assert_eq!(st.height(), H);
+    assert_image(&st.image(), &opaque(&screen.frame(0)), "seed");
+}
+
+#[test]
+fn steps_of_any_size_add_exactly_the_new_rows() {
+    for step in [1, 2, 7, 33, 60, 80] {
+        let screen = Screen::plain(text(900, 1));
+        let tops: Vec<usize> = (0..).map(|i| i * step).take_while(|t| t + H <= 900).collect();
+
+        let (st, outcomes) = walk(&screen, &tops);
+
+        let last = *tops.last().unwrap();
+        assert_image(&st.image(), &opaque(&screen.expected(0, last)), &format!("step {step}"));
+        assert!(outcomes[1..].iter().all(|o| matches!(o, Outcome::Placed { shift, uncertain: false, .. } if *shift == step as i32)), "step {step}: {outcomes:?}");
+    }
+}
+
+#[test]
+fn sticky_header_and_footer_are_kept_once() {
+    let screen = Screen::chromed(text(1200, 2), 20, 14);
+    let tops = [0, 40, 80, 140, 200, 260, 330, 390];
+
+    let (st, _) = walk(&screen, &tops);
+
+    assert_eq!(st.sticky(), (20, 14));
+    assert_image(&st.image(), &opaque(&screen.expected(0, 390)), "image");
+}
+
+#[test]
+fn a_footer_found_after_the_first_step_is_cut_from_the_middle() {
+    let screen = Screen::chromed(text(800, 2), 0, 10);
+
+    let (st, _) = walk(&screen, &[0, 30, 60]);
+
+    assert_image(&st.image(), &opaque(&screen.expected(0, 60)), "image");
+}
+
+#[test]
+fn scrolling_back_up_does_not_duplicate() {
+    let screen = Screen::chromed(text(1500, 4), 16, 0);
+
+    let (st, outcomes) = walk(&screen, &[0, 60, 120, 180, 120, 60, 100, 180, 240]);
+
+    assert_image(&st.image(), &opaque(&screen.expected(0, 240)), "image");
+    assert!(matches!(outcomes[4], Outcome::Placed { shift: -60, added: 0, .. }));
+    assert!(matches!(outcomes[7], Outcome::Placed { added: 0, .. }));
+}
+
+#[test]
+fn scrolling_above_the_start_prepends() {
+    let screen = Screen::chromed(text(1500, 5), 16, 12);
+
+    let (st, outcomes) = walk(&screen, &[300, 350, 290, 230, 170, 230, 280, 330]);
+
+    assert_image(&st.image(), &opaque(&screen.expected(170, 350)), &format!("{outcomes:?}"));
+    assert!(matches!(outcomes[2], Outcome::Placed { shift: -60, added: 10, .. }), "{outcomes:?}");
+}
+
+#[test]
+fn a_jump_past_the_overlap_is_lost_and_the_image_stays_good() {
+    let screen = Screen::plain(text(1500, 6));
+    let mut st = stitcher();
+    st.push(&screen.frame(0), None);
+    st.push(&screen.frame(50), None);
+    let before = st.image();
+
+    let jumped = st.push(&screen.frame(600), None);
+    let still = st.push(&screen.frame(610), None);
+
+    assert_eq!((jumped, still), (Outcome::Lost, Outcome::Lost));
+    assert_image(&st.image(), &before, "kept");
+    let back = st.push(&screen.frame(100), None);
+    assert!(matches!(back, Outcome::Placed { shift: 50, added: 50, .. }), "{back:?}");
+    assert_image(&st.image(), &opaque(&screen.expected(0, 100)), "image");
+}
+
+#[test]
+fn a_frame_inside_known_content_far_from_the_last_one_is_placed() {
+    let screen = Screen::plain(text(1500, 6));
+    let tops: Vec<usize> = (0..12).map(|i| i * 60).collect();
+    let (mut st, _) = walk(&screen, &tops);
+
+    let back = st.push(&screen.frame(30), None);
+
+    assert!(matches!(back, Outcome::Placed { shift: -630, added: 0, .. }), "{back:?}");
+    assert_image(&st.image(), &opaque(&screen.expected(0, 660)), "image");
+}
+
+#[test]
+fn blank_rows_match_anywhere_so_they_prove_nothing() {
+    let mut doc = text(900, 7);
+    doc[300 * W..700 * W].fill(WHITE);
+    let screen = Screen::plain(doc);
+    let mut st = stitcher();
+    st.push(&screen.frame(380), None);
+
+    let blank = st.push(&screen.frame(420), None);
+
+    assert_eq!(blank, Outcome::Unchanged, "two blank frames are the same frame");
+    let blank_apart = st.push(&screen.frame(440), None);
+    assert_eq!(blank_apart, Outcome::Unchanged);
+}
+
+#[test]
+fn rows_that_match_nothing_do_not_sink_a_good_match() {
+    let screen = Screen::plain(text(900, 8));
+    let mut st = stitcher();
+    st.push(&screen.frame(0), None);
+    let mut next = screen.frame(40);
+    for y in 10..40 {
+        for x in 0..W {
+            next[y * W + x] = 0xFF00_0000 | mix(y as u32, x as u32, 99);
+        }
+    }
+
+    let placed = st.push(&next, None);
+
+    assert!(matches!(placed, Outcome::Placed { shift: 40, uncertain: false, .. }), "{placed:?}");
+}
+
+#[test]
+fn identical_rows_are_a_guess_without_a_previous_step_and_right_with_one() {
+    let screen = Screen::plain(table(1200, 24));
+    let mut st = stitcher();
+    st.push(&screen.frame(0), None);
+
+    let guess = st.push(&screen.frame(40), None);
+
+    assert!(matches!(guess, Outcome::Placed { uncertain: true, .. }), "{guess:?}");
+    let mut st = stitcher();
+    st.push(&screen.frame(0), None);
+    let known = st.push(&screen.frame(40), Some(40));
+    assert!(matches!(known, Outcome::Placed { shift: 40, uncertain: false, .. }), "{known:?}");
+    let next = st.push(&screen.frame(80), None);
+    assert!(matches!(next, Outcome::Placed { shift: 40, uncertain: false, .. }), "the last step is the expectation: {next:?}");
+}
+
+#[test]
+fn a_small_constantly_changing_patch_is_taken_over_in_place() {
+    let screen = Screen::plain(text(600, 9));
+    let mut st = stitcher();
+    st.push(&screen.frame(0), None);
+    let mut blink = screen.frame(0);
+    blink[50 * W + 10..50 * W + 20].fill(0xFFFF_0000);
+
+    let outcome = st.push(&blink, None);
+
+    assert_eq!(outcome, Outcome::Unchanged);
+    assert_eq!(st.image()[50 * W + 10], 0xFFFF_0000, "what changed in place is kept");
+    let moved = st.push(&screen.frame(40), None);
+    assert!(matches!(moved, Outcome::Placed { shift: 40, uncertain: false, .. }), "{moved:?}");
+}
+
+#[test]
+fn rows_rendered_a_little_differently_still_match() {
+    let screen = Screen::plain(text(900, 10));
+    let mut st = stitcher();
+    st.push(&screen.frame(0), None);
+    let mut next = screen.frame(45);
+    for (i, p) in next.iter_mut().enumerate() {
+        let wobble = (mix(i as u32, 5, 5) % 9) as i32 - 4;
+        let c = |shift: u32| ((((*p >> shift) & 255) as i32 + wobble).clamp(0, 255)) as u32;
+        *p = 0xFF00_0000 | c(16) << 16 | c(8) << 8 | c(0);
+    }
+
+    let placed = st.push(&next, None);
+
+    assert!(matches!(placed, Outcome::Placed { shift: 45, added: 45, .. }), "{placed:?}");
+}
+
+#[test]
+fn the_height_limit_stops_growth() {
+    let screen = Screen::plain(text(900, 11));
+    let mut st = Stitcher::new(W, H, 200);
+    st.push(&screen.frame(0), None);
+    st.push(&screen.frame(60), None);
+
+    let full = st.push(&screen.frame(120), None);
+
+    assert_eq!(full, Outcome::Full);
+    assert_eq!(st.height(), 200);
+    assert_image(&st.image(), &opaque(&screen.expected(0, 120)[..200 * W]), "capped");
+}
+
+#[test]
+fn uncertain_placements_show_as_amber_seams() {
+    let screen = Screen::plain(table(1200, 24));
+    let mut st = stitcher();
+    st.push(&screen.frame(0), None);
+    st.push(&screen.frame(40), None);
+
+    let seams = st.seams().to_vec();
+
+    assert!(matches!(seams.as_slice(), [Seam { uncertain: true, .. }]), "{seams:?}");
+}
+
+#[test]
+fn the_thumbnail_follows_the_image() {
+    let screen = Screen::chromed(text(900, 12), 12, 10);
+    let mut st = stitcher();
+    let mut thumb = thumb::Thumb::new(W, W / 2);
+    for top in [0, 40, 80, 120] {
+        st.push(&screen.frame(top), None);
+        thumb.update(&st);
+    }
+
+    let mut fresh = thumb::Thumb::new(W, W / 2);
+    fresh.update(&st);
+
+    assert_eq!(thumb.pixels(), fresh.pixels());
+    assert_eq!((thumb.width(), thumb.rows()), (W / 2, st.height().div_ceil(2)));
+}
+
+#[test]
+#[ignore = "timing, run in release"]
+fn timing_for_a_large_region() {
+    const BIG_W: usize = 1500;
+    const BIG_H: usize = 1200;
+    let page: Vec<u32> = {
+        let one = text(4000, 13);
+        (0..4000 * BIG_W).map(|i| one[(i / BIG_W) * W + (i % BIG_W) % W]).collect()
+    };
+    let frame = |top: usize, noise: bool| -> Vec<u32> {
+        let mut f = page[top * BIG_W..(top + BIG_H) * BIG_W].to_vec();
+        if noise {
+            for (i, p) in f.iter_mut().enumerate() {
+                *p = (*p & 0xFFFF_FFFE) ^ (mix(i as u32, 1, 2) & 1) | 0xFF00_0000;
+            }
+        }
+        f
+    };
+    for noise in [false, true] {
+        let mut st = Stitcher::new(BIG_W, BIG_H, 30_000);
+        st.push(&frame(0, noise), None);
+        let started = Instant::now();
+        let mut placed = 0;
+        for top in (700..2800).step_by(700) {
+            placed += matches!(st.push(&frame(top, noise), None), Outcome::Placed { .. }) as u32;
+        }
+        let per = started.elapsed() / 3;
+        println!("1500x1200 noise={noise}: {per:?} per frame, {placed} placed");
+    }
+}
