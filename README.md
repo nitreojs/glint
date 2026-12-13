@@ -25,6 +25,9 @@ or don't stop there: pens, arrows, boxes, numbered steps, text in any font you h
   turn on the magnifier if you need it
 - hold `shift` while drawing with the pen for a straight line
 - with **blur** or **pixelate**, drag a box or `shift+drag` to paint just the bits you want
+- `ctrl+shift+c` copies the text in the selection instead of the picture, read on your pc\
+  select a qr code and you get what it holds; links are copied, never opened\
+  **copy text…** in the tray menu skips the editor, and pins and the gallery have it too
 
 <img src="docs/readme/1-screenshot.avif" alt="taking a screenshot and marking it up" width="880">
 
