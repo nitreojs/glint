@@ -62,6 +62,16 @@ fn engines() -> Result<Vec<OcrEngine>, Error> {
     if engines.is_empty() { Err(Error::NoLanguage) } else { Ok(engines) }
 }
 
+/// Whether Windows can read text in one of the user's languages. Call it off the UI thread: it
+/// joins its thread to COM's multithreaded apartment.
+pub fn available() -> bool {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+
+    engines().is_ok()
+}
+
 /// Reads the text in `w`×`h` opaque 0xAARRGGBB rows (alpha ignored). Slow for big pictures: call
 /// it off the UI thread.
 pub fn read(px: &[u32], w: u32, h: u32) -> Result<Page, Error> {
