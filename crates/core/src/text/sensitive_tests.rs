@@ -401,3 +401,83 @@ fn kinds_are_told_in_words() {
     assert_eq!(summary(&[Phone, Phone]), "2 phone numbers");
     assert_eq!(summary(&[Ip, Ip]), "2 ip addresses");
 }
+
+fn touching(parts: &[(&str, i32)], height: i32) -> Page {
+    let mut x = 10;
+    let words = parts
+        .iter()
+        .map(|(text, gap)| {
+            x += gap;
+            let word = Word { text: (*text).into(), rect: Rect { x, y: 10, w: 11 * text.len() as i32, h: height } };
+            x += word.rect.w;
+            word
+        })
+        .collect();
+
+    Page { lines: vec![Line { words }] }
+}
+
+#[test]
+fn a_token_an_engine_cut_in_two_with_no_gap_is_one_token() {
+    for gap in [0, 1, 2] {
+        let page = touching(&[("token:", 0), ("ghp_8fK2mQ9xLr4TzW7vN1", 12), ("bY6cH3sJOdP5aE", gap)], 22);
+
+        let found = find(&page);
+
+        assert_eq!(found.len(), 1, "gap {gap}: {found:?}");
+        assert_eq!((found[0].kind, found[0].text.as_str()), (Kind::Token, "ghp_8fK2mQ9xLr4TzW7vN1bY6cH3sJOdP5aE"));
+        let (first, second) = (page.lines[0].words[1].rect, page.lines[0].words[2].rect);
+        assert!(found[0].rect.x <= first.x && found[0].rect.right() >= second.right(), "{:?} covers both halves", found[0].rect);
+    }
+}
+
+#[test]
+fn a_token_cut_in_two_at_a_space_is_one_token_too() {
+    let page = touching(&[("token:", 0), ("ghp_8fK2mQ9xLr4TzW7vN1", 12), ("bY6cH3sJOdP5aE", 6)], 22);
+
+    let found = find(&page);
+
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].text, "ghp_8fK2mQ9xLr4TzW7vN1 bY6cH3sJOdP5aE");
+    assert!(found[0].rect.right() >= page.lines[0].words[2].rect.right());
+}
+
+#[test]
+fn a_word_after_a_token_that_does_not_continue_it_is_left_alone() {
+    only("token: ghp_8fK2mQ9xLr4TzW7vN1bY6cH3sJOdP5aE expires soon", Kind::Token, "ghp_8fK2mQ9xLr4TzW7vN1bY6cH3sJOdP5aE");
+    only("API_KEY=hunter2hunter2 expires", Kind::Token, "hunter2hunter2");
+    let page = touching(&[("API_KEY=hunter2hunter2", 0), ("expires", 12)], 22);
+    assert_eq!(find(&page)[0].text, "hunter2hunter2");
+    let apart = touching(&[("see", 0), ("billing@example", 12), (".com", 6)], 22);
+    assert_eq!(find(&apart), [], "a real space isn't joined");
+}
+
+#[test]
+fn words_with_a_real_space_between_are_not_joined() {
+    let page = touching(&[("phone:", 0), ("+44", 12), ("20", 11), ("7946", 11), ("0958", 11)], 22);
+
+    let found = find(&page);
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].text, "+44 20 7946 0958");
+}
+
+#[test]
+fn a_path_goes_on_past_a_space_to_its_file_name() {
+    only("file: C:\\Users\\anna\\Documents\\taxes 2026.pdf", Kind::Path, "C:\\Users\\anna\\Documents\\taxes 2026.pdf");
+    only("C:\\Users\\anna\\Documents\\taxes 2026 final.pdf done", Kind::Path, "C:\\Users\\anna\\Documents\\taxes 2026 final.pdf");
+    only("opened C:\\Users\\anna\\My Notes.txt today", Kind::Path, "C:\\Users\\anna\\My Notes.txt");
+    only("saved C:\\Users\\anna\\report.docx notes.txt", Kind::Path, "C:\\Users\\anna\\report.docx");
+    only("in C:\\Windows\\System32 is where it lives", Kind::Path, "C:\\Windows\\System32");
+    only("cd /home/anna/My Documents/old files/2026.pdf", Kind::Path, "/home/anna/My");
+}
+
+#[test]
+fn a_path_with_spaces_is_covered_by_one_mask_over_every_word() {
+    let page = page_of(&["file: C:\\Users\\anna\\Documents\\taxes 2026.pdf"]);
+
+    let m = &find(&page)[0];
+
+    let last = page.lines[0].words.last().unwrap().rect;
+    assert!(m.rect.right() >= last.right(), "{:?} reaches {last:?}", m.rect);
+}
