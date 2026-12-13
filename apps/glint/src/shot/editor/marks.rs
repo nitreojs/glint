@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use glint_core::config::color::contrast;
 use glint_core::geom::rect::Rect;
+use glint_core::text::sensitive::Kind;
 pub(super) use glint_core::markup::selection::{Edges, GRIPS, edge_point, resize, shift_within};
 use glint_core::markup::{self, HIGHLIGHTER_ALPHA, arrow_head, brush_radius};
 pub(super) use glint_core::markup::toolbar::{TOOLS, Tool};
@@ -40,6 +41,9 @@ pub(super) const PALETTE: [Ink; 5] = [
 ];
 pub(super) const STEP_INK: PaintColor = rgba(20, 20, 24, 1.0);
 pub(super) const MIN_SIDE: i32 = 3;
+/// What a mask is filled with: opaque, so nothing shows through.
+const MASK: PaintColor = rgba(14, 14, 18, 1.0);
+const MASK_EDGE: PaintColor = rgba(255, 255, 255, 0.12);
 
 /// A cursor picture shared by its marks and their undo copies; equal only to itself.
 #[derive(Clone, Debug, Default)]
@@ -90,6 +94,8 @@ pub(super) enum Mark {
     Pixelate { rect: Rect, block: f32 },
     EffectBrush { points: Vec<(f32, f32)>, blur: bool, strength: f32 },
     Eraser { rect: Rect, fill: u32 },
+    /// An opaque mask over sensitive text: `kind` is what the text was taken for (none for one drawn by hand), and `off` leaves it out of the picture.
+    Mask { rect: Rect, kind: Option<Kind>, off: bool },
     /// `at` is the top-left corner of its box; `extent` is the box's laid-out size in physical
     /// pixels, padding included. `width` is the wrap width and `height` the box's height inside the
     /// padding (physical pixels; never less than the text's), none for a box fitting the text.
@@ -132,6 +138,7 @@ impl Mark {
             Tool::Blur => Mark::Blur { rect, radius: strength },
             Tool::Pixelate => Mark::Pixelate { rect, block: strength },
             Tool::Eraser => Mark::Eraser { rect, fill: 0 },
+            Tool::Redact => Mark::Mask { rect, kind: None, off: false },
             Tool::Text => Mark::Text {
                 at,
                 text: String::new(),
@@ -161,6 +168,7 @@ impl Mark {
             Mark::EffectBrush { blur: true, .. } => Tool::Blur,
             Mark::EffectBrush { .. } => Tool::Pixelate,
             Mark::Eraser { .. } => Tool::Eraser,
+            Mark::Mask { .. } => Tool::Redact,
             Mark::Text { .. } => Tool::Text,
             Mark::Step { .. } => Tool::Step,
             Mark::Cursor { .. } => Tool::Cursor,
@@ -173,6 +181,10 @@ impl Mark {
         matches!(self, Mark::Blur { .. } | Mark::Pixelate { .. } | Mark::EffectBrush { .. })
     }
 
+    pub(super) fn is_mask(&self) -> bool {
+        matches!(self, Mark::Mask { .. })
+    }
+
     pub(super) fn strength(&self) -> Option<f32> {
         match self {
             Mark::Stroke { width, .. } | Mark::Arrow { width, .. } | Mark::Rectangle { width, .. } => Some(*width),
@@ -180,7 +192,7 @@ impl Mark {
             Mark::Pixelate { block, .. } => Some(*block),
             Mark::EffectBrush { strength, .. } => Some(*strength),
             Mark::Text { size, .. } | Mark::Step { size, .. } | Mark::Cursor { size, .. } => Some(*size),
-            Mark::Eraser { .. } | Mark::Grab { .. } | Mark::Image { .. } => None,
+            Mark::Eraser { .. } | Mark::Mask { .. } | Mark::Grab { .. } | Mark::Image { .. } => None,
         }
     }
 
@@ -191,7 +203,7 @@ impl Mark {
             Mark::Pixelate { block, .. } => Some(block),
             Mark::EffectBrush { strength, .. } => Some(strength),
             Mark::Text { size, .. } | Mark::Step { size, .. } | Mark::Cursor { size, .. } => Some(size),
-            Mark::Eraser { .. } | Mark::Grab { .. } | Mark::Image { .. } => None,
+            Mark::Eraser { .. } | Mark::Mask { .. } | Mark::Grab { .. } | Mark::Image { .. } => None,
         }
     }
 
@@ -206,6 +218,7 @@ impl Mark {
             | Mark::Pixelate { .. }
             | Mark::EffectBrush { .. }
             | Mark::Eraser { .. }
+            | Mark::Mask { .. }
             | Mark::Cursor { .. }
             | Mark::Grab { .. }
             | Mark::Image { .. } => None,
@@ -223,6 +236,7 @@ impl Mark {
             | Mark::Pixelate { .. }
             | Mark::EffectBrush { .. }
             | Mark::Eraser { .. }
+            | Mark::Mask { .. }
             | Mark::Cursor { .. }
             | Mark::Grab { .. }
             | Mark::Image { .. } => None,
@@ -235,6 +249,7 @@ impl Mark {
             | Mark::Blur { rect, .. }
             | Mark::Pixelate { rect, .. }
             | Mark::Eraser { rect, .. }
+            | Mark::Mask { rect, .. }
             | Mark::Grab { rect, .. }
             | Mark::Image { rect, .. } => Some(rect),
             Mark::Stroke { .. } | Mark::EffectBrush { .. } | Mark::Arrow { .. } | Mark::Text { .. } | Mark::Step { .. } | Mark::Cursor { .. } => None,
@@ -250,7 +265,8 @@ impl Mark {
             Mark::Rectangle { rect, .. }
             | Mark::Blur { rect, .. }
             | Mark::Pixelate { rect, .. }
-            | Mark::Eraser { rect, .. } => rect.w >= MIN_SIDE && rect.h >= MIN_SIDE,
+            | Mark::Eraser { rect, .. }
+            | Mark::Mask { rect, .. } => rect.w >= MIN_SIDE && rect.h >= MIN_SIDE,
             Mark::Grab { src, .. } => src.w >= MIN_SIDE && src.h >= MIN_SIDE,
         }
     }
@@ -263,6 +279,7 @@ impl Mark {
             | Mark::Blur { rect, .. }
             | Mark::Pixelate { rect, .. }
             | Mark::Eraser { rect, .. }
+            | Mark::Mask { rect, .. }
             | Mark::Grab { rect, .. }
             | Mark::Image { rect, .. } => *rect,
             Mark::Text { at, extent, .. } => span(&[*at, (at.0 + extent.0.max(1.0), at.1 + extent.1)]),
@@ -297,6 +314,7 @@ impl Mark {
             Mark::Blur { .. }
             | Mark::Pixelate { .. }
             | Mark::Eraser { .. }
+            | Mark::Mask { .. }
             | Mark::Step { .. }
             | Mark::Cursor { .. }
             | Mark::Grab { .. }
@@ -318,6 +336,7 @@ impl Mark {
             | Mark::Blur { rect, .. }
             | Mark::Pixelate { rect, .. }
             | Mark::Eraser { rect, .. }
+            | Mark::Mask { rect, .. }
             | Mark::Grab { rect, .. }
             | Mark::Image { rect, .. } => *rect = rect.offset(dx, dy),
             Mark::Text { at, .. } | Mark::Cursor { at, .. } => shift(at),
@@ -381,6 +400,7 @@ impl Mark {
             Mark::Blur { rect, .. }
             | Mark::Pixelate { rect, .. }
             | Mark::Eraser { rect, .. }
+            | Mark::Mask { rect, .. }
             | Mark::Grab { rect, .. }
             | Mark::Image { rect, .. } => within(*rect, p, 0.0),
             Mark::Text { .. } | Mark::Cursor { .. } => within(self.bbox(), p, slop),
@@ -400,6 +420,7 @@ impl Mark {
             | Mark::Blur { rect, .. }
             | Mark::Pixelate { rect, .. }
             | Mark::Eraser { rect, .. }
+            | Mark::Mask { rect, .. }
             | Mark::Grab { rect, .. }
             | Mark::Image { rect, .. } => {
                 GRIPS.iter().map(|&e| (Grip::Edge(e), edge_point(*rect, e))).collect()
@@ -490,6 +511,13 @@ pub(super) fn draw_mark(
             let rgb = rgba((fill >> 16) as u8, (fill >> 8) as u8, *fill as u8, 1.0);
             c.fill(x, y, rect.w as f32, rect.h as f32, rgb);
         }
+        Mark::Mask { rect, off: false, .. } => {
+            let (x, y) = at((rect.x as f32, rect.y as f32));
+            let radius = (3.0 * scale).min(rect.w.min(rect.h) as f32 / 4.0);
+            c.round_rect(x, y, rect.w as f32, rect.h as f32, radius, MASK);
+            c.round_rect_outline([x + 0.5, y + 0.5, rect.w as f32 - 1.0, rect.h as f32 - 1.0], radius, 1.0, MASK_EDGE);
+        }
+        Mark::Mask { .. } => {}
         Mark::Text { at: corner, text, color, size, style, width, height, .. } => {
             fonts.draw(c, text, style, size * scale, (*width, *height), at(*corner), color.paint(), color.ink_on());
         }

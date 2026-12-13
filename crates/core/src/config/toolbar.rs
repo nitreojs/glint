@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer};
 
 /// The editor's tools by the names config.toml uses, in the default toolbar order.
-pub const TOOLS: [&str; 12] =
-    ["pen", "highlighter", "arrow", "rectangle", "blur", "pixelate", "eraser", "text", "step", "cursor", "grab", "clipboard"];
+pub const TOOLS: [&str; 13] =
+    ["pen", "highlighter", "arrow", "rectangle", "blur", "pixelate", "eraser", "text", "step", "cursor", "grab", "clipboard", "redact"];
 /// What config.toml writes for a separator.
 pub const SEPARATOR: &str = "|";
 /// Picks the region in draw-first shots, so no tool can have it.
@@ -30,6 +30,7 @@ const DEFAULT_KEYS: [Keys; TOOLS.len()] = [
     keys(Some(b'0'), b'M'),
     keys(None, b'G'),
     keys(None, b'V'),
+    keys(None, b'K'),
 ];
 
 /// A place on the toolbar: a tool (an index into [`TOOLS`]) or a separator.

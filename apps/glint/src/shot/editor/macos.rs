@@ -194,6 +194,7 @@ impl shell::Editor for Host {
             Input::Tick => self.editor.tick(),
         };
         self.update_recents();
+        self.editor.decline_redaction("reading text isn't available on macos yet");
         let close = match event {
             Event::Finish(out) => {
                 self.output = Some(out);
