@@ -45,6 +45,8 @@ pub enum Glyph {
     Screens,
     /// A screen on a stand: this one.
     Monitor,
+    /// A page with a chevron down its length: scrolling capture.
+    Scroll,
     /// A counter-clockwise arrow round a dot: save what was just on screen.
     Replay,
     /// Scissors.

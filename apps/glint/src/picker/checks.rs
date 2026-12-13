@@ -4,6 +4,7 @@
 
 use std::time::Instant;
 
+use glint_core::config::UiElements;
 use glint_core::geom::rect::Rect;
 use glint_media::rect::WinRect;
 use glint_shell::gfx::{Dib, Painter, rgba};
@@ -14,8 +15,8 @@ use windows::Win32::Graphics::Gdi::*;
 use super::aids::{self, Aids, Kit, Shown};
 use super::frozen::Frozen;
 use super::paint::{paint_pick, selection_damage};
-use super::pill::{Pill, render_pill};
-use super::{RING, rgn};
+use super::pill::{self, Pill, render_pill};
+use super::{Purpose, RING, rgn};
 
 const SCREEN: Rect = Rect { x: 0, y: 0, w: 3440, h: 1440 };
 const ON: Aids = Aids { crosshair: true, magnifier: true };
@@ -347,4 +348,12 @@ fn aids_frame_time() {
         s.paint(SCREEN, Some(window), Some(&label), &s.layout(aids, (905, 433), None));
         println!("{:<26} {:.3} ms", name("whole screen"), t0.elapsed().as_secs_f64() * 1000.0);
     }
+}
+
+#[test]
+fn a_scrolling_capture_pick_is_worded_like_a_capture_and_sized_freely() {
+    let hint = pill::hint_text(Purpose::Scroll, 2, UiElements::Shift);
+
+    assert!(hint.contains("Click to scroll what's highlighted"), "{hint}");
+    assert!(hint.contains("Shift for parts of apps") && hint.contains("Ctrl+A for all screens"));
 }

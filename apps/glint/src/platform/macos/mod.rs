@@ -316,6 +316,7 @@ impl App {
                     paused: match &self.state { State::Recording(recording) => Some(recording.paused), _ => None },
                     record_window: true,
                     trim: Some(history::last_recording().is_some()),
+                    scroll: false,
                     gallery: true,
                     recent: !recent.is_empty(),
                     update: false,
@@ -338,7 +339,7 @@ impl App {
                         Separator => Action::Separator,
                         Pause => Action::Pause,
                         Trim => Action::Trim,
-                        Update => return None,
+                        Scroll | Update => return None,
                     };
                     Some((action, item.label, item.enabled))
                 }).chain(cancel_upload));
@@ -464,7 +465,7 @@ impl App {
             EditOutput::Copy => ShotActions { copy: true, save: false },
             EditOutput::Save => ShotActions { copy: false, save: true },
             EditOutput::Upload => ShotActions { copy: false, save: false },
-            EditOutput::Pin => unreachable!(),
+            EditOutput::Pin | EditOutput::Scroll => unreachable!(),
         };
         let upload = |path, name, bytes| self.start_upload(Kind::Shot, path, Payload::bytes(name, bytes));
         let save = |bytes: &[u8], ext: &str| staged::save_shot(bytes, &self.cfg, output_dir(&self.cfg), subject, ext);

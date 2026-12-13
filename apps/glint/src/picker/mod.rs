@@ -98,11 +98,14 @@ pub(crate) enum Purpose {
     /// The picked region opens in the markup editor; `draw_first` opens the editor on the whole
     /// screen straight away (ShareX style), where a picked region is the finished shot.
     Shot { draw_first: bool },
+    /// The picked region is captured by scrolling it, with no editor in between.
+    Scroll,
 }
 
 pub(crate) enum Picked {
     Region(Selection),
     Shot(Shot),
+    Scroll(Selection),
 }
 
 /// What a pick takes (desktop coordinates): the rect, the parts of it kept for a multi-window
@@ -374,7 +377,7 @@ pub(crate) fn open(owner: HWND, msg: u32, outputs: Vec<Monitor>, purpose: Purpos
                 purpose,
                 fit: match purpose {
                     Purpose::Record { min } => Fit { min, even: true },
-                    Purpose::Shot { .. } => Fit::ANY,
+                    Purpose::Shot { .. } | Purpose::Scroll => Fit::ANY,
                 },
                 sel: None,
                 label: None,
@@ -929,7 +932,7 @@ impl State {
                 let fps = overlapped(desktop, &self.outputs).map(Monitor::native_fps).max().unwrap_or_default();
                 format!("{} × {}   ·   {} fps", target.w, target.h, fps)
             }
-            Purpose::Shot { .. } => format!("{} × {}", target.w, target.h),
+            Purpose::Shot { .. } | Purpose::Scroll => format!("{} × {}", target.w, target.h),
         };
         let same_text = self.label.as_ref().filter(|l| l.text == text);
         let (lw, lh) = match same_text {
@@ -975,6 +978,10 @@ impl State {
             Purpose::Record { .. } => {
                 let outputs = overlapped(rect, &self.outputs).cloned().collect();
                 Action::Finish(Some(Picked::Region(Selection { rect, outputs, source })))
+            }
+            Purpose::Scroll => {
+                let outputs = overlapped(rect, &self.outputs).cloned().collect();
+                Action::Finish(Some(Picked::Scroll(Selection { rect, outputs, source })))
             }
             Purpose::Shot { .. } => {
                 self.set_gliding(false);

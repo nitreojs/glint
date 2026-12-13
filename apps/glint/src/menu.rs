@@ -6,6 +6,7 @@ pub(crate) enum Command {
     Region,
     AllScreens,
     Monitor,
+    Scroll,
     Trim,
     Gallery,
     Recent,
@@ -30,6 +31,7 @@ pub(crate) struct MenuState {
     pub paused: Option<bool>,
     pub record_window: bool,
     pub trim: Option<bool>,
+    pub scroll: bool,
     pub gallery: bool,
     pub recent: bool,
     pub update: bool,
@@ -58,8 +60,11 @@ pub(crate) fn items(state: MenuState) -> Vec<Item> {
         item(Region, "screenshot", idle),
         item(AllScreens, "all screens", idle),
         item(Monitor, "this monitor", idle),
-        separator(),
     ]);
+    if state.scroll {
+        menu.push(item(Scroll, "scrolling screenshot…", idle));
+    }
+    menu.push(separator());
     if let Some(can_trim) = state.trim {
         menu.push(item(Trim, "trim last recording", can_trim));
     }
