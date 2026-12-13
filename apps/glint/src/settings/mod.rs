@@ -779,7 +779,7 @@ mod tests {
         Section::Toolbar.reset(&mut h.app.pages.cfg);
         h.settle();
         assert_eq!((tools(&h), h.app.pages.cfg.toolbar_keys), (default_slots(), ToolKeys::default()));
-        assert_eq!(h.tree.iter().filter(|(_, n)| n.role() == Role::ListItem).count(), 12, "the separator went with the reset");
+        assert_eq!(h.tree.iter().filter(|(_, n)| n.role() == Role::ListItem).count(), (0..glint_core::config::toolbar::TOOLS.len()).filter(|&i| glint_core::config::toolbar::offered(i)).count(), "the separator went with the reset");
     }
 
     #[test]
