@@ -8,6 +8,7 @@ use glint_core::geom::rect::Rect;
 use glint_core::history::{self, Entry, Kind};
 use glint_core::log::log;
 use glint_core::naming::Subject;
+use glint_core::qr::Found;
 use glint_core::record::pipeline::{Outcome, Recorder};
 use glint_core::update::notes_url;
 use glint_media::record::Params;
@@ -15,7 +16,7 @@ use glint_shell::identity::{front_window, identify};
 use glint_shell::instance::{self, Again};
 use glint_shell::start_menu::{self, Shortcut};
 use glint_shell::update::{self, Checked, Host, Updates};
-use glint_shell::{autostart, file_menu, files, window};
+use glint_shell::{autostart, file_menu, files, ocr, window};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
@@ -31,6 +32,7 @@ use crate::platform::paths::{migrate_output_dir, unique_path};
 use crate::platform::windows_backend::{CaptureError, CaptureStarted, WindowsCapture, WindowsRecorder, recording_params};
 use crate::session::{self, Command, Effect, RecordTarget};
 use crate::shot::editor::Output;
+use crate::shot::read::{self, Copied};
 use crate::shot::{self, Shot};
 use crate::upload::{self, Done};
 
@@ -55,10 +57,14 @@ const WM_APP_QUIT: u32 = WM_APP + 4;
 /// Posted by the indicator pill's buttons (see the handler for WPARAM values).
 const WM_APP_STOP: u32 = WM_APP + 5;
 const COUNTDOWN_TIMER_ID: usize = 7;
+/// Windows' language settings, where languages that text can be read in are added.
+const LANGUAGE_SETTINGS: &str = "ms-settings:regionlanguage";
 /// Runs the tray icon's single-click action once the double-click time has passed.
 const CLICK_TIMER_ID: usize = 8;
 /// A pinned screenshot's copy / save: a `Box<Shot>` in LPARAM.
 const WM_APP_PIN: u32 = WM_APP + 30;
+/// What reading a shot's text found: a `Box<Result<Found, ocr::Error>>` in LPARAM.
+const WM_APP_TEXT: u32 = WM_APP + 31;
 
 type State = session::State<HWND, Infallible, Countdown, Infallible, Recording, RecordingSize>;
 
@@ -430,6 +436,9 @@ impl App {
 
     /// Copies / saves / uploads `shot`; `subject` names its file when it isn't one app's window.
     fn finish_shot(&mut self, shot: Shot, subject: Subject) {
+        if shot.output == Output::Text {
+            return self.read_text(shot);
+        }
         if shot.output == Output::Pin {
             if let Err(e) = shot::pin::open(shot, self.hwnd, WM_APP_PIN, self.cfg.accent_rgb()) {
                 log(&format!("pin: {e}"));
@@ -458,6 +467,54 @@ impl App {
                 self.notify_done("Uploading screenshot…", &text, ClickTarget::None);
             }
             None => {}
+        }
+    }
+
+    /// Reads the text `shot` shows off the UI thread; [`App::on_read`] copies it.
+    fn read_text(&mut self, shot: Shot) {
+        let hwnd = self.hwnd.0 as isize;
+        let spawned = std::thread::Builder::new().name("glint-read".into()).spawn(move || {
+            let found = read::read(&shot.pixels, shot.w, shot.h);
+            unsafe {
+                let boxed = Box::into_raw(Box::new(found));
+                if PostMessageW(Some(HWND(hwnd as _)), WM_APP_TEXT, WPARAM(0), LPARAM(boxed as isize)).is_err() {
+                    drop(Box::from_raw(boxed));
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            self.notify("glint: can't read text", &e.to_string(), true, ClickTarget::None);
+        }
+    }
+
+    /// Copies what reading a shot found, and says what it was; nothing found leaves the clipboard
+    /// alone and says so.
+    fn on_read(&mut self, found: Result<Found, ocr::Error>) {
+        let found = match found {
+            Ok(found) => found,
+            Err(ocr::Error::NoLanguage) => {
+                let text = ocr::Error::NoLanguage.message();
+                return self.notify("glint: can't read text", &text, true, ClickTarget::Link(LANGUAGE_SETTINGS.into()));
+            }
+            Err(ocr::Error::Failed(why)) => {
+                log(&format!("copy text: {why}"));
+                return self.notify("glint: can't read text", &why, true, ClickTarget::Log);
+            }
+        };
+        match read::copy(found, Some(self.hwnd)) {
+            Ok(Copied::Text { text, lines, .. }) => {
+                let text = format!("{}\n{}, ready to paste", read::preview(&text, 60), read::lines(lines));
+                self.notify_done("Text copied", &text, ClickTarget::None);
+            }
+            Ok(Copied::Codes(codes)) => {
+                let title = if codes.len() == 1 { "QR code copied" } else { "QR codes copied" };
+                self.notify_done(title, &read::preview(&codes.join("  ·  "), 80), ClickTarget::None);
+            }
+            Ok(Copied::Nothing) => self.notify("No text found", "The clipboard wasn't changed.", false, ClickTarget::None),
+            Err(e) => {
+                log(&format!("copy text: {e}"));
+                self.notify("glint: couldn't copy the text", &e, true, ClickTarget::Log);
+            }
         }
     }
 
@@ -706,11 +763,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         // Results posted from the overlay / encoder thread own a Box in LPARAM. If the state
         // is busy (re-entrant dispatch), re-post instead of dropping the result.
-        WM_APP_SELECTION | WM_APP_DONE | WM_APP_PIN | upload::WM_UPLOADED | update::WM_UPDATE_DONE => {
+        WM_APP_SELECTION | WM_APP_DONE | WM_APP_PIN | WM_APP_TEXT | upload::WM_UPLOADED | update::WM_UPDATE_DONE => {
             let handled = with_app(|a| unsafe {
                 match msg {
                     WM_APP_SELECTION => a.on_selection(*Box::from_raw(lp.0 as *mut Option<Picked>)),
                     WM_APP_PIN => a.finish_shot(*Box::from_raw(lp.0 as *mut Shot), Subject::Region),
+                    WM_APP_TEXT => a.on_read(*Box::from_raw(lp.0 as *mut Result<Found, ocr::Error>)),
                     upload::WM_UPLOADED => a.on_uploaded(*Box::from_raw(lp.0 as *mut Done)),
                     update::WM_UPDATE_DONE => a.on_checked(*Box::from_raw(lp.0 as *mut Checked)),
                     _ => a.on_done(*Box::from_raw(lp.0 as *mut Result<Outcome, String>)),

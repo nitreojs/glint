@@ -1297,6 +1297,7 @@ impl Editor {
             Item::Undo => return self.undo(),
             Item::Redo => return self.redo(),
             Item::Copy => return Event::Finish(Output::Copy),
+            Item::CopyText => return Event::Finish(Output::Text),
             Item::Save => return Event::Finish(Output::Save),
             Item::Upload => return Event::Finish(Output::Upload),
             Item::Pin => return Event::Finish(Output::Pin),
@@ -1466,6 +1467,7 @@ impl Editor {
         match (vk, ctrl) {
             (VK_TAB, false) => self.summon(),
             (VK_RETURN | VK_SPACE, _) => Event::Finish(Output::Default),
+            (0x43, true) if shift && toolbar::READS_TEXT => Event::Finish(Output::Text),
             (0x43, true) => Event::Finish(Output::Copy),   // C
             (0x53, true) => Event::Finish(Output::Save),   // S
             (0x55, true) if texts => self.restyle(|s| s.underline = !s.underline),

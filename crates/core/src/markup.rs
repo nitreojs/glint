@@ -11,6 +11,8 @@ pub enum Output {
     Save,
     Upload,
     Pin,
+    /// Copy the text it shows, or what the QR codes it shows hold, instead of the picture.
+    Text,
 }
 
 use crate::geom::rect::Rect;

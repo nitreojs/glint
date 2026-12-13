@@ -286,6 +286,23 @@ fn ctrl_c_with_nothing_selected_still_copies_the_shot() {
 }
 
 #[test]
+fn copy_text_sits_beside_copy_and_takes_ctrl_shift_c() {
+    let (mut ed, _) = editor();
+    let outputs: Vec<Item> = ed.cells.iter().map(|(i, _)| *i).skip_while(|i| *i != Item::Copy).take(3).collect();
+    let (_, cell) = *ed.cells.iter().find(|(i, _)| *i == Item::CopyText).unwrap();
+
+    let shifted = ed.key(0x43, true, true);
+    let plain = ed.key(0x43, true, false);
+    ed.mouse_down((cell.x + cell.w / 2, cell.y + cell.h / 2), 0);
+    let clicked = ed.mouse_up((cell.x + cell.w / 2, cell.y + cell.h / 2));
+
+    assert_eq!(outputs, [Item::Copy, Item::CopyText, Item::Save]);
+    assert!(matches!(shifted, Event::Finish(Output::Text)));
+    assert!(matches!(plain, Event::Finish(Output::Copy)));
+    assert!(matches!(clicked, Event::Finish(Output::Text)));
+}
+
+#[test]
 fn mouse_selects_text_and_double_click_picks_a_word() {
     let (mut ed, _) = editor();
     ed.key(0x54, false, false);
@@ -627,6 +644,11 @@ fn review_shots() {
     ed.place_bar();
     let area = ed.bar.inflate(16);
     shoot(&mut ed, "toolbar-custom", Rect { h: area.h + 40, ..area });
+
+    let mut ed = new();
+    ed.hover = Some(Item::CopyText);
+    let area = ed.bar.inflate(16);
+    shoot(&mut ed, "toolbar-copy-text", Rect { h: area.h + 40, ..area });
 }
 
 #[test]

@@ -14,6 +14,11 @@ use super::native::{Canvas, Painter, rgba};
 
 pub(super) const BAR_BG: PaintColor = rgba(16, 16, 20, 0.92);
 pub(super) const WHITE: PaintColor = rgba(255, 255, 255, 0.96);
+/// Copying a shot's text needs a text recognizer, which only the Windows build has.
+pub(super) const READS_TEXT: bool = cfg!(windows);
+/// What sits between copy and done.
+const OUTPUTS: &[Item] =
+    if READS_TEXT { &[Item::CopyText, Item::Save, Item::Upload, Item::Pin] } else { &[Item::Save, Item::Upload, Item::Pin] };
 /// The toolbar the next editor opens with: what the settings say, or the default.
 static LAYOUT: Mutex<Option<(Vec<Slot>, ToolKeys)>> = Mutex::new(None);
 
@@ -33,7 +38,7 @@ impl Editor {
     /// Lays the toolbar out under the selection, or above it, or inside it when neither fits; with
     /// no selection, docked at the top of the monitor under the mouse, or summoned to the mouse.
     pub(super) fn place_bar(&mut self) {
-        let groups = groups(self.region, self.customs.len(), &self.slots, &[Item::Upload, Item::Pin]);
+        let groups = groups(self.region, self.customs.len(), &self.slots, OUTPUTS);
         let margin = self.px(10.0) as i32;
         let layout = toolbar::layout(&groups, self.scale);
         let (w, h) = layout.size;

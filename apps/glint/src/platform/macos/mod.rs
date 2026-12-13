@@ -458,13 +458,16 @@ impl App {
             image.pin(handle_pin);
             return Ok(());
         }
+        if matches!(mode, EditOutput::Text) {
+            return Err("copying text isn't available on macos yet".into());
+        }
         let uploading = matches!(mode, EditOutput::Upload) || matches!(mode, EditOutput::Default) && self.cfg.screenshot_upload;
         let actions = match mode {
             EditOutput::Default => ShotActions::from_settings(&self.cfg, uploading),
             EditOutput::Copy => ShotActions { copy: true, save: false },
             EditOutput::Save => ShotActions { copy: false, save: true },
             EditOutput::Upload => ShotActions { copy: false, save: false },
-            EditOutput::Pin => unreachable!(),
+            EditOutput::Pin | EditOutput::Text => unreachable!(),
         };
         let upload = |path, name, bytes| self.start_upload(Kind::Shot, path, Payload::bytes(name, bytes));
         let save = |bytes: &[u8], ext: &str| staged::save_shot(bytes, &self.cfg, output_dir(&self.cfg), subject, ext);

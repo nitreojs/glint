@@ -68,26 +68,38 @@ fn scan(levels: &[u8], w: usize, h: usize, scale: usize, invert: bool) -> Vec<Co
 /// Codes covering this much of a picture make it a picture of codes.
 const MOSTLY: f32 = 0.2;
 
-/// What reading `w`×`h` gives: its codes' contents when it's mostly codes or has no other text,
-/// otherwise its text.
+/// `codes` cover most of a `w`×`h` picture: reading its text can wait.
+pub fn mostly(codes: &[Code], (w, h): (u32, u32)) -> bool {
+    let covered: i64 = codes.iter().map(|c| c.rect.w as i64 * c.rect.h as i64).sum();
+
+    !codes.is_empty() && covered as f32 / (w as i64 * h as i64).max(1) as f32 >= MOSTLY
+}
+
+/// What reading a picture gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {
+    /// What its codes hold, top to bottom: it's mostly codes, or has no other text.
     Codes(Vec<String>),
-    Text(String),
+    /// Its text, and what the codes beside it hold.
+    Text { text: String, codes: Vec<String> },
     Nothing,
 }
 
+/// What a `w`×`h` picture with `codes` and `page` gives.
 pub fn found(codes: Vec<Code>, page: &Page, (w, h): (u32, u32)) -> Found {
-    let covered: i64 = codes.iter().map(|c| c.rect.w as i64 * c.rect.h as i64).sum();
-    let area = (w as i64 * h as i64).max(1);
     let outside = page.words().any(|word| {
         let r = word.rect;
         !word.text.trim().is_empty() && !codes.iter().any(|c| c.rect.inflate(8).contains(r.x + r.w / 2, r.y + r.h / 2))
     });
-    if !codes.is_empty() && (covered as f32 / area as f32 >= MOSTLY || !outside) {
-        return Found::Codes(codes.into_iter().map(|c| c.text).collect());
+    let held = || codes.iter().map(|c| c.text.clone()).collect();
+    if !codes.is_empty() && (mostly(&codes, (w, h)) || !outside) {
+        return Found::Codes(held());
     }
-    if page.is_empty() { Found::Nothing } else { Found::Text(page.text()) }
+    if page.is_empty() {
+        return Found::Nothing;
+    }
+
+    Found::Text { text: page.text(), codes: held() }
 }
 
 #[cfg(test)]

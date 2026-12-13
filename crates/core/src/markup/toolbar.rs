@@ -128,6 +128,8 @@ pub enum Item {
     Undo,
     Redo,
     Copy,
+    /// Copies the text the shot shows, or a QR code's contents.
+    CopyText,
     Save,
     Upload,
     Pin,
@@ -163,6 +165,7 @@ impl Item {
             Item::Undo => "undo  ·  Ctrl+Z",
             Item::Redo => "redo  ·  Ctrl+Y",
             Item::Copy => "copy  ·  Ctrl+C",
+            Item::CopyText => "copy text  ·  Ctrl+Shift+C",
             Item::Save => "save  ·  Ctrl+S",
             Item::Upload => "upload  ·  Ctrl+U",
             Item::Pin => "pin to screen",
@@ -185,8 +188,9 @@ impl Item {
 
 /// Toolbar groups, left to right; a separator goes between groups. `region`: canvas mode's region
 /// tool; `customs`: how many custom colours sit between the palette and the picker swatch;
-/// `slots`: the tools shown, with separators splitting them into groups of their own.
-pub fn groups(region: bool, customs: usize, slots: &[Slot], extra_output: &[Item]) -> Vec<Vec<Item>> {
+/// `slots`: the tools shown, with separators splitting them into groups of their own; `outputs`:
+/// what the platform offers between copy and done.
+pub fn groups(region: bool, customs: usize, slots: &[Slot], outputs: &[Item]) -> Vec<Vec<Item>> {
     let mut groups = if region { vec![vec![Item::Region]] } else { Vec::new() };
     for part in slots.split(|s| *s == Slot::Separator) {
         let tools = part.iter().filter_map(|s| match s {
@@ -196,8 +200,8 @@ pub fn groups(region: bool, customs: usize, slots: &[Slot], extra_output: &[Item
         groups.push(tools.collect());
     }
     groups.retain(|g| !g.is_empty());
-    let mut output = vec![Item::Copy, Item::Save];
-    output.extend_from_slice(extra_output);
+    let mut output = vec![Item::Copy];
+    output.extend_from_slice(outputs);
     output.extend([Item::Done, Item::Close]);
     let colours = (0..PALETTE.len()).map(Item::Color).chain((0..customs).map(Item::Custom)).chain([Item::Picker]);
     groups.extend([
@@ -408,6 +412,14 @@ pub fn draw_icon(c: &impl Painter, item: Item, (x, y): Point, s: f32, ink: Color
         Item::Copy => {
             c.rect_outline(x - 5.5 * s, y - 2.5 * s, 8.0 * s, 8.0 * s, 1.4 * s, ink);
             c.polyline(&[p(-2.5, -3.5), p(-2.5, -5.5), p(5.5, -5.5), p(5.5, 2.5), p(3.5, 2.5)], 1.4 * s, ink);
+        }
+        Item::CopyText => {
+            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                c.polyline(&[p(7.0 * dx, 3.5 * dy), p(7.0 * dx, 7.0 * dy), p(3.5 * dx, 7.0 * dy)], 1.4 * s, ink);
+            }
+            c.polyline(&[p(-3.5, -2.5), p(3.5, -2.5)], 1.5 * s, ink);
+            c.polyline(&[p(-3.5, 0.5), p(3.5, 0.5)], 1.5 * s, ink);
+            c.polyline(&[p(-3.5, 3.5), p(1.0, 3.5)], 1.5 * s, ink);
         }
         Item::Save => {
             c.polyline(&[p(0.0, -6.0), p(0.0, 2.5)], 1.6 * s, ink);

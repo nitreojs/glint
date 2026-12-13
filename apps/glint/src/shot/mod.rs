@@ -2,6 +2,8 @@ pub(crate) mod editor;
 #[cfg(windows)]
 pub(crate) mod pin;
 #[cfg(windows)]
+pub(crate) mod read;
+#[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub(crate) use windows::{Shot, deliver};

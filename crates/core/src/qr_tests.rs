@@ -132,7 +132,10 @@ fn a_picture_of_a_code_gives_its_contents_and_a_page_with_one_its_text() {
     assert_eq!(alone, Found::Codes(vec!["https://example.com".into()]));
     assert_eq!(captioned, Found::Codes(vec!["https://example.com".into()]), "most of it is the code");
     assert_eq!(inside, Found::Codes(vec!["https://example.com".into()]), "the only words are the code's");
-    assert_eq!(page, Found::Text("word word".into()));
-    assert_eq!(text, Found::Text("word".into()));
+    assert_eq!(page, Found::Text { text: "word word".into(), codes: vec!["https://example.com".into()] });
+    assert_eq!(text, Found::Text { text: "word".into(), codes: Vec::new() });
     assert_eq!(found(Vec::new(), &Page::default(), (200, 200)), Found::Nothing);
+    assert!(mostly(&[code(10, 10, 100)], (200, 200)));
+    assert!(!mostly(&[code(10, 10, 100)], (1600, 900)));
+    assert!(!mostly(&[], (200, 200)));
 }
