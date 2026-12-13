@@ -127,6 +127,9 @@ fn lookalikes_go_back_to_the_lines_script() {
     assert_eq!(latin.text(), "Send the invoice by Friday to");
     assert_eq!(russian.text(), "Настройки сохранены");
     assert_eq!(words.text(), "Открой Settings", "a mixed line keeps both");
+    let mut compounds = line(0, &["Telegram-канал", "and", "iOS-версия", "is", "here", "с", "Ьу", "Friday"]);
+    tidy(&mut compounds);
+    assert_eq!(compounds.text(), "Telegram-канал and iOS-версия is here с by Friday", "each run of letters keeps its script");
 }
 
 #[test]
@@ -138,6 +141,7 @@ fn lookalike_soup_reads_doubtful() {
     assert!(doubt(&soup) >= DOUBTFUL, "{}", doubt(&soup));
     assert!(doubt(&sentence) < 0.1, "{}", doubt(&sentence));
     assert_eq!(doubt(&version), 0.0);
+    assert_eq!(doubt(&line(0, &["it's", "don't"])), 0.0);
     assert!(doubtful(&Page { lines: vec![sentence.clone(), soup.clone()] }));
     assert!(!doubtful(&Page { lines: vec![sentence] }));
 }

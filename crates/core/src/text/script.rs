@@ -67,16 +67,50 @@ fn letters(text: &str, of: Script) -> usize {
     text.chars().filter(|c| script(*c) == Some(of)).count()
 }
 
-/// Puts look-alike letters back into the script around them: in a word mostly of one script, the
-/// other's look-alikes take this one's letters; in a line mostly Latin, a word made only of
-/// Cyrillic look-alikes is Latin.
+/// `run` (letters only) with the look-alikes of its fewer script in the other's letters, when
+/// they all have one: "invоice" with a Cyrillic о is Latin, "Telegram" and "канал" stay apart.
+fn mend(run: &str) -> Option<String> {
+    let (latin, cyrillic) = (letters(run, Script::Latin), letters(run, Script::Cyrillic));
+    if latin == 0 || cyrillic == 0 {
+        return None;
+    }
+    let (fewer, fix): (Script, fn(char) -> Option<char>) =
+        if latin >= cyrillic { (Script::Cyrillic, to_latin) } else { (Script::Latin, to_cyrillic) };
+    let strays = || run.chars().filter(move |c| script(*c) == Some(fewer));
+    if !strays().all(|c| fix(c).is_some()) {
+        return None;
+    }
+
+    Some(run.chars().map(|c| if script(c) == Some(fewer) { fix(c).unwrap_or(c) } else { c }).collect())
+}
+
+/// `text` with each run of letters [`mend`]ed.
+fn mend_runs(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut String| {
+        out.push_str(&mend(run).unwrap_or_else(|| run.clone()));
+        run.clear();
+    };
+    for c in text.chars() {
+        if c.is_alphabetic() {
+            run.push(c);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut run, &mut out);
+
+    out
+}
+
+/// Puts look-alike letters back into the script around them: a run of letters mostly of one
+/// script takes this one's letters for the other's look-alikes, and in a line mostly Latin a word
+/// of two or more letters made only of Cyrillic look-alikes is Latin.
 pub fn tidy(line: &mut Line) {
     for word in &mut line.words {
-        let (latin, cyrillic) = (letters(&word.text, Script::Latin), letters(&word.text, Script::Cyrillic));
-        if latin > 0 && cyrillic > 0 {
-            let fix: fn(char) -> Option<char> = if latin >= cyrillic { to_latin } else { to_cyrillic };
-            word.text = word.text.chars().map(|c| fix(c).unwrap_or(c)).collect();
-        }
+        word.text = mend_runs(&word.text);
     }
     let text: String = line.words.iter().map(|w| w.text.as_str()).collect();
     let (latin, cyrillic) = (letters(&text, Script::Latin), letters(&text, Script::Cyrillic));
@@ -84,22 +118,23 @@ pub fn tidy(line: &mut Line) {
         return;
     }
     for word in &mut line.words {
-        let cyrillic_only = letters(&word.text, Script::Cyrillic) > 0 && letters(&word.text, Script::Latin) == 0;
-        if cyrillic_only && word.text.chars().all(|c| script(c) != Some(Script::Cyrillic) || to_latin(c).is_some()) {
+        let cyrillic = letters(&word.text, Script::Cyrillic);
+        let only = cyrillic >= 2 && letters(&word.text, Script::Latin) == 0;
+        if only && word.text.chars().all(|c| script(c) != Some(Script::Cyrillic) || to_latin(c).is_some()) {
             word.text = word.text.chars().map(|c| to_latin(c).unwrap_or(c)).collect();
         }
     }
 }
 
 /// How unlikely `word` reads, 0 for not at all: letters of two scripts, a capital right after a
-/// small letter, digits or quotes inside a run of letters.
+/// small letter, digits or odd marks inside a run of letters (an apostrophe is English).
 fn word_doubt(word: &Word) -> f32 {
     let chars: Vec<char> = word.text.chars().collect();
     let has = |of: Script| chars.iter().any(|c| script(*c) == Some(of));
     let mut doubt = if has(Script::Latin) && has(Script::Cyrillic) { 1.0 } else { 0.0 };
     let flips = chars.windows(2).filter(|p| p[0].is_lowercase() && p[1].is_uppercase()).count();
     doubt += 0.5 * flips as f32;
-    let odd = |c: char| c.is_ascii_digit() || matches!(c, '\'' | '"' | '`' | '<' | '>' | ';' | '|' | '\u{2019}');
+    let odd = |c: char| c.is_ascii_digit() || matches!(c, '"' | '`' | '<' | '>' | ';' | '|');
     let inside = chars.windows(3).filter(|p| p[0].is_alphabetic() && odd(p[1]) && p[2].is_alphabetic()).count();
     doubt += 0.5 * inside as f32;
 
