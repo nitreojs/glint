@@ -99,7 +99,41 @@ pub(crate) fn save_shot(
     fs::write(&path, bytes).map_err(|error| format!("couldn't save: {}: {error}", path.display()))?;
     let size = bytes.len() as u64;
     remember(Kind::Shot, &path, size, subject.source(), None);
+    #[cfg(windows)]
+    find_text(&path, cfg);
     Ok((path, size))
+}
+
+/// Reads the text in the screenshot just saved into the index, in the background.
+#[cfg(windows)]
+fn find_text(path: &Path, cfg: &Config) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use glint_core::gallery::text::Store;
+    use glint_shell::indexing;
+    use glint_shell::ocr::Error;
+
+    static NO_LANGUAGE: AtomicBool = AtomicBool::new(false);
+
+    if !cfg.find_text || !indexing::indexable(path) {
+        return;
+    }
+    let path = path.to_path_buf();
+    let spawned = std::thread::Builder::new().name("find-text".into()).spawn(move || {
+        let wanted = || Config::load().is_ok_and(|cfg| cfg.find_text);
+        match indexing::index(&Store::glint(), &path, wanted) {
+            Ok(()) => {}
+            Err(Error::NoLanguage) => {
+                if !NO_LANGUAGE.swap(true, Ordering::Relaxed) {
+                    log(&format!("find text: {}", Error::NoLanguage.message()));
+                }
+            }
+            Err(error) => log(&format!("find text: {}: {}", path.display(), error.message())),
+        }
+    });
+    if let Err(error) = spawned {
+        log(&format!("find text: {error}"));
+    }
 }
 
 /// The capture's file name for the settings' pattern, without its folders.

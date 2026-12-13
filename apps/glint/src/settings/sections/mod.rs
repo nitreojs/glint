@@ -4,6 +4,8 @@ use glint_core::config::audio::{MAX_TRACKS, track_name};
 mod about;
 #[cfg(windows)]
 pub(super) mod audio;
+#[cfg(windows)]
+pub(super) mod found;
 pub(super) mod general;
 #[cfg(windows)]
 pub(super) mod output;
@@ -109,6 +111,7 @@ impl Section {
                     + n(a.screenshot_copy == b.screenshot_copy)
                     + n(a.screenshot_save == b.screenshot_save)
                     + n(a.screenshot_upload == b.screenshot_upload)
+                    + n(a.find_text == b.find_text)
             }
             Section::Toolbar => n(a.toolbar == b.toolbar) + n(a.toolbar_keys == b.toolbar_keys),
             Section::Uploads => {
@@ -179,6 +182,7 @@ impl Section {
                 cfg.screenshot_copy = d.screenshot_copy;
                 cfg.screenshot_save = d.screenshot_save;
                 cfg.screenshot_upload = d.screenshot_upload;
+                cfg.find_text = d.find_text;
             }
             Section::Toolbar => {
                 cfg.toolbar = d.toolbar;

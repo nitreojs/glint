@@ -66,6 +66,8 @@ pub struct Config {
     pub screenshot_copy: bool,
     pub screenshot_save: bool,
     pub screenshot_upload: bool,
+    /// The gallery reads the text in saved screenshots, on this pc, so search finds them by it.
+    pub find_text: bool,
     /// The screenshot editor's toolbar, left to right; tools left out are hidden.
     #[serde(deserialize_with = "toolbar::de_slots")]
     pub toolbar: Vec<Slot>,
@@ -253,6 +255,7 @@ impl Default for Config {
             screenshot_copy: true,
             screenshot_save: true,
             screenshot_upload: false,
+            find_text: true,
             toolbar: toolbar::default_slots(),
             toolbar_keys: ToolKeys::default(),
             upload_destination: "catbox".into(),
@@ -559,6 +562,11 @@ screenshot_copy = {screenshot_copy}
 screenshot_save = {screenshot_save}
 screenshot_upload = {screenshot_upload}
 
+# The gallery reads the text in saved screenshots (png and jpg), on this pc and in the
+# background, so searching finds a screenshot by what it shows. What it read is kept in
+# %LOCALAPPDATA%\glint\text.jsonl; turning this off deletes it.
+find_text = {find_text}
+
 # The editor's toolbar, left to right: pen, highlighter, arrow, rectangle, blur, pixelate, eraser,
 # text, step, cursor, grab, clipboard; "|" puts a separator between groups. Tools left out are
 # hidden and their keys do nothing.
@@ -628,6 +636,7 @@ update_notifications = {update_notifications}
             screenshot_copy = self.screenshot_copy,
             screenshot_save = self.screenshot_save,
             screenshot_upload = self.screenshot_upload,
+            find_text = self.find_text,
             toolbar = toolbar::render_slots(&self.toolbar),
             toolbar_keys = toolbar::render_keys(&self.toolbar_keys),
             upload_destination = q(&self.upload_destination),
@@ -736,6 +745,7 @@ mod tests {
             screenshot_copy: false,
             screenshot_save: true,
             screenshot_upload: true,
+            find_text: false,
             toolbar: vec![Slot::Tool(9), Slot::Tool(0), Slot::Separator, Slot::Tool(3), Slot::Tool(11)],
             toolbar_keys: {
                 let mut keys = ToolKeys::default();

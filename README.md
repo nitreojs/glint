@@ -124,10 +124,12 @@ previews are cached on your pc, not in the video
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/readme/head-gallery-light.png"><img src="docs/readme/head-gallery.png" alt="everything, findable" width="880"></picture>
 
 every shot and clip in one place\
-hover to play, search by app or game or day, drag straight into a chat
+hover to play, search by app or game or day, drag straight into a chat\
+search also finds screenshots by the words in them
 
 - under **filter → video edits**, pick **untrimmed** for originals or **trimmed** for exports
 - `shift+click` a video to open a separate editor without leaving the gallery
+- text in screenshots is read in the background on this pc with windows' own text recognition and kept in `%LOCALAPPDATA%\glint\text.jsonl`. turn it off or clear it under **settings → screenshots → find text**
 
 <img src="docs/readme/4-gallery.avif" alt="the gallery" width="880">
 

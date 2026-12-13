@@ -23,3 +23,13 @@ pub fn appdata() -> PathBuf {
     }
     std::env::temp_dir()
 }
+
+/// `%LOCALAPPDATA%\<app>` on Windows or `~/Library/Caches/<app>` on macOS, where an app keeps what
+/// can be made again.
+pub fn local_dir_for(app: &str) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    let base = std::env::home_dir().map(|home| home.join("Library/Caches"));
+    #[cfg(not(target_os = "macos"))]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    base.unwrap_or_else(std::env::temp_dir).join(app)
+}

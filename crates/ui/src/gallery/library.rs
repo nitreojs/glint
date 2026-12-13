@@ -5,11 +5,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicU8;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
 use glint_core::gallery::length::Lengths;
+use glint_core::gallery::text::Reads;
 use glint_core::config::{DEFAULT_ACCENT, parse_hex};
 use glint_core::gallery::source::AMBER;
 use glint_core::gallery::{self, Item, Kind, Maker, OnDisk, Shelf, Source, path_id};
@@ -21,6 +24,7 @@ use glint_core::record::mp4;
 use glint_shell::explorer::{documents, videos};
 
 use super::play;
+use super::texts::Texts;
 
 /// Past this many files the folder isn't only the app's: stop looking.
 const MOST: usize = 20_000;
@@ -36,26 +40,41 @@ pub(super) struct Loaded {
 
 pub(super) struct Library {
     rx: Receiver<Loaded>,
+    reads: Receiver<Arc<Reads>>,
     again: Sender<()>,
+    /// What the text index is used for; the window sets it.
+    pub finding: Arc<AtomicU8>,
 }
 
 impl Library {
     /// Starts reading at once for the gallery of `own` (whose captures are listed even before it
     /// made any), keeping lengths in the thumbnail cache `cache`; `ctx` is set once the window
-    /// exists, so it can be woken.
-    pub fn start(own: Maker, cache: PathBuf, ctx: std::sync::Arc<std::sync::OnceLock<egui::Context>>) -> Library {
+    /// exists, so it can be woken. The text index is read as `finding` says.
+    pub fn start(own: Maker, cache: PathBuf, ctx: Arc<std::sync::OnceLock<egui::Context>>, finding: Arc<AtomicU8>) -> Library {
+        let shared = finding.clone();
         let (tx, rx) = mpsc::channel();
+        let (reads_tx, reads) = mpsc::channel();
         let (again, asked) = mpsc::channel();
-        let spawned = std::thread::Builder::new().name("library".into()).spawn(move || watch(own, &cache, &tx, &asked, &ctx));
+        let spawned = std::thread::Builder::new().name("library".into()).spawn(move || watch(own, &cache, &tx, &reads_tx, &asked, &ctx, Texts::new(shared)));
         if let Err(e) = spawned {
             log(&format!("gallery: can't read the captures: {e}"));
         }
-        Library { rx, again }
+        Library { rx, reads, again, finding }
     }
 
     /// The newest list, if one came since the last call.
     pub fn poll(&self) -> Option<Loaded> {
         self.rx.try_iter().last()
+    }
+
+    /// The text index, if it changed since the last call.
+    pub fn poll_reads(&self) -> Option<Arc<Reads>> {
+        self.reads.try_iter().last()
+    }
+
+    /// Asks for a new list from another thread (what it deleted is gone).
+    pub fn asker(&self) -> Sender<()> {
+        self.again.clone()
     }
 
     /// Read everything again now (the window came back to the front).
@@ -102,7 +121,15 @@ fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-fn watch(own: Maker, cache: &Path, tx: &Sender<Loaded>, asked: &Receiver<()>, ctx: &std::sync::OnceLock<egui::Context>) {
+fn watch(
+    own: Maker,
+    cache: &Path,
+    tx: &Sender<Loaded>,
+    reads: &Sender<Arc<Reads>>,
+    asked: &Receiver<()>,
+    ctx: &std::sync::OnceLock<egui::Context>,
+    mut texts: Texts,
+) {
     let mut seen = None;
     let mut sources = Vec::new();
     let mut forced = true;
@@ -137,7 +164,14 @@ fn watch(own: Maker, cache: &Path, tx: &Sender<Loaded>, asked: &Receiver<()>, ct
                 lengths.measure(&mut items, &missing, |i| length(&i.path));
                 lengths.store(&items);
             }
+            texts.listed(&items);
             if tx.send(Loaded { items, accents, took }).is_err() {
+                return;
+            }
+            wake();
+        }
+        if let Some(found) = texts.poll() {
+            if reads.send(found).is_err() {
                 return;
             }
             wake();

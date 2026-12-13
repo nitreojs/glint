@@ -25,6 +25,8 @@ pub mod icon;
 #[cfg(windows)]
 pub mod identity;
 #[cfg(windows)]
+pub mod indexing;
+#[cfg(windows)]
 pub mod instance;
 pub mod log;
 #[cfg(windows)]
