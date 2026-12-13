@@ -52,6 +52,72 @@ fn pages_break_paragraphs_and_columns() {
 }
 
 #[test]
+fn cells_of_one_row_read_left_to_right() {
+    let page = Page {
+        lines: vec![
+            line(0, &["inbox"]),
+            Line { words: vec![word("invoice", 60, 30, 70, 14), word("from", 136, 30, 40, 14)] },
+            Line { words: vec![word("001", 10, 32, 30, 12)] },
+            Line { words: vec![word("invoice", 60, 53, 70, 14), word("again", 136, 53, 50, 14)] },
+            Line { words: vec![word("002", 10, 55, 30, 12)] },
+        ],
+    };
+
+    let text = page.text();
+
+    assert_eq!(text, "inbox\n\n001 invoice from\n002 invoice again");
+    assert_eq!(page.rows().len(), 3);
+}
+
+#[test]
+fn halves_of_repeated_lines_read_down_one_side_then_the_other_join_up() {
+    let page = Page {
+        lines: vec![
+            Line { words: vec![word("same", 10, 0, 40, 14), word("row,", 56, 0, 40, 14)] },
+            Line { words: vec![word("same", 10, 20, 40, 14), word("row,", 56, 20, 40, 14)] },
+            Line { words: vec![word("again", 102, 0, 50, 14)] },
+            Line { words: vec![word("again", 102, 20, 50, 14)] },
+        ],
+    };
+
+    let text = page.text();
+
+    assert_eq!(text, "same row, again\nsame row, again");
+}
+
+#[test]
+fn columns_side_by_side_stay_apart() {
+    let page = Page {
+        lines: vec![
+            line(0, &["left", "one"]),
+            line(18, &["left", "two"]),
+            Line { words: vec![word("right", 400, 0, 50, 14), word("one", 456, 0, 30, 14)] },
+            Line { words: vec![word("right", 400, 18, 50, 14), word("two", 456, 18, 30, 14)] },
+        ],
+    };
+
+    let text = page.text();
+
+    assert_eq!(text, "left one\nleft two\n\nright one\nright two");
+}
+
+#[test]
+fn columns_with_a_narrow_gutter_stay_apart() {
+    let page = Page {
+        lines: vec![
+            Line { words: vec![word("left", 10, 0, 40, 14), word("one", 56, 0, 30, 14)] },
+            Line { words: vec![word("left", 10, 18, 40, 14), word("two", 56, 18, 30, 14)] },
+            Line { words: vec![word("right", 104, 0, 50, 14), word("one", 160, 0, 30, 14)] },
+            Line { words: vec![word("right", 104, 18, 50, 14), word("two", 160, 18, 30, 14)] },
+        ],
+    };
+
+    let text = page.text();
+
+    assert_eq!(text, "left one\nleft two\n\nright one\nright two");
+}
+
+#[test]
 fn small_pictures_are_read_enlarged_in_one_pass() {
     let plan = passes(1200, 800, 10_000);
 

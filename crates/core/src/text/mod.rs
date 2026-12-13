@@ -29,6 +29,8 @@ pub struct Page {
 /// A gap between words this many times the line's height or wider reads as a tab: columns of a
 /// table, not words of a sentence.
 const TAB_GAP: f32 = 2.5;
+/// A gap between words this many times the line's height or narrower is a space within a line.
+const WORD_GAP: f32 = 0.8;
 /// A gap between lines this many times their height or taller starts a new paragraph.
 const PARAGRAPH_GAP: f32 = 0.8;
 
@@ -88,11 +90,36 @@ impl Page {
         self.lines.iter().flat_map(|l| &l.words)
     }
 
-    /// The page as plain text: a line per line, an empty line between paragraphs and columns.
+    /// Its lines, with pieces of one row joined left to right: engines read a table's cells, a
+    /// list's numbers and items, or the halves of lines repeated down a page as lines of their
+    /// own. A line joins the row just before it when it sits beside it, and an earlier row only
+    /// when a word space parts them, so columns of text keep their reading order.
+    pub fn rows(&self) -> Vec<Line> {
+        let mut rows: Vec<Line> = Vec::new();
+        for line in self.lines.iter().filter(|l| !l.words.is_empty()) {
+            let r = line.rect();
+            let joins = match rows.last() {
+                Some(row) if beside(row.rect(), r) => Some(rows.len() - 1),
+                _ => rows.iter().rposition(|row| beside(row.rect(), r) && spaced(row, line)),
+            };
+            match joins {
+                Some(i) => {
+                    rows[i].words.extend(line.words.iter().cloned());
+                    rows[i].words.sort_by_key(|w| w.rect.x);
+                }
+                None => rows.push(line.clone()),
+            }
+        }
+
+        rows
+    }
+
+    /// The page as plain text: a row per line, an empty line between paragraphs and columns.
     pub fn text(&self) -> String {
+        let rows = self.rows();
         let mut out = String::new();
         let mut last: Option<&Line> = None;
-        for line in self.lines.iter().filter(|l| !l.words.is_empty()) {
+        for line in &rows {
             if let Some(before) = last {
                 let (a, b) = (before.rect(), line.rect());
                 let height = before.height().max(line.height()).max(1) as f32;
@@ -106,6 +133,22 @@ impl Page {
 
         out
     }
+}
+
+/// `a` and `b` are parted by no more than a space between words.
+fn spaced(a: &Line, b: &Line) -> bool {
+    let (ra, rb) = (a.rect(), b.rect());
+    let gap = (rb.x - ra.right()).max(ra.x - rb.right()) as f32;
+
+    gap <= WORD_GAP * a.height().min(b.height()).max(1) as f32
+}
+
+/// `b` sits on `a`'s row, left or right of it: their heights mostly overlap, their widths don't.
+fn beside(a: Rect, b: Rect) -> bool {
+    let shared = a.bottom().min(b.bottom()) - a.y.max(b.y);
+    let apart = b.x >= a.right() || b.right() <= a.x;
+
+    apart && 2 * shared >= a.h.min(b.h)
 }
 
 /// One run of an engine over part of a picture: `crop` of it, enlarged `scale` times.
