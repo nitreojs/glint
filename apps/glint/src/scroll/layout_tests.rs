@@ -22,7 +22,7 @@ fn the_pill_speaks_in_lowercase_and_flags_trouble() {
     assert_eq!(say(Status::Limit, 30_000).0, "that's the limit · 30 000 px");
     assert_eq!(say(Status::Lost, 1).1, Tone::Amber);
     assert_eq!(say(Status::Unsupported, 1).1, Tone::Amber);
-    for status in [Status::Waiting, Status::Manual, Status::Auto, Status::End, Status::Lost, Status::Gone, Status::Unsupported, Status::Limit] {
+    for status in [Status::Waiting, Status::Manual, Status::Auto, Status::End, Status::Lost, Status::Gone, Status::Unsupported, Status::Limit, Status::Broken] {
         let text = say(status, 7).0;
         assert_eq!(text, text.to_lowercase());
     }

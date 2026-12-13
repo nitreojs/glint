@@ -138,7 +138,9 @@ impl Pill {
         if exclude {
             exclude_from_capture(hwnd);
         }
-        let rt = painter.window_target(hwnd, w, h)?;
+        let rt = painter.window_target(hwnd, w, h).inspect_err(|_| unsafe {
+            let _ = DestroyWindow(hwnd);
+        })?;
         PILL.with(|p| {
             *p.borrow_mut() = Some(PillState {
                 owner,
@@ -412,7 +414,13 @@ pub(super) fn reserved(painter: &Painter) -> Result<(i32, i32), String> {
         say(super::layout::Status::Manual, 88_888).0,
         say(super::layout::Status::Lost, 0).0,
         say(super::layout::Status::Gone, 88_888).0,
+        say(super::layout::Status::Unsupported, 88_888).0,
+        say(super::layout::Status::Broken, 88_888).0,
     ];
     let (w, h) = texts.iter().map(|t| size_for(painter, &font, t)).fold((0, 0), |(w, h), s| (w.max(s.0), h.max(s.1)));
     Ok((w, h))
 }
+
+#[cfg(test)]
+#[path = "pill_tests.rs"]
+mod tests;

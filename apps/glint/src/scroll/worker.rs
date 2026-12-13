@@ -1,6 +1,7 @@
 //! The capture loop: grabs the region on a timer, waits for it to settle, stitches, and in
 //! automatic mode scrolls the target and sizes the next step. Runs on a thread of its own.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,18 +15,18 @@ use glint_shell::gfx::Dib;
 
 use super::layout::Status;
 use super::target::Target;
-use crate::platform::capture;
+use crate::platform::capture::grab_still;
 
 const TICK: Duration = Duration::from_millis(33);
-/// After a wheel message, a frame that hasn't changed yet is not an answer.
-const MIN_WAIT_MS: u64 = 140;
 pub(super) const MAX_ROWS: usize = 30_000;
-const MAX_PIXELS: usize = 120_000_000;
+const MAX_PIXELS: usize = 60_000_000;
 
 #[derive(Default)]
 pub(super) struct Control {
     pub stop: AtomicBool,
     pub auto: AtomicBool,
+    /// The loop panicked: what was stitched may be unsound.
+    pub broken: AtomicBool,
 }
 
 pub(super) struct Shared {
@@ -52,13 +53,22 @@ pub(super) fn spawn(
     control: Arc<Control>,
     shared: Arc<Mutex<Shared>>,
 ) -> std::thread::JoinHandle<Stitcher> {
-    std::thread::spawn(move || run(region, &monitors, &control, &shared))
+    std::thread::spawn(move || {
+        let (w, h) = (region.w as usize, region.h as usize);
+        let mut stitcher = Stitcher::new(w, h, limit(w));
+        let ran = catch_unwind(AssertUnwindSafe(|| run(region, &monitors, &control, &shared, &mut stitcher)));
+        if ran.is_err() {
+            control.broken.store(true, Ordering::Relaxed);
+            set_status(&shared, Status::Broken);
+        }
+        stitcher
+    })
 }
 
-fn run(region: Rect, monitors: &[Rect], control: &Control, shared: &Mutex<Shared>) -> Stitcher {
-    let (w, h) = (region.w as usize, region.h as usize);
-    let mut stitcher = Stitcher::new(w, h, limit(w));
-    let Ok(mut dib) = Dib::new(region.w, region.h) else { return stitcher };
+fn run(region: Rect, monitors: &[Rect], control: &Control, shared: &Mutex<Shared>, stitcher: &mut Stitcher) {
+    let w = region.w as usize;
+    let Ok(mut dib) = Dib::new(region.w, region.h) else { return };
+    let mut mine = Thumb::new(w, shared.lock().map_or(1, |s| s.thumb.width()));
     let mut settle = Settle::new(w);
     let mut phase = Phase::Manual;
     let started = Instant::now();
@@ -66,15 +76,15 @@ fn run(region: Rect, monitors: &[Rect], control: &Control, shared: &Mutex<Shared
     while !control.stop.load(Ordering::Relaxed) {
         let tick = Instant::now();
         let now = started.elapsed().as_millis() as u64;
-        if capture::grab(&mut dib, region, monitors).is_ok() {
+        if grab_still(&mut dib, region, monitors).is_ok() {
             let wants_auto = control.auto.load(Ordering::Relaxed);
             let verdict = settle.feed(dib.pixels(), now);
             phase = match phase {
-                Phase::Manual if wants_auto && !stitcher.is_empty() => begin_auto(centre, &stitcher, &mut settle, now, control, shared),
+                Phase::Manual if wants_auto && !stitcher.is_empty() => begin_auto(centre, &mut settle, now, control, shared),
                 Phase::Manual => {
                     if verdict == Verdict::Settled {
                         let outcome = stitcher.push(dib.pixels(), None);
-                        publish(&stitcher, shared, manual_status(outcome, shared));
+                        publish(stitcher, &mut mine, shared, manual_status(outcome, shared));
                     }
                     Phase::Manual
                 }
@@ -90,14 +100,14 @@ fn run(region: Rect, monitors: &[Rect], control: &Control, shared: &Mutex<Shared
                         Phase::Manual
                     } else if verdict != Verdict::Settled {
                         Phase::Auto { target, steps, sent_at }
-                    } else if now.saturating_sub(sent_at) < MIN_WAIT_MS {
+                    } else if now.saturating_sub(sent_at) < steps.grace_ms() {
                         settle.rearm(now);
                         Phase::Auto { target, steps, sent_at }
                     } else {
                         let outcome = stitcher.push(dib.pixels(), steps.expected());
-                        match steps.settled(outcome) {
+                        match steps.settled(outcome, stitcher.band().len()) {
                             Step::Wheel(notches) => {
-                                publish(&stitcher, shared, Status::Auto);
+                                publish(stitcher, &mut mine, shared, Status::Auto);
                                 target.wheel(notches);
                                 sent_at = now;
                                 settle.rearm(now);
@@ -111,7 +121,7 @@ fn run(region: Rect, monitors: &[Rect], control: &Control, shared: &Mutex<Shared
                                     Step::Limit => Status::Limit,
                                     _ => Status::Lost,
                                 };
-                                publish(&stitcher, shared, status);
+                                publish(stitcher, &mut mine, shared, status);
                                 settle.rearm(now);
                                 Phase::Manual
                             }
@@ -124,16 +134,19 @@ fn run(region: Rect, monitors: &[Rect], control: &Control, shared: &Mutex<Shared
             std::thread::sleep(rest);
         }
     }
-    stitcher
+    if grab_still(&mut dib, region, monitors).is_ok() && !stitcher.is_empty() {
+        let outcome = stitcher.push(dib.pixels(), None);
+        publish(stitcher, &mut mine, shared, manual_status(outcome, shared));
+    }
 }
 
-fn begin_auto(centre: (i32, i32), stitcher: &Stitcher, settle: &mut Settle, now: u64, control: &Control, shared: &Mutex<Shared>) -> Phase {
+fn begin_auto(centre: (i32, i32), settle: &mut Settle, now: u64, control: &Control, shared: &Mutex<Shared>) -> Phase {
     let Some(target) = Target::aim(centre) else {
         control.auto.store(false, Ordering::Relaxed);
         set_status(shared, Status::Gone);
         return Phase::Manual;
     };
-    let mut steps = Auto::new(stitcher.band().len());
+    let mut steps = Auto::new();
     if let Step::Wheel(notches) = steps.first() {
         target.wheel(notches);
     }
@@ -160,9 +173,10 @@ fn set_status(shared: &Mutex<Shared>, status: Status) {
     }
 }
 
-fn publish(stitcher: &Stitcher, shared: &Mutex<Shared>, status: Status) {
+fn publish(stitcher: &mut Stitcher, mine: &mut Thumb, shared: &Mutex<Shared>, status: Status) {
+    mine.update(stitcher);
     if let Ok(mut s) = shared.lock() {
-        s.thumb.update(stitcher);
+        mine.mirror(&mut s.thumb);
         s.rows = stitcher.height();
         s.seams = stitcher.seams().to_vec();
         s.status = status;

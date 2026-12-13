@@ -344,6 +344,9 @@ fn manual_and_automatic_scrolling_stitch_the_document() {
     let said = pump_until(10_000, || rows(&session).0 == Status::Unsupported);
     assert!(said, "a window that ignores the wheel is reported: {:?}", rows(&session));
     pump(300);
+    for (class, pill) in find_windows() {
+        assert!(class != "glint_scroll_pill" || pill.intersect(&region).is_none(), "the widest message stays clear of the region: {pill:?}");
+    }
     shoot(&out, "unsupported");
     drop(session);
 
