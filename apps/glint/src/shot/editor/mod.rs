@@ -53,6 +53,8 @@ pub(crate) mod macos;
 mod palette;
 mod paste;
 mod redact;
+#[cfg(all(test, windows))]
+mod redact_checks;
 mod render;
 #[cfg(windows)]
 pub(crate) use render::DIM;
