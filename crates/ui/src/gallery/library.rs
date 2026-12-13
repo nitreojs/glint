@@ -6,13 +6,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicU8;
+use std::sync::atomic::{AtomicU64, AtomicU8};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
 use glint_core::gallery::length::Lengths;
-use glint_core::gallery::text::Reads;
 use glint_core::config::{DEFAULT_ACCENT, parse_hex};
 use glint_core::gallery::source::AMBER;
 use glint_core::gallery::{self, Item, Kind, Maker, OnDisk, Shelf, Source, path_id};
@@ -24,7 +23,7 @@ use glint_core::record::mp4;
 use glint_shell::explorer::{documents, videos};
 
 use super::play;
-use super::texts::Texts;
+use super::texts::{Found, Texts};
 
 /// Past this many files the folder isn't only the app's: stop looking.
 const MOST: usize = 20_000;
@@ -40,10 +39,12 @@ pub(super) struct Loaded {
 
 pub(super) struct Library {
     rx: Receiver<Loaded>,
-    reads: Receiver<Arc<Reads>>,
+    reads: Receiver<Found>,
     again: Sender<()>,
     /// What the text index is used for; the window sets it.
     pub finding: Arc<AtomicU8>,
+    /// Bytes the window's own reading added to the text index.
+    pub appended: Arc<AtomicU64>,
 }
 
 impl Library {
@@ -51,15 +52,16 @@ impl Library {
     /// made any), keeping lengths in the thumbnail cache `cache`; `ctx` is set once the window
     /// exists, so it can be woken. The text index is read as `finding` says.
     pub fn start(own: Maker, cache: PathBuf, ctx: Arc<std::sync::OnceLock<egui::Context>>, finding: Arc<AtomicU8>) -> Library {
-        let shared = finding.clone();
+        let appended = Arc::new(AtomicU64::new(0));
+        let texts = Texts::new(finding.clone(), appended.clone());
         let (tx, rx) = mpsc::channel();
         let (reads_tx, reads) = mpsc::channel();
         let (again, asked) = mpsc::channel();
-        let spawned = std::thread::Builder::new().name("library".into()).spawn(move || watch(own, &cache, &tx, &reads_tx, &asked, &ctx, Texts::new(shared)));
+        let spawned = std::thread::Builder::new().name("library".into()).spawn(move || watch(own, &cache, &tx, &reads_tx, &asked, &ctx, texts));
         if let Err(e) = spawned {
             log(&format!("gallery: can't read the captures: {e}"));
         }
-        Library { rx, reads, again, finding }
+        Library { rx, reads, again, finding, appended }
     }
 
     /// The newest list, if one came since the last call.
@@ -68,7 +70,7 @@ impl Library {
     }
 
     /// The text index, if it changed since the last call.
-    pub fn poll_reads(&self) -> Option<Arc<Reads>> {
+    pub fn poll_reads(&self) -> Option<Found> {
         self.reads.try_iter().last()
     }
 
@@ -125,7 +127,7 @@ fn watch(
     own: Maker,
     cache: &Path,
     tx: &Sender<Loaded>,
-    reads: &Sender<Arc<Reads>>,
+    reads: &Sender<Found>,
     asked: &Receiver<()>,
     ctx: &std::sync::OnceLock<egui::Context>,
     mut texts: Texts,

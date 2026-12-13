@@ -1,28 +1,57 @@
 //! The text read in saved screenshots, so the gallery's search finds a picture by what it shows.
-//! One line a picture in `text.jsonl` (its path's id, the thumbnail cache's key of its size and
-//! last write, and its text), appended by whichever process read it; the last line for a path
-//! wins, and a line whose key isn't the file's any more says nothing. [`Store::compact`] drops
-//! what's superseded, changed or gone, through a temporary file and a rename.
+//! One line a picture in `text.jsonl` (its path's id, a key of its size and last write, the path
+//! and its text), appended by whichever process read it under a lock file; the last line for a
+//! path wins, and a line whose key isn't the file's any more says nothing. [`Store::compact`]
+//! drops what's superseded, changed or gone, through a temporary file and a rename.
 
 use std::collections::HashMap;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
+use super::{fnv, normalized};
+use crate::config::Config;
 use crate::log::log;
 use crate::paths::local_dir_for;
 
 pub const FILE: &str = "text.jsonl";
 /// The most characters kept of one picture's text.
 const MOST: usize = 20_000;
+/// Words shorter than this are matched as typed, never allowing for look-alikes.
+const FOLDED_FROM: usize = 3;
 
 #[derive(Serialize, Deserialize)]
 struct Line {
     id: u64,
     key: u64,
+    #[serde(default)]
+    path: String,
     text: String,
+}
+
+/// What a picture's file is, for the index: its path, size and last write in nanoseconds, so a
+/// changed file is read again.
+pub fn key(path: &Path, size: u64, modified: u64) -> u64 {
+    fnv(normalized(path).into_bytes().into_iter().chain(size.to_le_bytes()).chain(modified.to_le_bytes()))
+}
+
+/// Whether finding text is on in glint's settings (it is until they say otherwise).
+pub fn enabled() -> bool {
+    #[derive(Deserialize)]
+    #[serde(default)]
+    struct Switch {
+        find_text: bool,
+    }
+    impl Default for Switch {
+        fn default() -> Switch {
+            Switch { find_text: true }
+        }
+    }
+    let text = std::fs::read_to_string(Config::path()).unwrap_or_default();
+    toml::from_str::<Switch>(&text).unwrap_or_default().find_text
 }
 
 /// Recognized `raw` text as it's kept: lowercase, every run of white space (line breaks too) one
@@ -60,54 +89,115 @@ pub fn fold(text: &str) -> String {
         .collect()
 }
 
+/// A word of the search: as typed, and with its look-alikes folded when it has letters and enough
+/// of them that folding can't make `10` match `lo`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Needle {
+    word: String,
+    folded: Option<String>,
+}
+
+impl Needle {
+    pub fn new(word: &str) -> Needle {
+        let foldable = word.chars().count() >= FOLDED_FROM && word.chars().any(char::is_alphabetic);
+        Needle { folded: foldable.then(|| fold(word)), word: word.to_string() }
+    }
+
+    pub fn all(words: &[String]) -> Vec<Needle> {
+        words.iter().map(|w| Needle::new(w)).collect()
+    }
+
+    pub fn word(&self) -> &str {
+        &self.word
+    }
+}
+
 /// What was read in one picture.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Text {
     plain: String,
-    folded: String,
+    folded: OnceLock<String>,
 }
 
 impl Text {
     /// `kept` is text as [`clean`] makes it.
     pub fn new(kept: String) -> Text {
-        Text { folded: fold(&kept), plain: kept }
+        Text { plain: kept, folded: OnceLock::new() }
     }
 
     pub fn is_empty(&self) -> bool {
         self.plain.is_empty()
     }
 
-    /// The picture shows `word` (lowercase), allowing for what recognition mixes up.
-    pub fn has(&self, word: &str) -> bool {
-        self.folded.contains(&fold(word))
+    /// The picture shows `needle`.
+    pub fn has(&self, needle: &Needle) -> bool {
+        self.find(needle).is_some()
     }
 
-    /// `width` characters of the text around the first of `words` it shows, with `…` where it's cut.
-    pub fn excerpt(&self, words: &[String], width: usize) -> Option<String> {
-        let (at, len) = words
-            .iter()
-            .filter_map(|w| {
-                let w = fold(w);
-                let byte = self.folded.find(&w)?;
-                Some((self.folded[..byte].chars().count(), w.chars().count()))
-            })
-            .min()?;
+    /// Where in characters the picture first shows `needle`, and how long it is.
+    fn find(&self, needle: &Needle) -> Option<(usize, usize)> {
+        let (text, word) = match &needle.folded {
+            Some(folded) => (self.folded.get_or_init(|| fold(&self.plain)).as_str(), folded.as_str()),
+            None => (self.plain.as_str(), needle.word.as_str()),
+        };
+        let byte = text.find(word)?;
+        Some((text[..byte].chars().count(), word.chars().count()))
+    }
+
+    /// About `width` characters of the text around the first of `needles` it shows.
+    pub fn excerpt(&self, needles: &[Needle], width: usize) -> Option<Excerpt> {
+        let (at, len) = needles.iter().filter_map(|n| self.find(n)).min()?;
         let total = self.plain.chars().count();
         let from = (at + len / 2).saturating_sub(width / 2).min(total.saturating_sub(width));
         let to = (from + width).min(total);
-        let piece: String = self.plain.chars().skip(from).take(to - from).collect();
-        let lead = if from > 0 { "…" } else { "" };
-        let tail = if to < total { "…" } else { "" };
-        Some(format!("{lead}{piece}{tail}"))
+        let part = |a: usize, b: usize| self.plain.chars().skip(a).take(b - a).collect::<String>();
+        Some(Excerpt {
+            before: part(from, at),
+            hit: part(at, (at + len).min(to)),
+            after: part((at + len).min(to), to),
+            cut_before: from > 0,
+            cut_after: to < total,
+        })
     }
 }
 
-/// Every picture's text as the index holds it, by [`Item::id`].
+/// A piece of a picture's text with the match marked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Excerpt {
+    pub before: String,
+    pub hit: String,
+    pub after: String,
+    pub cut_before: bool,
+    pub cut_after: bool,
+}
+
+impl Excerpt {
+    /// The same, cut down to about `width` characters around the match.
+    pub fn fit(&self, width: usize) -> Excerpt {
+        let budget = width.saturating_sub(self.hit.chars().count());
+        let (before, after) = (self.before.chars().count(), self.after.chars().count());
+        let side = budget / 2;
+        let take_before = before.min(side.max(budget.saturating_sub(after)));
+        let take_after = after.min(budget - take_before);
+        Excerpt {
+            before: self.before.chars().skip(before - take_before).collect(),
+            hit: self.hit.clone(),
+            after: self.after.chars().take(take_after).collect(),
+            cut_before: self.cut_before || take_before < before,
+            cut_after: self.cut_after || take_after < after,
+        }
+    }
+
+    pub fn text(&self) -> String {
+        let (lead, tail) = (if self.cut_before { "…" } else { "" }, if self.cut_after { "…" } else { "" });
+        format!("{lead}{}{}{}{tail}", self.before, self.hit, self.after)
+    }
+}
+
+/// Every picture's text as the index holds it, by [`Item::id`](super::Item::id).
 #[derive(Clone, Debug, Default)]
 pub struct Reads {
     by_id: HashMap<u64, (u64, Arc<Text>)>,
-    lines: usize,
-    bytes: u64,
 }
 
 impl Reads {
@@ -127,17 +217,6 @@ impl Reads {
 
     pub fn insert(&mut self, id: u64, key: u64, text: Arc<Text>) {
         self.by_id.insert(id, (key, text));
-    }
-
-    /// The lines kept (`live` maps ids to their files' keys), or `None` if they're all in use.
-    fn kept(&self, live: &HashMap<u64, u64>) -> Option<Vec<Line>> {
-        let kept: Vec<Line> = self
-            .by_id
-            .iter()
-            .filter(|(id, (key, _))| live.get(id) == Some(key))
-            .map(|(&id, (key, text))| Line { id, key: *key, text: text.plain.clone() })
-            .collect();
-        (kept.len() != self.lines).then_some(kept)
     }
 }
 
@@ -161,57 +240,131 @@ impl Store {
         &self.file
     }
 
-    /// Adds what was read in the picture `id`, whose file has `key`.
-    pub fn append(&self, id: u64, key: u64, kept: &str) -> Result<(), String> {
-        let mut line = serde_json::to_string(&Line { id, key, text: kept.to_string() }).map_err(|e| e.to_string())?;
-        line.push('\n');
-        let failed = |e: std::io::Error| format!("{}: {e}", self.file.display());
+    fn failed(&self, e: std::io::Error) -> String {
+        format!("{}: {e}", self.file.display())
+    }
+
+    /// Runs `work` while this process holds the lock every writer of the file takes.
+    fn locked<T>(&self, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         if let Some(dir) = self.file.parent() {
-            std::fs::create_dir_all(dir).map_err(failed)?;
+            std::fs::create_dir_all(dir).map_err(|e| self.failed(e))?;
         }
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&self.file).map_err(failed)?;
-        file.write_all(line.as_bytes()).map_err(failed)
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(self.file.with_extension("lock"))
+            .map_err(|e| self.failed(e))?;
+        lock.lock().map_err(|e| self.failed(e))?;
+        work()
+    }
+
+    /// Deletes the file and any temporary file a compaction left.
+    fn remove(&self) {
+        if let Err(e) = std::fs::remove_file(&self.file)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log(&format!("gallery: can't clear {}: {e}", self.file.display()));
+        }
+        let Some(dir) = self.file.parent() else { return };
+        let stem = self.file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(&format!("{stem}.")) && name.ends_with(".tmp") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    /// Adds what was read in the picture `id` at `path`, whose file has `key`; the bytes written.
+    /// `wanted` is asked right before and right after: when it says no (finding text was turned
+    /// off) the index is deleted instead and this is `None`.
+    pub fn append(&self, id: u64, key: u64, path: &Path, kept: &str, wanted: impl Fn() -> bool) -> Result<Option<u64>, String> {
+        let line = Line { id, key, path: path.to_string_lossy().into_owned(), text: kept.to_string() };
+        let mut bytes = serde_json::to_string(&line).map_err(|e| e.to_string())?;
+        bytes.push('\n');
+        self.locked(|| {
+            if !wanted() {
+                self.remove();
+                return Ok(None);
+            }
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .append(true)
+                .open(&self.file)
+                .map_err(|e| self.failed(e))?;
+            let len = file.metadata().map_err(|e| self.failed(e))?.len();
+            if len > 0 {
+                let mut last = [0u8; 1];
+                file.seek(SeekFrom::Start(len - 1)).and_then(|_| file.read_exact(&mut last)).map_err(|e| self.failed(e))?;
+                if last[0] != b'\n' {
+                    bytes.insert(0, '\n');
+                }
+            }
+            file.write_all(bytes.as_bytes()).map_err(|e| self.failed(e))?;
+            drop(file);
+            if !wanted() {
+                self.remove();
+                return Ok(None);
+            }
+            Ok(Some(bytes.len() as u64))
+        })
     }
 
     /// Everything in the file; a line that isn't one (a write cut short) is skipped.
     pub fn load(&self) -> Reads {
         let Ok(bytes) = std::fs::read(&self.file) else { return Reads::default() };
-        let mut reads = Reads { bytes: bytes.len() as u64, ..Reads::default() };
+        let mut reads = Reads::default();
         for line in String::from_utf8_lossy(&bytes).lines() {
-            let Ok(line) = serde_json::from_str::<Line>(line) else { continue };
-            reads.lines += 1;
-            reads.by_id.insert(line.id, (line.key, Arc::new(Text::new(line.text))));
+            if let Ok(line) = serde_json::from_str::<Line>(line) {
+                reads.insert(line.id, line.key, Arc::new(Text::new(line.text)));
+            }
         }
         reads
     }
 
-    /// Rewrites the file with only the lines of `reads` that `live` (ids to keys) still has, unless
-    /// that's all of them or another process added a line since `reads` was loaded.
-    pub fn compact(&self, reads: &Reads, live: &HashMap<u64, u64>) -> Result<bool, String> {
-        let Some(kept) = reads.kept(live) else { return Ok(false) };
-        if std::fs::metadata(&self.file).map(|m| m.len()).ok() != Some(reads.bytes) {
-            return Ok(false);
-        }
-        let mut text = String::new();
-        for line in &kept {
-            text += &serde_json::to_string(line).map_err(|e| e.to_string())?;
-            text.push('\n');
-        }
-        let tmp = self.file.with_extension(format!("{}.tmp", std::process::id()));
-        let written = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &self.file));
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!("{}: {e}", self.file.display()));
-        }
-        Ok(true)
+    /// How many lines the file has: about how many pictures were read.
+    pub fn lines(&self) -> usize {
+        std::fs::read(&self.file).map_or(0, |bytes| bytes.iter().filter(|&&b| b == b'\n').count())
+    }
+
+    /// Rewrites the file without what's superseded, what its picture's file has changed since, and
+    /// what's gone with its file: a file missing from a drive that is there. A picture on a drive
+    /// that's away stays. How many lines went.
+    pub fn compact(&self) -> Result<usize, String> {
+        self.locked(|| {
+            let Ok(bytes) = std::fs::read(&self.file) else { return Ok(0) };
+            let text = String::from_utf8_lossy(&bytes);
+            let total = text.lines().count();
+            let lines: Vec<Line> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+            let last: HashMap<u64, usize> = lines.iter().enumerate().map(|(i, l)| (l.id, i)).collect();
+            let mut keep: Vec<usize> = last.into_values().filter(|&i| still_there(&lines[i])).collect();
+            if keep.len() == total {
+                return Ok(0);
+            }
+            keep.sort_unstable();
+            let mut out = String::new();
+            for &i in &keep {
+                out += &serde_json::to_string(&lines[i]).map_err(|e| e.to_string())?;
+                out.push('\n');
+            }
+            let tmp = self.file.with_extension(format!("{}.tmp", std::process::id()));
+            if let Err(e) = std::fs::write(&tmp, out).and_then(|()| std::fs::rename(&tmp, &self.file)) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(self.failed(e));
+            }
+            Ok(total - keep.len())
+        })
     }
 
     /// Forgets everything read.
     pub fn clear(&self) {
-        if let Err(e) = std::fs::remove_file(&self.file)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            log(&format!("gallery: can't clear {}: {e}", self.file.display()));
+        if let Err(e) = self.locked(|| {
+            self.remove();
+            Ok(())
+        }) {
+            log(&format!("gallery: can't clear the text index: {e}"));
         }
     }
 
@@ -220,4 +373,26 @@ impl Store {
         let meta = std::fs::metadata(&self.file).ok()?;
         Some((meta.modified().ok()?, meta.len()))
     }
+}
+
+/// The line's picture is as it was read, or is on a drive that's away.
+fn still_there(line: &Line) -> bool {
+    if line.path.is_empty() {
+        return false;
+    }
+    let path = Path::new(&line.path);
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => {
+            let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
+            key(path, meta.len(), modified) == line.key
+        }
+        Ok(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => !volume(path).exists(),
+        Err(_) => true,
+    }
+}
+
+/// The drive or share a path is on.
+fn volume(path: &Path) -> PathBuf {
+    path.components().take_while(|c| matches!(c, Component::Prefix(_) | Component::RootDir)).collect()
 }

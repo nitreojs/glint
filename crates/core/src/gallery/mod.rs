@@ -141,17 +141,17 @@ impl Item {
 
     /// Holds every one of the search's `words`.
     pub fn holds(&self, words: &[String]) -> bool {
-        self.holds_with(words, None)
+        words.iter().all(|w| self.haystack.contains(w.as_str()))
     }
 
-    /// Holds every one of the `words` in its name, folder or app, or in what was `read` in it.
-    pub fn holds_with(&self, words: &[String], read: Option<&text::Text>) -> bool {
-        words.iter().all(|w| self.haystack.contains(w.as_str()) || read.is_some_and(|text| text.has(w)))
+    /// Holds every one of the `needles` in its name, folder or app, or in what was `read` in it.
+    pub fn holds_with(&self, needles: &[text::Needle], read: Option<&text::Text>) -> bool {
+        needles.iter().all(|n| self.haystack.contains(n.word()) || read.is_some_and(|text| text.has(n)))
     }
 
     /// The key of its file as it is: what a read of it is filed under.
     pub fn key(&self) -> u64 {
-        thumb::key(&self.path, self.size, self.modified)
+        text::key(&self.path, self.size, self.modified)
     }
 }
 
@@ -498,7 +498,7 @@ mod tests {
         let history = [entry(&at("glint_1.png"), 2, Some("Telegram Desktop"))];
         let items = alone(&history, Vec::new(), |_| Some((1, 1)));
         let read = text::Text::new(text::clean("Invoice 4471\nTotal due"));
-        let holds = |q: &str, read: Option<&text::Text>| items[0].holds_with(&words(q), read);
+        let holds = |q: &str, read: Option<&text::Text>| items[0].holds_with(&text::Needle::all(&words(q)), read);
         assert!(holds("invoice total", Some(&read)));
         assert!(holds("telegram 4471", Some(&read)), "a name and a text word together");
         assert!(!holds("telegram receipt", Some(&read)));

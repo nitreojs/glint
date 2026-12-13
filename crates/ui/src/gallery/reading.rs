@@ -8,11 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
-use glint_core::gallery::text::Store;
+use glint_core::gallery::text::{self, Store};
 use glint_core::log::log;
 use glint_shell::indexing;
 use glint_shell::ocr::Error;
-use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
 
 /// A rest after each picture, so reading never keeps a core busy.
 const REST: Duration = Duration::from_millis(120);
@@ -36,12 +35,12 @@ pub(super) struct Filler {
 }
 
 impl Filler {
-    pub fn start(ctx: &egui::Context, store: Store) -> Filler {
+    pub fn start(ctx: &egui::Context, store: Store, appended: Arc<AtomicU64>) -> Filler {
         let (tx, jobs) = mpsc::channel();
         let (results, rx) = mpsc::channel();
         let generation = Arc::new(AtomicU64::new(0));
         let (ctx, current) = (ctx.clone(), generation.clone());
-        let spawned = std::thread::Builder::new().name("find-text".into()).spawn(move || work(&jobs, &results, &store, &current, &ctx));
+        let spawned = std::thread::Builder::new().name("find-text".into()).spawn(move || work(&jobs, &results, &store, &current, &ctx, &appended));
         if let Err(e) = spawned {
             log(&format!("gallery: can't read text in screenshots: {e}"));
         }
@@ -63,10 +62,8 @@ impl Filler {
     }
 }
 
-fn work(jobs: &Receiver<Batch>, results: &Sender<Done>, store: &Store, current: &AtomicU64, ctx: &egui::Context) {
-    unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    }
+fn work(jobs: &Receiver<Batch>, results: &Sender<Done>, store: &Store, current: &AtomicU64, ctx: &egui::Context, appended: &AtomicU64) {
+    indexing::background();
     while let Ok(batch) = jobs.recv() {
         for path in batch.paths {
             if current.load(Ordering::Relaxed) != batch.generation {
@@ -77,9 +74,15 @@ fn work(jobs: &Receiver<Batch>, results: &Sender<Done>, store: &Store, current: 
                     if current.load(Ordering::Relaxed) != batch.generation {
                         break;
                     }
-                    if let Err(e) = store.append(read.id, read.key, &read.text) {
-                        log(&format!("gallery: {e}"));
-                        continue;
+                    match store.append(read.id, read.key, &path, &read.text, text::enabled) {
+                        Ok(Some(bytes)) => {
+                            appended.fetch_add(bytes, Ordering::Relaxed);
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            log(&format!("gallery: {e}"));
+                            continue;
+                        }
                     }
                     if results.send(Done::Read { id: read.id, key: read.key, text: read.text }).is_err() {
                         return;

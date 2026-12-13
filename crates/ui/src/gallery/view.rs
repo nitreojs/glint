@@ -7,12 +7,14 @@ use std::collections::{HashMap, HashSet};
 
 use eframe::egui::epaint::{RectShape, Shadow};
 use eframe::egui::scroll_area::ScrollSource;
+use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Id, Order, Painter, Rect, Response, Role, Sense, Stroke, StrokeKind, TextureId, Ui,
     WidgetInfo, pos2, vec2,
 };
 use glint_core::format::{human_duration, human_size};
 use glint_core::gallery::Kind;
+use glint_core::gallery::text::Excerpt;
 use glint_core::gallery::grid::{self, Grid, Line, Spec};
 use glint_core::gallery::thumb::Meta;
 
@@ -133,6 +135,22 @@ fn badge(painter: &Painter, rect: Rect, text: &str, right: bool, alpha: f32) {
     let size = g.size() + vec2(12.0, 6.0);
     let at = if right { pos2(rect.right() - 6.0 - size.x, rect.bottom() - 6.0 - size.y) } else { rect.left_bottom() + vec2(6.0, -6.0 - size.y) };
     let r = Rect::from_min_size(at, size);
+    painter.rect_filled(r, 4, GLASS.gamma_multiply(alpha));
+    painter.galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
+}
+
+/// A [`badge`] of the text a search matched in a picture, the match in white and the rest dimmer.
+fn marked(painter: &Painter, rect: Rect, why: &Excerpt, alpha: f32) {
+    let font = mono(11.0);
+    let (dim, lit) = (Color32::WHITE.gamma_multiply(alpha * 0.6), Color32::WHITE.gamma_multiply(alpha));
+    let (lead, tail) = (if why.cut_before { "…" } else { "" }, if why.cut_after { "…" } else { "" });
+    let mut job = LayoutJob::default();
+    for (text, color) in [(format!("{lead}{}", why.before), dim), (why.hit.clone(), lit), (format!("{}{tail}", why.after), dim)] {
+        job.append(&text, 0.0, TextFormat { font_id: font.clone(), color, ..Default::default() });
+    }
+    let g = painter.layout_job(job);
+    let size = g.size() + vec2(12.0, 6.0);
+    let r = Rect::from_min_size(rect.left_bottom() + vec2(6.0, -6.0 - size.y), size);
     painter.rect_filled(r, 4, GLASS.gamma_multiply(alpha));
     painter.galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
 }
@@ -411,11 +429,9 @@ impl Gallery {
             painter.circle_filled(c, 7.5, GLASS.gamma_multiply(alpha));
             super::search::mark(painter, c, 5.0, self.accents[item.maker as usize], alpha);
         }
-        if !previewing && self.only_text.contains(&id) && let Some(read) = self.read_of.get(&id) {
+        if !previewing && let Some(why) = self.why.get(&id) {
             let chars = ((r.width() - 24.0) / 6.6) as usize;
-            if let Some(why) = read.excerpt(&self.words, chars) {
-                badge(&painter.with_clip_rect(r.intersect(painter.clip_rect())), r, &why, false, arrived * shown * (1.0 - h));
-            }
+            marked(&painter.with_clip_rect(r.intersect(painter.clip_rect())), r, &why.fit(chars), arrived * shown * (1.0 - h));
         }
         if h > 0.0 && !previewing && let Some(local) = self.locals[self.shown[i]] {
             let text = match &item.app {
@@ -548,11 +564,9 @@ impl Gallery {
             text += &format!(" · {}", human_size(item.size));
             let clip = painter.with_clip_rect(rect.intersect(self.panel));
             badge(&clip, rect.shrink(4.0), &text, false, info);
-            if self.only_text.contains(&pv.id) && let Some(read) = self.read_of.get(&pv.id) {
+            if let Some(why) = self.why.get(&pv.id) {
                 let chars = ((rect.width() - 32.0) / 6.6) as usize;
-                if let Some(why) = read.excerpt(&self.words, chars) {
-                    badge(&clip, rect.shrink(4.0).translate(vec2(0.0, -26.0)), &why, false, info);
-                }
+                marked(&clip, rect.shrink(4.0).translate(vec2(0.0, -26.0)), &why.fit(chars), info);
             }
         }
         false
