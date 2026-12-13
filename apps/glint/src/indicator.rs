@@ -54,6 +54,14 @@ pub(crate) const STOP: usize = 0;
 pub(crate) const DISCARD: usize = 1;
 pub(crate) const PAUSE: usize = 2;
 
+/// What lies around a frame: where its outer edge is, its monitor and all monitors, and a gap.
+pub(crate) struct Surroundings {
+    pub outer: Rect,
+    pub home: Rect,
+    pub screens: Vec<Rect>,
+    pub gap: i32,
+}
+
 pub(crate) struct Indicator {
     /// Brackets and dashed sides with their full opacity.
     marks: Vec<(HWND, u8)>,
@@ -63,6 +71,8 @@ pub(crate) struct Indicator {
     count: Option<HWND>,
     owner: HWND,
     msg: u32,
+    /// The frame is already faded out.
+    quiet: bool,
 }
 
 struct CountState {
@@ -164,7 +174,7 @@ thread_local! {
     static MARKS: RefCell<Vec<(HWND, Dib)>> = const { RefCell::new(Vec::new()) };
 }
 
-fn register(class: PCWSTR, proc_: WNDPROC, cursor: PCWSTR) {
+pub(crate) fn register(class: PCWSTR, proc_: WNDPROC, cursor: PCWSTR) {
     unsafe {
         let Ok(hinst) = GetModuleHandleW(None) else { return };
         let wc = WNDCLASSEXW {
@@ -181,7 +191,7 @@ fn register(class: PCWSTR, proc_: WNDPROC, cursor: PCWSTR) {
 
 /// A topmost, non-activating popup (not yet shown). Call [`exclude_from_capture`] once its
 /// transparency mode is set up: on a layered window the call fails until then.
-fn popup(class: PCWSTR, ex: WINDOW_EX_STYLE, r: Rect) -> Option<HWND> {
+pub(crate) fn popup(class: PCWSTR, ex: WINDOW_EX_STYLE, r: Rect) -> Option<HWND> {
     unsafe {
         let hinst = GetModuleHandleW(None).ok()?;
         let hwnd = CreateWindowExW(
@@ -205,7 +215,7 @@ fn popup(class: PCWSTR, ex: WINDOW_EX_STYLE, r: Rect) -> Option<HWND> {
     }
 }
 
-fn exclude_from_capture(hwnd: HWND) {
+pub(crate) fn exclude_from_capture(hwnd: HWND) {
     unsafe {
         if let Err(e) = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) {
             log(&format!("indicator: SetWindowDisplayAffinity failed: {e}"));
@@ -215,7 +225,7 @@ fn exclude_from_capture(hwnd: HWND) {
 
 /// How an indicator window appears while recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Shown {
+pub(crate) enum Shown {
     /// Clear of the recorded area.
     Plain,
     /// Over the recorded area, excluded from capture.
@@ -264,7 +274,7 @@ fn distance_sq(a: &Rect, b: &Rect) -> i64 {
 /// (above, below, left, right) on its monitor `home`, then on the other `screens` nearest
 /// first, at the first spot clear of the frame; failing that, inside the area's top-left
 /// corner, excluded from capture or hidden per `inside`.
-fn pill_spot(
+pub(crate) fn pill_spot(
     capture: Rect,
     outer: Rect,
     home: Rect,
@@ -298,7 +308,7 @@ fn pill_spot(
 }
 
 /// Keeps a `w`x`h` box at (x, y) inside `mon`.
-fn clamp_into(x: i32, y: i32, w: i32, h: i32, mon: Rect) -> Rect {
+pub(crate) fn clamp_into(x: i32, y: i32, w: i32, h: i32, mon: Rect) -> Rect {
     Rect { x: x.clamp(mon.x, (mon.right() - w).max(mon.x)), y: y.clamp(mon.y, (mon.bottom() - h).max(mon.y)), w, h }
 }
 
@@ -358,6 +368,64 @@ fn mark(pos: Rect, parts: &[Rect], alpha: u8, regions: &[Rect], inside: Indicato
     Some((hwnd, alpha))
 }
 
+/// The frame around the recorded region: its windows, the rect outside it, the monitor holding
+/// its first corner and every monitor there is.
+struct Pieces {
+    marks: Vec<(HWND, u8)>,
+    outer: Rect,
+    home: Rect,
+    screens: Vec<Rect>,
+}
+
+fn frame_pieces(capture: Rect, monitors: &[Rect], painter: &Painter, inside: IndicatorInside) -> Result<Pieces, String> {
+    let px = |v: f32| painter.px(v) as i32;
+    register(w!("glint_mark"), Some(mark_proc), IDC_ARROW);
+    // The frame sits just outside the region; where that is off the monitors it is pushed
+    // inside, where it is left out or excluded from capture.
+    let (arm, th, gap) = (px(20.0), px(3.0), px(4.0));
+    let (dash, space, inset) = (px(8.0), px(6.0), arm + px(6.0));
+    let outer = capture.inflate(gap + th);
+    let (corners, sides) = frame(outer, monitors, inset);
+    let Some(&anchor) = corners.first() else { return Err("the recorded region is on no monitor".into()) };
+    let size = arm + 2; // + rim on both sides
+    let regions: Vec<Rect> = monitors.iter().filter_map(|m| capture.intersect(m)).collect();
+    let mut marks = Vec::with_capacity(corners.len() + sides.len());
+    for c in &corners {
+        let x = if c.right { c.x + 1 - size } else { c.x - 1 };
+        let y = if c.bottom { c.y + 1 - size } else { c.y - 1 };
+        let near = |far: bool, len: i32| if far { size - 1 - len } else { 1 };
+        let horizontal = Rect { x: near(c.right, arm), y: near(c.bottom, th), w: arm, h: th };
+        let vertical = Rect { x: near(c.right, th), y: near(c.bottom, arm), w: th, h: arm };
+        let pos = Rect { x, y, w: size, h: size };
+        marks.extend(mark(pos, &[horizontal, vertical], CORNER_ALPHA, &regions, inside));
+    }
+    // Dashed sides between the brackets.
+    for s in &sides {
+        let len = s.to - s.from;
+        let across = if s.far { s.at - th - 1 } else { s.at - 1 };
+        let pos = if s.horizontal {
+            Rect { x: s.from - 1, y: across, w: len + 2, h: th + 2 }
+        } else {
+            Rect { x: across, y: s.from - 1, w: th + 2, h: len + 2 }
+        };
+        let parts: Vec<Rect> = dashes(len, dash, space)
+            .map(|off| if s.horizontal {
+                Rect { x: 1 + off, y: 1, w: dash, h: th }
+            } else {
+                Rect { x: 1, y: 1 + off, w: th, h: dash }
+            })
+            .collect();
+        marks.extend(mark(pos, &parts, DASH_ALPHA, &regions, inside));
+    }
+
+    let home = monitors[anchor.monitor];
+    let screens: Vec<Rect> = match monitors::enumerate() {
+        Ok(outputs) if !outputs.is_empty() => outputs.iter().map(|o| o.rect).collect(),
+        _ => monitors.to_vec(),
+    };
+    Ok(Pieces { marks, outer, home, screens })
+}
+
 impl Indicator {
     /// `capture` and `monitors` (the recorded outputs) are in desktop coordinates. The pill's
     /// buttons post `msg` to `owner` with WPARAM [`STOP`], [`DISCARD`] or [`PAUSE`]. With a
@@ -374,54 +442,10 @@ impl Indicator {
     ) -> Result<Indicator, String> {
         let painter = Painter::new()?;
         let px = |v: f32| painter.px(v) as i32;
-        register(w!("glint_mark"), Some(mark_proc), IDC_ARROW);
         register(w!("glint_pill"), Some(pill_proc), IDC_ARROW);
         register(w!("glint_count"), Some(count_proc), IDC_HAND);
 
-        // The frame sits just outside the region; where that is off the monitors it is pushed
-        // inside, where it is left out or excluded from capture.
-        let (arm, th, gap) = (px(20.0), px(3.0), px(4.0));
-        let (dash, space, inset) = (px(8.0), px(6.0), arm + px(6.0));
-        let outer = capture.inflate(gap + th);
-        let (corners, sides) = frame(outer, monitors, inset);
-        let Some(&anchor) = corners.first() else { return Err("the recorded region is on no monitor".into()) };
-        let size = arm + 2; // + rim on both sides
-        let regions: Vec<Rect> = monitors.iter().filter_map(|m| capture.intersect(m)).collect();
-        let mut marks = Vec::with_capacity(corners.len() + sides.len());
-        for c in &corners {
-            let x = if c.right { c.x + 1 - size } else { c.x - 1 };
-            let y = if c.bottom { c.y + 1 - size } else { c.y - 1 };
-            let near = |far: bool, len: i32| if far { size - 1 - len } else { 1 };
-            let horizontal = Rect { x: near(c.right, arm), y: near(c.bottom, th), w: arm, h: th };
-            let vertical = Rect { x: near(c.right, th), y: near(c.bottom, arm), w: th, h: arm };
-            let pos = Rect { x, y, w: size, h: size };
-            marks.extend(mark(pos, &[horizontal, vertical], CORNER_ALPHA, &regions, inside));
-        }
-        // Dashed sides between the brackets.
-        for s in &sides {
-            let len = s.to - s.from;
-            let across = if s.far { s.at - th - 1 } else { s.at - 1 };
-            let pos = if s.horizontal {
-                Rect { x: s.from - 1, y: across, w: len + 2, h: th + 2 }
-            } else {
-                Rect { x: across, y: s.from - 1, w: th + 2, h: len + 2 }
-            };
-            let parts: Vec<Rect> = dashes(len, dash, space)
-                .map(|off| if s.horizontal {
-                    Rect { x: 1 + off, y: 1, w: dash, h: th }
-                } else {
-                    Rect { x: 1, y: 1 + off, w: th, h: dash }
-                })
-                .collect();
-            marks.extend(mark(pos, &parts, DASH_ALPHA, &regions, inside));
-        }
-
-        let home = monitors[anchor.monitor];
-        let screens: Vec<Rect> = match monitors::enumerate() {
-            Ok(outputs) if !outputs.is_empty() => outputs.iter().map(|o| o.rect).collect(),
-            _ => monitors.to_vec(),
-        };
-
+        let Pieces { marks, outer, home, screens } = frame_pieces(capture, monitors, &painter, inside)?;
         let font = painter.font(13.0)?;
         let time_w = painter.measure("88:88", &font).0.ceil();
         let layout = Layout::new(&painter, time_w);
@@ -434,7 +458,7 @@ impl Indicator {
                 None
             }
         };
-        let mut ind = Indicator { marks, pill: None, pill_at, count: None, owner, msg };
+        let mut ind = Indicator { marks, pill: None, pill_at, count: None, owner, msg, quiet: false };
         if countdown > 0 {
             let (cx, cy) = (capture.x + capture.w / 2, capture.y + capture.h / 2);
             let on = monitors.iter().copied().find(|m| m.contains(cx, cy)).unwrap_or(home);
@@ -449,6 +473,22 @@ impl Indicator {
             set_count_fade(t);
         });
         Ok(ind)
+    }
+
+    /// Only the frame around `capture`, for a session that brings its own windows: also where a
+    /// pill of `size` goes (the monitors' rects are returned too, with the frame's outer rect).
+    pub(crate) fn frame(capture: Rect, monitors: &[Rect], owner: HWND, msg: u32, inside: IndicatorInside) -> Result<(Indicator, Surroundings), String> {
+        let painter = Painter::new()?;
+        let Pieces { marks, outer, home, screens } = frame_pieces(capture, monitors, &painter, inside)?;
+        let gap = painter.px(6.0) as i32;
+        let indicator = Indicator { marks, pill: None, pill_at: None, count: None, owner, msg, quiet: false };
+        Ok((indicator, Surroundings { outer, home, screens, gap }))
+    }
+
+    /// Sets the frame's opacity, 0 to 1.
+    pub(crate) fn fade_frame(&mut self, t: f32) {
+        self.quiet = t <= 0.0;
+        set_fade(&self.marks, t);
     }
 
     pub(crate) fn count(&self, n: u32) {
@@ -592,11 +632,13 @@ impl Drop for Indicator {
                 let _ = KillTimer(Some(pill), TIMER_ID);
             }
         }
-        animate(FADE_OUT_MS, |t| {
-            set_fade(&self.marks, 1.0 - t);
-            set_pill_fade(1.0 - t);
-            set_count_fade(1.0 - t);
-        });
+        if !self.quiet {
+            animate(FADE_OUT_MS, |t| {
+                set_fade(&self.marks, 1.0 - t);
+                set_pill_fade(1.0 - t);
+                set_count_fade(1.0 - t);
+            });
+        }
         if let Some(count) = self.count.take() {
             close_count(count);
         }
