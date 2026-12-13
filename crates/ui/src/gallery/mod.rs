@@ -1190,6 +1190,7 @@ impl Gallery {
         if widget_focused || self.shown.is_empty() {
             return;
         }
+        let copy_text = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::C));
         let (step, home, end, enter, space, delete, copy) = ctx.input_mut(|i| {
             let step = [(Key::ArrowLeft, Step::Left), (Key::ArrowRight, Step::Right), (Key::ArrowUp, Step::Up), (Key::ArrowDown, Step::Down)]
                 .into_iter()
@@ -1202,7 +1203,7 @@ impl Gallery {
                 i.consume_key(none, Key::Enter),
                 i.consume_key(none, Key::Space),
                 i.consume_key(none, Key::Delete),
-                i.events.iter().any(|e| matches!(e, Event::Copy)).then_some(i.modifiers.shift),
+                i.events.iter().any(|e| matches!(e, Event::Copy)),
             )
         });
         let current = self.focus.and_then(|id| self.index(id));
@@ -1240,10 +1241,10 @@ impl Gallery {
         if delete {
             self.delete(id);
         }
-        match copy {
-            Some(true) => self.read_text(id),
-            Some(false) => self.copy(id, false),
-            None => {}
+        if copy_text {
+            self.read_text(id);
+        } else if copy {
+            self.copy(id, false);
         }
     }
 
