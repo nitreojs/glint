@@ -40,7 +40,9 @@ impl Editor {
     pub(super) fn place_bar(&mut self) {
         let groups = groups(self.region, self.customs.len(), &self.slots, OUTPUTS);
         let margin = self.px(10.0) as i32;
-        let layout = toolbar::layout(&groups, self.scale);
+        let near = if self.selected { (self.sel.x + self.sel.w / 2, self.sel.bottom() - 1) } else { self.mouse };
+        let room = nearest(&self.monitors, near).w - 2 * margin;
+        let layout = toolbar::layout(&groups, self.scale, room);
         let (w, h) = layout.size;
         let (bar, monitor) = if self.selected {
             place(self.sel, (w, h), margin, &self.monitors)

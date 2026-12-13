@@ -229,23 +229,53 @@ pub struct Layout {
     pub dividers: Vec<(i32, i32)>,
 }
 
-pub fn layout(groups: &[Vec<Item>], scale: f32) -> Layout {
+/// The bar's cells and dividers, a group never split: one row, or when that's wider than `max` (a
+/// monitor's width) as few rows as fit, as even as they can be, each centred.
+pub fn layout(groups: &[Vec<Item>], scale: f32, max: i32) -> Layout {
     let px = |value: f32| (value * scale).round() as i32;
     let (cell, pad, gap) = (px(32.0), px(4.0), px(9.0));
-    let mut x = pad;
+    let groups: Vec<&Vec<Item>> = groups.iter().filter(|g| !g.is_empty()).collect();
+    let widths: Vec<i32> = groups.iter().map(|g| g.len() as i32 * cell).collect();
+    let rows = |limit: i32| {
+        let mut rows: Vec<(usize, i32)> = Vec::new();
+        for &w in &widths {
+            match rows.last_mut() {
+                Some((n, row)) if *row + gap + w + 2 * pad <= limit => {
+                    *n += 1;
+                    *row += gap + w;
+                }
+                _ => rows.push((1, w)),
+            }
+        }
+        rows
+    };
+    let count = rows(max).len();
+    let (mut lo, mut hi) = (widths.iter().copied().max().unwrap_or(0) + 2 * pad, max.max(1));
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if rows(mid).len() <= count { hi = mid } else { lo = mid + 1 }
+    }
+    let rows = rows(if count > 1 { lo } else { max });
+    let width = rows.iter().map(|(_, w)| w + 2 * pad).max().unwrap_or(2 * pad);
     let mut cells = Vec::new();
     let mut dividers = Vec::new();
-    for (index, group) in groups.iter().enumerate() {
-        if index > 0 {
-            dividers.push((x + px(4.0), 0));
-            x += gap;
-        }
-        for &item in group {
-            cells.push((item, Rect { x, y: pad, w: cell, h: cell }));
-            x += cell;
+    let mut next = groups.iter();
+    for (r, &(n, row)) in rows.iter().enumerate() {
+        let y = r as i32 * (cell + pad);
+        let mut x = (width - row) / 2;
+        for (k, group) in next.by_ref().take(n).enumerate() {
+            if k > 0 {
+                dividers.push((x + px(4.0), y));
+                x += gap;
+            }
+            for &item in group.iter() {
+                cells.push((item, Rect { x, y: y + pad, w: cell, h: cell }));
+                x += cell;
+            }
         }
     }
-    Layout { size: (x + pad, cell + 2 * pad), cells, dividers }
+
+    Layout { size: (width, pad + rows.len() as i32 * (cell + pad)), cells, dividers }
 }
 
 /// The bar and the monitor it lies on; it never straddles monitors or sits in a gap.
@@ -497,3 +527,7 @@ pub fn draw_arrow(c: &impl Painter, from: (f32, f32), to: (f32, f32), width: f32
     c.polyline(&[from, (base.0 + ux * head * 0.3, base.1 + uy * head * 0.3)], width, color);
     c.polygon(&[to, (base.0 - uy * half, base.1 + ux * half), (base.0 + uy * half, base.1 - ux * half)], color);
 }
+
+#[cfg(test)]
+#[path = "toolbar_tests.rs"]
+mod tests;

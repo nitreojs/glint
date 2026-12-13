@@ -649,6 +649,12 @@ fn review_shots() {
     ed.hover = Some(Item::CopyText);
     let area = ed.bar.inflate(16);
     shoot(&mut ed, "toolbar-copy-text", Rect { h: area.h + 40, ..area });
+
+    let narrow = Rect { x: 0, y: 0, w: 900, h: 800 };
+    let mut ed = Editor::new(Rect { x: 120, y: 80, w: 660, h: 480 }, None, vec![narrow], 1.0);
+    ed.clip = Box::new(Rc::new(Fake::default()));
+    let area = ed.bar.inflate(16);
+    shoot(&mut ed, "toolbar-wrapped", Rect { h: area.h + 40, ..area });
 }
 
 #[test]
