@@ -13,7 +13,11 @@ pub mod filter;
 pub mod grid;
 pub mod length;
 pub mod source;
+pub mod text;
 pub mod thumb;
+
+#[cfg(test)]
+mod text_tests;
 
 pub use source::{Maker, Source};
 
@@ -137,7 +141,17 @@ impl Item {
 
     /// Holds every one of the search's `words`.
     pub fn holds(&self, words: &[String]) -> bool {
-        words.iter().all(|w| self.haystack.contains(w.as_str()))
+        self.holds_with(words, None)
+    }
+
+    /// Holds every one of the `words` in its name, folder or app, or in what was `read` in it.
+    pub fn holds_with(&self, words: &[String], read: Option<&text::Text>) -> bool {
+        words.iter().all(|w| self.haystack.contains(w.as_str()) || read.is_some_and(|text| text.has(w)))
+    }
+
+    /// The key of its file as it is: what a read of it is filed under.
+    pub fn key(&self) -> u64 {
+        thumb::key(&self.path, self.size, self.modified)
     }
 }
 
@@ -477,6 +491,19 @@ mod tests {
         assert_eq!(shown("  .GIF "), ["party.gif"]);
         // the output folder itself isn't searched
         assert_eq!(shown("caps"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn search_also_looks_at_the_text_read_in_a_picture() {
+        let history = [entry(&at("glint_1.png"), 2, Some("Telegram Desktop"))];
+        let items = alone(&history, Vec::new(), |_| Some((1, 1)));
+        let read = text::Text::new(text::clean("Invoice 4471\nTotal due"));
+        let holds = |q: &str, read: Option<&text::Text>| items[0].holds_with(&words(q), read);
+        assert!(holds("invoice total", Some(&read)));
+        assert!(holds("telegram 4471", Some(&read)), "a name and a text word together");
+        assert!(!holds("telegram receipt", Some(&read)));
+        assert!(!holds("invoice", None));
+        assert!(holds("png", None));
     }
 
     #[test]
