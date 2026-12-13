@@ -1069,21 +1069,60 @@ impl State {
 
     /// Runs an editor call and turns its outcome into repaints or the picker's result.
     fn edit_event(&mut self, call: impl FnOnce(&mut Editor) -> editor::Event) -> Action {
+        let action = self.run_edit(call);
+        let waiting = self.edit.as_ref().is_some_and(Editor::wants_redact_read);
+        if waiting && matches!(self.screen, Screen::Live(_)) && !matches!(action, Action::Finish(_)) && self.freeze_for_read() {
+            self.start_read();
+            return Action::ShowFrozen;
+        }
+
+        action
+    }
+
+    /// The redact tool needs the screen as a picture: freezes it as pasting onto the canvas does.
+    fn freeze_for_read(&mut self) -> bool {
+        if let Err(e) = self.freeze() {
+            log(&format!("screenshot failed: {e}"));
+            if let Some(ed) = self.edit.as_mut() {
+                ed.decline_redaction("couldn't capture the screen");
+            }
+            return false;
+        }
+        self.drop_hints();
+        if let Screen::Frozen(f) = &mut self.screen
+            && let Some(was) = f.hide_cursor()
+        {
+            self.invalidate(&[was]);
+        }
+        self.reset_pick();
+
+        true
+    }
+
+    /// Hands the redact tool's request, if it made one, to a reader.
+    fn start_read(&mut self) {
+        let reading = match (&self.screen, self.edit.as_mut()) {
+            (Screen::Frozen(f), Some(ed)) => ed.take_redact_request(&f.bright, &self.painter),
+            _ => None,
+        };
+        if let Some(reading) = reading {
+            self.read_text(reading);
+        }
+        if let Some(ed) = self.edit.as_ref() {
+            schedule_tick(self.hwnd, &self.tick_due, ed);
+        }
+    }
+
+    fn run_edit(&mut self, call: impl FnOnce(&mut Editor) -> editor::Event) -> Action {
         let Some(ed) = self.edit.as_mut() else { return Action::Handled };
         let before = ed.frame();
         let event = call(ed);
         let wants_recents = ed.take_recents_request();
-        let reading = match &self.screen {
-            Screen::Frozen(f) => ed.take_redact_request(&f.bright, &self.painter),
-            _ => None,
-        };
         schedule_tick(self.hwnd, &self.tick_due, ed);
         if wants_recents {
             self.load_recents();
         }
-        if let Some(reading) = reading {
-            self.read_text(reading);
-        }
+        self.start_read();
         let Some(ed) = self.edit.as_mut() else { return Action::Handled };
         match event {
             editor::Event::None => Action::Handled,
@@ -1163,11 +1202,18 @@ impl State {
         self.redaction = Some(slot.clone());
         let hwnd = self.hwnd.0 as isize;
         std::thread::spawn(move || {
-            let found = match glint_shell::ocr::read(&reading.pixels, reading.rect.w as u32, reading.rect.h as u32) {
-                Ok(page) => Ok(sensitive::find(&page)),
-                Err(glint_shell::ocr::Error::NoLanguage) => Err("add a text recognition language in windows settings".to_owned()),
-                Err(e) => {
+            let read = std::panic::catch_unwind(|| {
+                glint_shell::ocr::read(&reading.pixels, reading.rect.w as u32, reading.rect.h as u32)
+            });
+            let found = match read {
+                Ok(Ok(page)) => Ok(sensitive::find(&page)),
+                Ok(Err(glint_shell::ocr::Error::NoLanguage)) => Err("add a text recognition language in windows settings".to_owned()),
+                Ok(Err(e)) => {
                     log(&format!("reading text for redaction: {}", e.message()));
+                    Err("couldn't read the text".to_owned())
+                }
+                Err(_) => {
+                    log("reading text for redaction panicked");
                     Err("couldn't read the text".to_owned())
                 }
             };

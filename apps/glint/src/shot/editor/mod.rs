@@ -795,14 +795,16 @@ impl Editor {
         }
     }
 
-    /// The mark at `at`, the picked one first, then shapes over effects; `any` ignores the tool,
+    /// The mark at `at`, the picked one first, then masks (drawn over everything), shapes, effects; `any` ignores the tool,
     /// which otherwise reaches only its own kind.
     fn mark_at(&self, at: (f32, f32), any: bool) -> Option<usize> {
         let n = self.marks.len();
-        let shapes = (0..n).rev().filter(|&i| !self.marks[i].is_effect());
+        let masks = (0..n).rev().filter(|&i| self.marks[i].is_mask());
+        let shapes = (0..n).rev().filter(|&i| !self.marks[i].is_effect() && !self.marks[i].is_mask());
         let effects = (0..n).rev().filter(|&i| self.marks[i].is_effect());
         self.picked
             .into_iter()
+            .chain(masks)
             .chain(shapes)
             .chain(effects)
             .filter(|&i| any || self.tool.is_none_or(|t| t == self.marks[i].tool()))
@@ -1333,12 +1335,12 @@ impl Editor {
             }
             Item::Undo => return self.undo(),
             Item::Redo => return self.redo(),
-            Item::Copy => return Event::Finish(Output::Copy),
-            Item::CopyText => return Event::Finish(Output::Text),
-            Item::Save => return Event::Finish(Output::Save),
-            Item::Upload => return Event::Finish(Output::Upload),
-            Item::Pin => return Event::Finish(Output::Pin),
-            Item::Done => return Event::Finish(Output::Default),
+            Item::Copy => return self.finish_with(Output::Copy),
+            Item::CopyText => return self.finish_with(Output::Text),
+            Item::Save => return self.finish_with(Output::Save),
+            Item::Upload => return self.finish_with(Output::Upload),
+            Item::Pin => return self.finish_with(Output::Pin),
+            Item::Done => return self.finish_with(Output::Default),
             Item::Close => return Event::Cancel,
             Item::Recent(i) => return self.paste_recent(i, None),
             Item::Font
@@ -1503,14 +1505,14 @@ impl Editor {
         let texts = self.tool == Some(Tool::Text) || self.picked_mark().is_some_and(|m| m.tool() == Tool::Text);
         match (vk, ctrl) {
             (VK_TAB, false) => self.summon(),
-            (VK_RETURN | VK_SPACE, _) => Event::Finish(Output::Default),
-            (0x43, true) if shift && toolbar::READS_TEXT => Event::Finish(Output::Text),
-            (0x43, true) => Event::Finish(Output::Copy),   // C
-            (0x53, true) => Event::Finish(Output::Save),   // S
+            (VK_RETURN | VK_SPACE, _) => self.finish_with(Output::Default),
+            (0x43, true) if shift && toolbar::READS_TEXT => self.finish_with(Output::Text),
+            (0x43, true) => self.finish_with(Output::Copy),   // C
+            (0x53, true) => self.finish_with(Output::Save),   // S
             (0x55, true) if texts => self.restyle(|s| s.underline = !s.underline),
             (0x42, true) if texts => self.restyle(|s| s.bold = !s.bold), // B
             (0x49, true) if texts => self.restyle(|s| s.italic = !s.italic), // I
-            (0x55, true) => Event::Finish(Output::Upload), // U
+            (0x55, true) => self.finish_with(Output::Upload), // U
             (0x56, true) => self.paste(),                  // V
             (0x5A, true) if shift => self.redo(),          // Z
             (0x5A, true) => self.undo(),
