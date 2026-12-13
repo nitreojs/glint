@@ -11,6 +11,8 @@ pub enum Output {
     Save,
     Upload,
     Pin,
+    /// Not a result: the region is to be captured by scrolling.
+    Scroll,
 }
 
 use crate::geom::rect::Rect;

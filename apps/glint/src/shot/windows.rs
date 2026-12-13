@@ -37,7 +37,7 @@ pub(crate) fn deliver(shot: &Shot, cfg: &Config, owner: HWND, subject: Subject<'
         Output::Default => ShotActions::from_settings(cfg, uploading),
         Output::Copy => ShotActions { copy: true, save: false },
         Output::Save => ShotActions { copy: false, save: true },
-        Output::Upload | Output::Pin => ShotActions { copy: false, save: false },
+        Output::Upload | Output::Pin | Output::Scroll => ShotActions { copy: false, save: false },
     };
     let save = |bytes: &[u8], ext: &str| output::save_shot(bytes, cfg, || output_dir(cfg), subject, ext);
     let upload = |path, name, bytes| upload::start(cfg, Kind::Shot, path, Payload::bytes(name, bytes), owner);

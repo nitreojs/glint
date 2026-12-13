@@ -911,13 +911,13 @@ mod tests {
         let old = Config::parse("fps = 60").unwrap();
         assert_eq!((old.toolbar, old.toolbar_keys), (toolbar::default_slots(), ToolKeys::default()));
         let text = Config::default().render();
-        let all = "\"pen\", \"highlighter\", \"arrow\", \"rectangle\", \"blur\", \"pixelate\", \"eraser\", \"text\", \"step\", \"cursor\", \"grab\", \"clipboard\"";
+        let all = "\"pen\", \"highlighter\", \"arrow\", \"rectangle\", \"blur\", \"pixelate\", \"eraser\", \"text\", \"step\", \"cursor\", \"grab\", \"clipboard\", \"scroll\"";
         assert!(text.contains(&format!("\n# toolbar = [{all}]\n")), "{text}");
         assert!(text.contains("\ntoolbar_keys = {}\n"));
 
         let cfg = Config::parse("toolbar = [\"|\", \"Pen\", \"lasso\", \"|\", \"|\", \"arrow\", \"pen\", \"|\"]").unwrap();
         assert_eq!(cfg.toolbar, [t(0), s, t(2)], "unknown names, repeats and stray separators are dropped");
-        assert_eq!(toolbar::hidden(&cfg.toolbar).count(), 10, "tools left out stay hidden");
+        assert_eq!(toolbar::hidden(&cfg.toolbar).count(), (0..toolbar::TOOLS.len()).filter(|&i| toolbar::offered(i)).count() - 2, "tools left out stay hidden");
         assert!(cfg.render().contains("\ntoolbar = [\"pen\", \"|\", \"arrow\"]\n"));
         assert_eq!(Config::parse(&cfg.render()).unwrap().toolbar, cfg.toolbar);
 

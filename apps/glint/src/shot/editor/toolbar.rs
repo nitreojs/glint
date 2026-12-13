@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use glint_core::config::toolbar::{Slot, ToolKeys, default_slots};
 use glint_core::markup::toolbar::{self, Color, Point, groups, place};
-pub(super) use glint_core::markup::toolbar::{Item, nearest, tool_tip};
+pub(super) use glint_core::markup::toolbar::{Item, Tool, nearest, tool_tip};
 use glint_core::geom::rect::Rect;
 use super::native::PaintColor;
 use super::native::UiFont;
@@ -104,7 +104,8 @@ impl Editor {
             let (x, y) = ((r.x - b.x) as f32, (r.y - b.y) as f32);
             let (cw, ch) = (r.w as f32, r.h as f32);
             let active = match item {
-                Item::Region => self.picks_region(),
+                Item::Region => self.picks_region() && !self.scroll_armed,
+                Item::Tool(Tool::Scroll) => self.scroll_armed,
                 Item::Tool(t) => self.tool == Some(t),
                 Item::Size(n) => size.is_some_and(|(_, s, v)| s.presets[n] == v),
                 Item::Picker => self.picker.is_some(),

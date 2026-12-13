@@ -49,6 +49,8 @@ pub enum Tool {
     Grab,
     /// Pictures from the clipboard: pasted, or picked from the recent ones.
     Image,
+    /// Starts a scrolling capture of the region.
+    Scroll,
 }
 
 /// Every tool, in the order of `Tool` and of the config's names ([`toolbar::TOOLS`]).
@@ -65,6 +67,7 @@ pub const TOOLS: [Tool; toolbar::TOOLS.len()] = [
     Tool::Cursor,
     Tool::Grab,
     Tool::Image,
+    Tool::Scroll,
 ];
 
 impl Tool {
@@ -83,6 +86,7 @@ impl Tool {
             Tool::Cursor => "cursor",
             Tool::Grab => "grab a piece of the screen",
             Tool::Image => "clipboard",
+            Tool::Scroll => "scrolling capture",
         }
     }
 
@@ -190,7 +194,8 @@ pub fn groups(region: bool, customs: usize, slots: &[Slot], extra_output: &[Item
     let mut groups = if region { vec![vec![Item::Region]] } else { Vec::new() };
     for part in slots.split(|s| *s == Slot::Separator) {
         let tools = part.iter().filter_map(|s| match s {
-            Slot::Tool(t) => TOOLS.get(*t).map(|&t| Item::Tool(t)),
+            Slot::Tool(t) if toolbar::offered(*t) => TOOLS.get(*t).map(|&t| Item::Tool(t)),
+            Slot::Tool(_) => None,
             Slot::Separator => None,
         });
         groups.push(tools.collect());
@@ -363,6 +368,13 @@ pub fn draw_icon(c: &impl Painter, item: Item, (x, y): Point, s: f32, ink: Color
             c.round_rect_outline([x - 6.0 * s, y - 5.5 * s, 12.0 * s, 13.0 * s], 1.5 * s, 1.4 * s, ink);
             c.round_rect(x - 3.0 * s, y - 7.5 * s, 6.0 * s, 3.5 * s, 1.0 * s, ink);
             c.polygon(&[p(-3.5, 5.0), p(-0.5, 1.0), p(1.5, 3.0), p(2.5, 2.0), p(3.5, 5.0)], ink);
+        }
+        Item::Tool(Tool::Scroll) => {
+            // a page with a chevron pointing down its length
+            c.polyline(&[p(-5.5, 2.0), p(-5.5, -6.5), p(3.0, -6.5), p(6.0, -3.5), p(6.0, 2.0)], 1.4 * s, ink);
+            c.polyline(&[p(-2.0, -2.5), p(2.5, -2.5)], 1.4 * s, ink);
+            c.polyline(&[p(-3.5, 3.5), p(0.0, 7.0), p(3.5, 3.5)], 1.6 * s, ink);
+            c.polyline(&[p(0.0, 0.5), p(0.0, 7.0)], 1.6 * s, ink);
         }
         Item::Color(_) | Item::Custom(_) => {
             let swatch = match item {

@@ -9,14 +9,14 @@ use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, Event, Id, Key, Layout, Rect, Response, Role, Sense, Shape, Stroke,
     StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
-use glint_core::config::toolbar::{KeyKind, RESERVED, Slot, TOOLS, ToolKeys, hidden, kind, tidy};
+use glint_core::config::toolbar::{KeyKind, RESERVED, Slot, TOOLS, ToolKeys, hidden, kind, offered, offered_slots, tidy};
 use glint_ui::widgets::{self, Look, anim, ease, glide, keycaps, medium, mix, mono, mono_medium, row, sans, snap};
 
 use crate::settings::SettingsApp;
 
 /// What the rows call the tools.
 const NAMES: [&str; TOOLS.len()] =
-    ["pen", "highlighter", "arrow", "rectangle", "blur", "pixelate", "smart eraser", "text", "step", "cursor", "grab", "clipboard"];
+    ["pen", "highlighter", "arrow", "rectangle", "blur", "pixelate", "smart eraser", "text", "step", "cursor", "grab", "clipboard", "scrolling capture"];
 const ROW_H: f32 = 34.0;
 const SEP_H: f32 = 18.0;
 const GAP: f32 = 4.0;
@@ -134,6 +134,8 @@ impl ToolbarRows {
 
     /// Rows for `slots`, unless they already make them (a reset or a revert changes them).
     fn sync(&mut self, slots: &[Slot]) {
+        let slots = offered_slots(slots);
+        let slots = slots.as_slice();
         if !self.rows.is_empty() && self.slots() == slots {
             return;
         }
@@ -552,6 +554,10 @@ impl SettingsApp {
             let keys = [("q", "region, drawing first"), ("shift+1-5", "colours"), ("[ ]", "size")];
             widgets::shortcuts(ui, look, &keys);
         });
-        cfg.toolbar = rows.slots();
+        let shown = rows.slots();
+        if shown != offered_slots(&cfg.toolbar) {
+            let kept = cfg.toolbar.iter().copied().filter(|s| matches!(s, Slot::Tool(t) if !offered(*t)));
+            cfg.toolbar = shown.into_iter().chain(kept).collect();
+        }
     }
 }
