@@ -1,6 +1,8 @@
 //! Per-row fingerprints: exact hashes for the fast path and coarse luminance profiles for
 //! frames an app re-rendered slightly differently.
 
+use std::ops::Range;
+
 pub(super) const RGB: u32 = 0x00FF_FFFF;
 pub(super) const OPAQUE: u32 = 0xFF00_0000;
 const BINS: usize = 16;
@@ -16,11 +18,12 @@ pub(super) struct Info {
 }
 
 impl Info {
-    pub fn of(pixels: &[u32], w: usize) -> Info {
+    /// The fingerprints of `pixels`' rows, `w` wide, over the columns `cols` only.
+    pub fn of(pixels: &[u32], w: usize, cols: &Range<usize>) -> Info {
         let rows = pixels.len() / w;
         let mut info = Info { hash: Vec::with_capacity(rows), flat: Vec::with_capacity(rows) };
         for row in pixels.chunks_exact(w) {
-            let (hash, flat) = hash_row(row);
+            let (hash, flat) = hash_row(&row[cols.clone()]);
             info.hash.push(hash);
             info.flat.push(flat);
         }

@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use rows::{Info, OPAQUE, Profile};
+use rows::{Info, OPAQUE, Profile, RGB};
 
 pub mod auto;
 pub mod settle;
@@ -25,6 +25,8 @@ const MIN_BAND: usize = 16;
 /// The share of compared rows a placement must match.
 const ACCEPT: f32 = 0.5;
 const MIN_MATCHED: u32 = 5;
+/// Rows that must show a column staying put while the content moved for it to count as static.
+const MIN_STILL: u32 = 8;
 /// Coarse profiles of different text rows look alike, so a tolerant match has to be stricter.
 const ACCEPT_TOLERANT: f32 = 0.75;
 const MIN_MATCHED_TOLERANT: u32 = 12;
@@ -100,6 +102,11 @@ pub struct Stitcher {
     retaken: Option<usize>,
     /// Frames in a row that contradicted the header found.
     contradicted: u8,
+    /// The columns matched on: all but the static bands at the edges.
+    cols: Range<usize>,
+    edge: (usize, usize),
+    edge_seen: Option<(usize, usize)>,
+    crop_up_to: usize,
 }
 
 impl Stitcher {
@@ -123,7 +130,18 @@ impl Stitcher {
             edits: 0,
             retaken: None,
             contradicted: 0,
+            cols: 0..w,
+            edge: (0, 0),
+            edge_seen: None,
+            crop_up_to: 0,
         }
+    }
+
+    /// Bands at the left or right edge that stay put while the content scrolls (a scrollbar) and
+    /// are at most `px` wide are left out of the finished image.
+    pub fn crop_edges_up_to(mut self, px: usize) -> Stitcher {
+        self.crop_up_to = px;
+        self
     }
 
     pub fn width(&self) -> usize {
@@ -184,11 +202,25 @@ impl Stitcher {
         if i < body { &self.pixels[i * self.w..(i + 1) * self.w] } else { &self.footer_pixels[(i - body) * self.w..(i - body + 1) * self.w] }
     }
 
-    /// The finished image as opaque 0xFFRRGGBB rows.
+    /// The bands cropped from the finished image, left and right.
+    pub fn cropped(&self) -> (usize, usize) {
+        let keep = |band: usize| if band <= self.crop_up_to { band } else { 0 };
+        (keep(self.edge.0), keep(self.edge.1))
+    }
+
+    /// How wide the finished image is: a frame, less the bands cropped.
+    pub fn output_width(&self) -> usize {
+        let (left, right) = self.cropped();
+        self.w - left - right
+    }
+
+    /// The finished image as opaque 0xFFRRGGBB rows, [`Stitcher::output_width`] wide.
     pub fn image(&self) -> Vec<u32> {
-        let mut image = Vec::with_capacity(self.height() * self.w);
-        image.extend_from_slice(&self.pixels);
-        image.extend_from_slice(&self.footer_pixels);
+        let (left, right) = self.cropped();
+        let mut image = Vec::with_capacity(self.height() * self.output_width());
+        for row in self.pixels.chunks_exact(self.w).chain(self.footer_pixels.chunks_exact(self.w)) {
+            image.extend_from_slice(&row[left..self.w - right]);
+        }
         image
     }
 
@@ -196,6 +228,14 @@ impl Stitcher {
     pub fn into_image(mut self) -> Vec<u32> {
         let footer = std::mem::take(&mut self.footer_pixels);
         self.pixels.extend_from_slice(&footer);
+        let (left, right) = self.cropped();
+        if left + right > 0 {
+            let (w, keep) = (self.w, self.output_width());
+            for row in 0..self.pixels.len() / w {
+                self.pixels.copy_within(row * w + left..row * w + left + keep, row * keep);
+            }
+            self.pixels.truncate(self.pixels.len() / w * keep);
+        }
         self.pixels
     }
 
@@ -203,7 +243,7 @@ impl Stitcher {
     /// else the last one is.
     pub fn push(&mut self, frame: &[u32], hint: Option<i32>) -> Outcome {
         assert_eq!(frame.len(), self.w * self.h, "a frame is as big as the first one");
-        let info = Info::of(frame, self.w);
+        let info = Info::of(frame, self.w, &self.cols);
         if self.is_empty() {
             self.seed(frame, info);
             return Outcome::Seeded;
@@ -223,6 +263,7 @@ impl Stitcher {
         let sticky = if moved { (header, footer) } else { (self.header, self.footer) };
         self.contradicted = if moved && contradicts { self.contradicted + 1 } else { 0 };
         let sticky = if self.contradicted >= 2 { self.shed_header(&info, sticky) } else { sticky };
+        let info = if moved && !uncertain { self.watch_edges(frame, &band, found.y - self.y, info) } else { info };
         self.commit(frame, info, sticky, found, uncertain)
     }
 
@@ -270,6 +311,64 @@ impl Stitcher {
         if header + footer > self.h / 2 { (self.header, self.footer, contradicts) } else { (header, footer, contradicts) }
     }
 
+    /// Looks for bands at the edges that stayed put while the content moved by `shift`, and once
+    /// two frames in a row find the same ones, matches without them from then on. Returns the
+    /// fingerprints of `frame` over the columns now matched on.
+    fn watch_edges(&mut self, frame: &[u32], band: &Range<usize>, shift: i32, info: Info) -> Info {
+        let found = self.static_edges(frame, band, shift);
+        let confirmed = self.edge_seen == Some(found);
+        self.edge_seen = Some(found);
+        if !confirmed || found == self.edge {
+            return info;
+        }
+        self.edge = found;
+        self.cols = found.0..self.w - found.1;
+        self.info = Info::of(&self.pixels, self.w, &self.cols);
+        self.last_info = Info::of(&self.last, self.w, &self.cols);
+        self.rebuild_index();
+        self.edits += 1;
+        Info::of(frame, self.w, &self.cols)
+    }
+
+    /// The widths of the bands at the left and right edge whose columns follow the screen rather
+    /// than the content: they equal the last frame where they are, and not where the content
+    /// went. Columns that are the same everywhere prove nothing, and end a band.
+    fn static_edges(&self, frame: &[u32], band: &Range<usize>, shift: i32) -> (usize, usize) {
+        let w = self.w;
+        let mut still = vec![0u32; w];
+        let mut moved = vec![0u32; w];
+        for r in band.clone() {
+            let q = r as i32 + shift;
+            if q < band.start as i32 || q >= band.end as i32 {
+                continue;
+            }
+            let (now, same, shifted) = (&frame[r * w..(r + 1) * w], &self.last[r * w..(r + 1) * w], &self.last[q as usize * w..(q as usize + 1) * w]);
+            for x in 0..w {
+                let (here, there) = ((now[x] ^ same[x]) & RGB == 0, (now[x] ^ shifted[x]) & RGB == 0);
+                still[x] += (here && !there) as u32;
+                moved[x] += (there && !here) as u32;
+            }
+        }
+        let kind = |x: usize| match (still[x] >= MIN_STILL && still[x] >= 4 * moved[x], still[x] == 0 && moved[x] == 0) {
+            (true, _) => Some(true),
+            (_, true) => Some(false),
+            _ => None,
+        };
+        let reach = |from_left: bool| {
+            let mut last_static = 0;
+            for (i, x) in (0..w).map(|i| if from_left { i } else { w - 1 - i }).enumerate() {
+                match kind(x) {
+                    Some(true) => last_static = i + 1,
+                    Some(false) => {}
+                    None => break,
+                }
+            }
+            last_static
+        };
+        let (left, right) = (reach(true), reach(false));
+        if left + right > w / 2 { (0, 0) } else { (left, right) }
+    }
+
     /// Lets the header shrink to what still stays put once frames keep contradicting it.
     fn shed_header(&mut self, info: &Info, (header, footer): (usize, usize)) -> (usize, usize) {
         let last = &self.last_info;
@@ -286,6 +385,9 @@ impl Stitcher {
 
     fn place(&self, frame: &[u32], info: &Info, band: &Range<usize>, known: usize, expect: Option<i32>) -> Option<(Candidate, bool)> {
         let mut found = self.exact(info, band, known, expect);
+        if found.is_empty() {
+            found = self.central(frame, band, known, expect);
+        }
         if found.is_empty() {
             found = self.tolerant(frame, band, known, expect);
         }
@@ -331,13 +433,64 @@ impl Stitcher {
         }
     }
 
+    /// [`Stitcher::exact`] on the middle half of the columns only, near where the frame was, for
+    /// when something at the edges (a scrollbar, a sidebar) stays put while the rest scrolls.
+    fn central(&self, frame: &[u32], band: &Range<usize>, known: usize, expect: Option<i32>) -> Vec<Candidate> {
+        let w = self.w;
+        if w < 64 {
+            return Vec::new();
+        }
+        let cols = w / 4..w - w / 4;
+        let lo = (self.y - self.h as i32).clamp(0, known as i32) as usize;
+        let hi = (self.y + 2 * self.h as i32).clamp(0, known as i32) as usize;
+        let mine = Info::of(&frame[band.start * w..band.end * w], w, &cols);
+        let theirs = Info::of(&self.pixels[lo * w..hi * w], w, &cols);
+        let mut rows: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (k, (&hash, &flat)) in theirs.hash.iter().zip(&theirs.flat).enumerate() {
+            if !flat {
+                rows.entry(hash).or_default().push(lo + k);
+            }
+        }
+        let mut votes: HashMap<i32, u32> = HashMap::new();
+        for (i, (&hash, &flat)) in mine.hash.iter().zip(&mine.flat).enumerate() {
+            if let Some(list) = rows.get(&hash).filter(|list| !flat && list.len() <= MAX_BUCKET) {
+                for &j in list {
+                    *votes.entry(j as i32 - (band.start + i) as i32).or_default() += 1;
+                }
+            }
+        }
+        let mut top: Vec<(i32, u32)> = votes.into_iter().collect();
+        top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut ys: Vec<i32> = top.into_iter().take(TOP).map(|(y, _)| y).collect();
+        self.add_expected(&mut ys, expect);
+        ys.into_iter()
+            .map(|y| {
+                let mut c = Candidate { y, matched: 0, compared: 0 };
+                for r in overlap(band, y, self.header, known) {
+                    let j = (y + r as i32) as usize;
+                    if !(lo..hi).contains(&j) {
+                        continue;
+                    }
+                    let (flat_mine, flat_theirs) = (mine.flat[r - band.start], theirs.flat[j - lo]);
+                    if flat_mine && flat_theirs {
+                        continue;
+                    }
+                    c.compared += 1;
+                    c.matched += (mine.hash[r - band.start] == theirs.hash[j - lo]) as u32;
+                }
+                c
+            })
+            .filter(|c| c.accepted(false))
+            .collect()
+    }
+
     fn tolerant(&self, frame: &[u32], band: &Range<usize>, known: usize, expect: Option<i32>) -> Vec<Candidate> {
         let w = self.w;
         let rows = known;
-        let profiles: Vec<Profile> = band.clone().map(|r| Profile::of(&frame[r * w..(r + 1) * w])).collect();
+        let profiles: Vec<Profile> = band.clone().map(|r| Profile::of(&frame[r * w + self.cols.start..r * w + self.cols.end])).collect();
         let lo = (self.y - self.h as i32).clamp(0, rows as i32) as usize;
         let hi = (self.y + 2 * self.h as i32).clamp(0, rows as i32) as usize;
-        let body: Vec<Profile> = (lo..hi).map(|j| Profile::of(&self.pixels[j * w..(j + 1) * w])).collect();
+        let body: Vec<Profile> = (lo..hi).map(|j| Profile::of(&self.pixels[j * w + self.cols.start..j * w + self.cols.end])).collect();
         let mut distinct: Vec<usize> = (0..profiles.len()).filter(|&i| !profiles[i].flat()).collect();
         if distinct.len() > ANCHORS {
             let stride = distinct.len() / ANCHORS + 1;
@@ -361,7 +514,7 @@ impl Stitcher {
                 for r in overlap(band, y, self.header, rows) {
                     let j = (y + r as i32) as usize;
                     let mine = &profiles[r - band.start];
-                    let theirs = if (lo..hi).contains(&j) { body[j - lo] } else { Profile::of(&self.pixels[j * w..(j + 1) * w]) };
+                    let theirs = if (lo..hi).contains(&j) { body[j - lo] } else { Profile::of(&self.pixels[j * w + self.cols.start..j * w + self.cols.end]) };
                     if mine.flat() && theirs.flat() {
                         continue;
                     }
@@ -423,7 +576,7 @@ impl Stitcher {
             let take = want.min(self.room()).min(end.saturating_sub(header));
             let rows = &frame[(end - take) * w..end * w];
             self.pixels.splice(header * w..header * w, rows.iter().map(|p| p | OPAQUE));
-            let new = Info::of(rows, w);
+            let new = Info::of(rows, w, &self.cols);
             self.info.hash.splice(header..header, new.hash);
             self.info.flat.splice(header..header, new.flat);
             for seam in self.seams.iter_mut().filter(|s| s.row >= header) {
@@ -446,7 +599,7 @@ impl Stitcher {
             let at = self.info.len();
             let rows = &frame[start * w..(start + take) * w];
             self.pixels.extend(rows.iter().map(|p| p | OPAQUE));
-            let new = Info::of(rows, w);
+            let new = Info::of(rows, w, &self.cols);
             for (k, (&hash, &flat)) in new.hash.iter().zip(&new.flat).enumerate() {
                 if !flat {
                     self.index.entry(hash).or_default().push((at + k) as u32);

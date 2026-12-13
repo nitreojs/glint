@@ -52,10 +52,11 @@ pub(super) fn spawn(
     monitors: Vec<Rect>,
     control: Arc<Control>,
     shared: Arc<Mutex<Shared>>,
+    edge_crop: usize,
 ) -> std::thread::JoinHandle<Stitcher> {
     std::thread::spawn(move || {
         let (w, h) = (region.w as usize, region.h as usize);
-        let mut stitcher = Stitcher::new(w, h, limit(w));
+        let mut stitcher = Stitcher::new(w, h, limit(w)).crop_edges_up_to(edge_crop);
         let ran = catch_unwind(AssertUnwindSafe(|| run(region, &monitors, &control, &shared, &mut stitcher)));
         if ran.is_err() {
             control.broken.store(true, Ordering::Relaxed);

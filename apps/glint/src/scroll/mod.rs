@@ -37,6 +37,8 @@ pub(crate) use pill::{AUTO, CANCEL, DONE};
 
 /// The smallest region that can be scrolled and stitched.
 const MIN_SIDE: i32 = 32;
+/// The widest band at an edge that is taken for a scrollbar, at 96 dpi.
+const SCROLLBAR_MAX: f32 = 32.0;
 const FADE_IN_MS: f32 = 160.0;
 const FADE_OUT_MS: f32 = 120.0;
 
@@ -101,7 +103,7 @@ impl Session {
         unsafe {
             let _ = DwmFlush();
         }
-        let worker = worker::spawn(region, monitors.to_vec(), control.clone(), shared.clone());
+        let worker = worker::spawn(region, monitors.to_vec(), control.clone(), shared.clone(), px(SCROLLBAR_MAX) as usize);
         #[cfg(not(test))]
         drop(shared);
         Ok(Session {
@@ -137,7 +139,7 @@ impl Session {
         if stitcher.is_empty() {
             return None;
         }
-        let (w, h) = (stitcher.width() as u32, stitcher.height() as u32);
+        let (w, h) = (stitcher.output_width() as u32, stitcher.height() as u32);
         let pixels = catch_unwind(AssertUnwindSafe(|| stitcher.into_image())).ok()?;
         Some(Finished { pixels, w, h })
     }
