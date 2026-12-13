@@ -370,8 +370,10 @@ impl Gallery {
 
     fn tile(&mut self, painter: &Painter, look: &Look, origin: egui::Pos2, i: usize, pointer: Option<egui::Pos2>, last: &mut HashMap<u64, Rect>) {
         let p = look.p;
+        let id = self.items[self.shown[i]].id;
+        let why = self.why(id).cloned();
         let item = &self.items[self.shown[i]];
-        let (id, kind) = (item.id, item.kind);
+        let kind = item.kind;
         let (rect, shown) = self.flip.place(id, self.grid.tile(i), self.now);
         last.insert(id, rect);
         let screen = rect.translate(origin.to_vec2());
@@ -430,7 +432,7 @@ impl Gallery {
             super::search::mark(painter, c, 5.0, self.accents[item.maker as usize], alpha);
         }
         let chars = ((r.width() - 24.0) / 6.6) as usize;
-        if !previewing && let Some(why) = self.why(id) {
+        if !previewing && let Some(why) = &why {
             marked(&painter.with_clip_rect(r.intersect(painter.clip_rect())), r, &why.fit(chars), arrived * shown * (1.0 - h));
         }
         if h > 0.0 && !previewing && let Some(local) = self.locals[self.shown[i]] {
