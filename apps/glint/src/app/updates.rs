@@ -35,7 +35,7 @@ impl Host for App {
 
     /// Nothing is being picked, edited, recorded or uploaded.
     fn idle(&self) -> bool {
-        matches!(self.state, State::Idle) && !upload::active() && !self.exiting
+        matches!(self.state, State::Idle) && self.scroll.is_none() && !upload::active() && !self.exiting
     }
 
     fn notify_update(&mut self, title: &str, text: &str, error: bool, click: Click) {
