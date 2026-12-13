@@ -128,7 +128,7 @@ static PROFILE: LazyLock<Regex> =
     LazyLock::new(|| pattern(r#"(?i)(?:^|[^A-Za-z0-9])(?:[A-Za-z]:)?[\\/](?:users|home)[\\/]([^\\/\s:*?"<>|]+)"#));
 static PREFIXED: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"(?:^|[^A-Za-z0-9_\-])((?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{16,}|xox[abprs]-[A-Za-z0-9\-]{10,}|sk-[A-Za-z0-9_\-]{20,}|[spr]k_(?:live|test)_[A-Za-z0-9]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_\-]{35}|npm_[A-Za-z0-9]{30,}|hf_[A-Za-z0-9]{30,}|whsec_[A-Za-z0-9]{24,}|SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}))",
+        r"(?:^|[^A-Za-z0-9_\-])((?:gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{16,}|xox[abprs]-[A-Za-z0-9\-]{10,}|sk-[A-Za-z0-9_\-]{20,}|[spr]k_(?:live|test)_[A-Za-z0-9]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_\-]{35}|npm_[A-Za-z0-9]{30,}|hf_[A-Za-z0-9]{30,}|whsec_[A-Za-z0-9]{24,}|SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}))",
     )
 });
 static JWT: LazyLock<Regex> =
@@ -396,6 +396,26 @@ fn phone(text: &str, hits: &mut Vec<Hit>) {
     }
 }
 
+/// How far the file name that ends a path goes on in `rest` (what follows a space in it): a few
+/// plain words, the last with an extension.
+fn file_name_ahead(rest: &str) -> Option<usize> {
+    let mut len = 0;
+    for token in rest.split(' ').take(2) {
+        let plain = token.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '(' | ')' | '.' | '\''));
+        if token.is_empty() || !plain {
+            return None;
+        }
+        len += token.len();
+        let extension = token.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()));
+        if extension {
+            return Some(len);
+        }
+        len += 1;
+    }
+
+    None
+}
+
 /// Where a path that begins at `from` ends: at a space only when what follows is more path.
 fn path_end(text: &str, from: usize, drive: bool, spaced: bool) -> usize {
     let stops = |i: usize, c: char| c.is_whitespace() || "\"<>|*?'`".contains(c) || (c == ':' && !(drive && i == from + 1));
@@ -408,10 +428,15 @@ fn path_end(text: &str, from: usize, drive: bool, spaced: bool) -> usize {
         let more = token.starts_with(|c: char| c.is_alphanumeric())
             && token.contains(['\\', '/'])
             && token.chars().nth(1).is_none_or(|c| c != ':');
-        if !more {
-            break;
+        if more {
+            end += 1;
+            continue;
         }
-        end += 1;
+        let last = text[from..end].rsplit(['\\', '/']).next().unwrap_or("");
+        match file_name_ahead(rest).filter(|_| !last.contains('.')) {
+            Some(len) => end += 1 + len,
+            None => break,
+        }
     }
     let mut path = &text[from..end];
     while let Some(last) = path.chars().last() {
@@ -474,6 +499,20 @@ fn uuid(s: &str) -> bool {
         && parts.iter().zip([8, 4, 4, 4, 12]).all(|(p, n)| p.len() == n && p.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
+/// `range` and, when a word that goes on in the same letters follows after a stray space, that
+/// word too: an engine can cut a long token in two. A GitHub token has the 36 characters
+/// after its prefix and no more.
+fn continued(text: &str, range: Range<usize>, github: bool) -> Range<usize> {
+    let s = &text[range.clone()];
+    let have = if github { s.len().saturating_sub(4) } else { 0 };
+    let Some(rest) = text[range.end..].strip_prefix(' ') else { return range };
+    let next: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')).collect();
+    let (lower, upper, digit) = classes(&next);
+    let more = next.len() >= 6 && digit && (lower || upper) && rest[next.len()..].chars().next().is_none_or(|c| !alnum(c));
+    let fits = !github || have + next.len() <= 36;
+    if more && fits { range.start..range.end + 1 + next.len() } else { range }
+}
+
 fn tokens(text: &str, hits: &mut Vec<Hit>) {
     for caps in PREFIXED.captures_iter(text) {
         let range = group(&caps, 1);
@@ -481,7 +520,7 @@ fn tokens(text: &str, hits: &mut Vec<Hit>) {
         let tail_ok = !text[range.end..].chars().next().is_some_and(alnum);
         let random = !s.starts_with("sk-") || s.chars().any(|c| c.is_ascii_digit());
         if tail_ok && random {
-            hit(hits, range, Kind::Token);
+            hit(hits, continued(text, range, s.starts_with("gh")), Kind::Token);
         }
     }
     for caps in JWT.captures_iter(text).chain(BEARER.captures_iter(text)).chain(BASIC.captures_iter(text)) {
@@ -495,7 +534,7 @@ fn tokens(text: &str, hits: &mut Vec<Hit>) {
         let mixed = letters && digit;
         let strong = value.len() >= 20 && [lower, upper, digit].iter().filter(|c| **c).count() >= 2;
         if !value.contains("://") && (mixed || strong) {
-            hit(hits, range, Kind::Token);
+            hit(hits, continued(text, range, value.starts_with("gh")), Kind::Token);
         }
     }
     for caps in LONG.captures_iter(text) {
@@ -585,15 +624,15 @@ fn plain(c: char) -> char {
 
 /// A stretch of a line with no column gap: its words, their text joined by spaces, and where
 /// each word sits in it.
-struct Run<'a> {
-    words: Vec<&'a Word>,
+struct Run {
+    words: Vec<Word>,
     text: String,
     spans: Vec<Range<usize>>,
     height: i32,
 }
 
-impl<'a> Run<'a> {
-    fn new(words: Vec<&'a Word>, height: i32) -> Run<'a> {
+impl Run {
+    fn new(words: Vec<Word>, height: i32) -> Run {
         let mut text = String::new();
         let mut spans = Vec::with_capacity(words.len());
         for word in &words {
@@ -642,19 +681,27 @@ impl<'a> Run<'a> {
     }
 }
 
-/// The stretches of `line` between column gaps.
-fn runs(line: &Line) -> Vec<Run<'_>> {
+/// A gap between two words this many times the line's height or narrower isn't a space: an
+/// engine cut a word in two.
+const JOINED_GAP: f32 = 0.12;
+
+/// The stretches of `line` between column gaps, with words that touch made one.
+fn runs(line: &Line) -> Vec<Run> {
     let height = line.height();
     let gap = (TAB_GAP * height.max(1) as f32) as i32;
-    let mut runs: Vec<Vec<&Word>> = Vec::new();
-    let mut last: Option<&Word> = None;
+    let joined = (JOINED_GAP * height.max(1) as f32) as i32;
+    let mut runs: Vec<Vec<Word>> = Vec::new();
     for word in line.words.iter().filter(|w| !w.text.trim().is_empty()) {
-        let apart = last.is_some_and(|l| word.rect.x - l.rect.right() >= gap);
-        if apart || runs.is_empty() {
-            runs.push(Vec::new());
+        let space = runs.last().and_then(|run| run.last()).map(|last| word.rect.x - last.rect.right());
+        match space {
+            Some(space) if space <= joined && space > -height => {
+                let last = runs.last_mut().and_then(|run| run.last_mut()).expect("a word came before");
+                last.text.push_str(word.text.trim());
+                last.rect = super::union(last.rect, word.rect);
+            }
+            Some(space) if space < gap => runs.last_mut().expect("a run came before").push(word.clone()),
+            _ => runs.push(vec![word.clone()]),
         }
-        runs.last_mut().expect("pushed above").push(word);
-        last = Some(word);
     }
 
     runs.into_iter().map(|words| Run::new(words, height)).collect()

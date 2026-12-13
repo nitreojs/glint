@@ -543,3 +543,35 @@ fn review_redact_shots() {
     ed.render_chrome(&painter, &font);
     shoot(&mut ed, "token-kept");
 }
+
+#[test]
+#[ignore = "needs a Windows text recognition language and D:\\glint-wt\\live\\redact-source.png: cargo test --release -p glint --lib -- --ignored --nocapture redact_fixture"]
+fn redact_fixture_leaves_no_part_of_the_token_or_the_path_readable() {
+    let bytes = std::fs::read(r"D:\glint-wt\live\redact-source.png").expect("the live fixture");
+    let image = glint_shell::paste::Image::decode(&bytes).expect("a png");
+    let (w, h) = (image.w as i32, image.h as i32);
+    let mut bright = Dib::new(w, h).unwrap();
+    bright.pixels_mut().copy_from_slice(&image.px);
+    let painter = Painter::new().unwrap();
+    let screen = Rect { x: 0, y: 0, w, h };
+    let mut ed = Editor::new(screen, None, vec![screen], 1.0);
+    let reading = choose(&mut ed, &bright, &painter);
+
+    let page = glint_shell::ocr::read(&reading.pixels, w as u32, h as u32).unwrap();
+    for line in &page.lines {
+        println!("{:?}", line.words.iter().map(|x| (&x.text[..], x.rect)).collect::<Vec<_>>());
+    }
+    let matches = glint_core::text::sensitive::find(&page);
+    for m in &matches {
+        println!("{:?} {:?} {:?}", m.kind, m.text, m.rect);
+    }
+    ed.set_redaction(reading.id, Ok(matches));
+    let (px, rect) = pixels_of(&mut ed, &bright, &painter);
+
+    let after = glint_shell::ocr::read(&px, rect.w as u32, rect.h as u32).unwrap().text();
+    println!("{after}");
+    for secret in ["ghp", "8fK2", "mQ9x", "Lr4T", "zW7v", "N1bY", "bY6c", "H3sJ", "dP5a", "P5aE", "Users", "anna", "taxes", "2026", "pdf", "petrova", "example.com", "7946", "0958", "10.24", "8.17"] {
+        assert!(!after.contains(secret), "{secret} still reads in {after:?}");
+    }
+    assert!(after.contains("build finished in 42 seconds"), "{after:?}");
+}
