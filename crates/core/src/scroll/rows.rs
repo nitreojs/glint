@@ -6,8 +6,8 @@ pub(super) const OPAQUE: u32 = 0xFF00_0000;
 const BINS: usize = 16;
 /// A row whose luminance spans less than this carries no evidence for the tolerant match.
 const FLAT_CONTRAST: u8 = 24;
-const CLOSE_SUM: i32 = 120;
-const CLOSE_MAX: i32 = 48;
+const CLOSE_SUM: i32 = 64;
+const CLOSE_MAX: i32 = 24;
 
 pub(super) struct Info {
     pub hash: Vec<u64>,

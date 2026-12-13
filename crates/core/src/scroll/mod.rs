@@ -25,6 +25,9 @@ const MIN_BAND: usize = 16;
 /// The share of compared rows a placement must match.
 const ACCEPT: f32 = 0.5;
 const MIN_MATCHED: u32 = 5;
+/// Coarse profiles of different text rows look alike, so a tolerant match has to be stricter.
+const ACCEPT_TOLERANT: f32 = 0.75;
+const MIN_MATCHED_TOLERANT: u32 = 12;
 /// Fewer matching rows than this leave the placement uncertain.
 const WEAK_MATCHED: u32 = 20;
 const RIVAL_GAP: f32 = 0.1;
@@ -68,8 +71,12 @@ impl Candidate {
         self.matched as f32 / self.compared.max(1) as f32
     }
 
-    fn accepted(&self) -> bool {
-        self.matched >= MIN_MATCHED && self.score() >= ACCEPT
+    fn accepted(&self, tolerant: bool) -> bool {
+        if tolerant {
+            self.matched >= MIN_MATCHED_TOLERANT && self.score() >= ACCEPT_TOLERANT
+        } else {
+            self.matched >= MIN_MATCHED && self.score() >= ACCEPT
+        }
     }
 }
 
@@ -273,7 +280,7 @@ impl Stitcher {
                 }
                 c
             })
-            .filter(Candidate::accepted)
+            .filter(|c| c.accepted(false))
             .collect()
     }
 
@@ -324,7 +331,7 @@ impl Stitcher {
                 }
                 c
             })
-            .filter(Candidate::accepted)
+            .filter(|c| c.accepted(true))
             .collect()
     }
 
