@@ -1,6 +1,7 @@
 //! Pinned screenshots: borderless topmost windows showing a shot where it was taken. Drag to
 //! move, wheel to zoom (Ctrl+wheel: opacity), double-click or Esc to close, right-click for
-//! glint's menu. Pins live on the thread that opens them; copy and save go back to the owner.
+//! glint's menu; Ctrl+C, Ctrl+Shift+C and Ctrl+S copy, copy text and save like the editor's. Pins
+//! live on the thread that opens them; copy, copy text and save go back to the owner.
 
 use std::cell::RefCell;
 
@@ -8,7 +9,7 @@ use glint_core::log::log;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, GdiFlush};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_ESCAPE, VK_S, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
@@ -31,6 +32,7 @@ const MK_CONTROL: usize = 0x0008;
 const ID_COPY: usize = 1;
 const ID_SAVE: usize = 2;
 const ID_CLOSE: usize = 3;
+const ID_TEXT: usize = 4;
 
 struct Pin {
     hwnd: HWND,
@@ -157,7 +159,7 @@ impl Pin {
         self.show(self.origin())
     }
 
-    /// Hands a copy of the shot to the owner (copy / save), like the editor's buttons.
+    /// Hands a copy of the shot to the owner (copy / copy text / save), like the editor's buttons.
     fn send(&self, output: Output) {
         let s = &self.shot;
         let (pixels, source) = (s.pixels.clone(), s.source.clone());
@@ -171,8 +173,8 @@ impl Pin {
     }
 }
 
-/// Pins `shot` over the desktop where it was taken. Copy and save from its menu (in `accent`)
-/// post a `Box<Shot>` (output `Copy` / `Save`) in LPARAM of `msg` to `owner`.
+/// Pins `shot` over the desktop where it was taken. Copy, copy text and save from its menu (in
+/// `accent`) post a `Box<Shot>` (output `Copy` / `Text` / `Save`) in LPARAM of `msg` to `owner`.
 pub(crate) fn open(shot: Shot, owner: HWND, msg: u32, accent: [u8; 3]) -> Result<(), String> {
     unsafe {
         let hinst = GetModuleHandleW(None).map_err(|e| e.to_string())?;
@@ -229,8 +231,9 @@ fn close(hwnd: HWND) {
 /// The pin's menu, glint's own like the tray's.
 fn items() -> Vec<Item> {
     vec![
-        Item::command(ID_COPY, "copy").glyph(Glyph::Copy),
-        Item::command(ID_SAVE, "save").glyph(Glyph::Save),
+        Item::command(ID_COPY, "copy").glyph(Glyph::Copy).keys(Some("Ctrl+C")),
+        Item::command(ID_TEXT, "copy text").glyph(Glyph::Text).keys(Some("Ctrl+Shift+C")),
+        Item::command(ID_SAVE, "save").glyph(Glyph::Save).keys(Some("Ctrl+S")),
         Item::separator(),
         Item::command(ID_CLOSE, "close").glyph(Glyph::Clear).keys(Some("Esc")),
     ]
@@ -247,9 +250,16 @@ fn menu(hwnd: HWND, keyboard: bool) {
         Some(ID_SAVE) => {
             with_pin(hwnd, |p| p.send(Output::Save));
         }
+        Some(ID_TEXT) => {
+            with_pin(hwnd, |p| p.send(Output::Text));
+        }
         Some(ID_CLOSE) => close(hwnd),
         _ => {}
     }
+}
+
+fn held(key: VIRTUAL_KEY) -> bool {
+    unsafe { GetKeyState(key.0 as i32) < 0 }
 }
 
 fn screen_point(lp: LPARAM) -> (i32, i32) {
@@ -262,6 +272,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_NCHITTEST => return LRESULT(HTCAPTION as isize),
         WM_NCLBUTTONDBLCLK => close(hwnd),
         WM_KEYDOWN if wp.0 == VK_ESCAPE.0 as usize => close(hwnd),
+        WM_KEYDOWN if held(VK_CONTROL) => {
+            let output = match (wp.0 as u16, held(VK_SHIFT)) {
+                (k, true) if k == VK_C.0 => Some(Output::Text),
+                (k, false) if k == VK_C.0 => Some(Output::Copy),
+                (k, false) if k == VK_S.0 => Some(Output::Save),
+                _ => None,
+            };
+            match output {
+                Some(output) => {
+                    with_pin(hwnd, |p| p.send(output));
+                }
+                None => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+            }
+        }
         WM_NCRBUTTONDOWN => {}
         WM_NCRBUTTONUP => menu(hwnd, false),
         WM_CONTEXTMENU => menu(hwnd, screen_point(lp) == (-1, -1)),

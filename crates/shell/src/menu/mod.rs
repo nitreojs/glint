@@ -70,6 +70,8 @@ pub enum Glyph {
     Open,
     /// Two overlapping squares.
     Copy,
+    /// Lines of text in a viewfinder's corners: read the text in a picture.
+    Text,
     /// An arrow up from a line.
     Upload,
     /// An arrow down onto a line: save to a file.
