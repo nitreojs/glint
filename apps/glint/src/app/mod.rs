@@ -30,6 +30,7 @@ use crate::picker::{self, Picked, Purpose};
 use crate::platform::{RecorderBackend, RecordingSession, ScreenCapture, ScreenshotTarget};
 use crate::platform::paths::{migrate_output_dir, unique_path};
 use crate::platform::windows_backend::{CaptureError, CaptureStarted, WindowsCapture, WindowsRecorder, recording_params};
+use crate::scroll::{self, Session as ScrollSession};
 use crate::session::{self, Command, Effect, RecordTarget};
 use crate::shot::editor::Output;
 use crate::shot::read::{self, Copied};
@@ -56,6 +57,8 @@ const WM_APP_DONE: u32 = WM_APP + 3;
 const WM_APP_QUIT: u32 = WM_APP + 4;
 /// Posted by the indicator pill's buttons (see the handler for WPARAM values).
 const WM_APP_STOP: u32 = WM_APP + 5;
+/// Posted by the scrolling capture's pill buttons (see the handler for WPARAM values).
+const WM_APP_SCROLL: u32 = WM_APP + 6;
 const COUNTDOWN_TIMER_ID: usize = 7;
 /// Windows' language settings, where languages that text can be read in are added.
 const LANGUAGE_SETTINGS: &str = "ms-settings:regionlanguage";
@@ -81,6 +84,13 @@ struct Recording {
     indicator: Option<Indicator>,
     size: (i32, i32),
     fps: f64,
+}
+
+/// A running scrolling capture, and what it was a capture of.
+struct ScrollRun {
+    session: ScrollSession,
+    region: Rect,
+    source: Option<glint_core::naming::Source>,
 }
 
 struct RecordingSize {
@@ -109,6 +119,7 @@ struct App {
     monitor_hotkey: Option<String>,
     pause_hotkey: Option<String>,
     state: State,
+    scroll: Option<ScrollRun>,
     tray: Tray,
     taskbar_created: u32,
     click: ClickTarget,
@@ -211,6 +222,12 @@ impl App {
     }
 
     fn capture_command(&mut self, command: Command) {
+        if self.scroll.is_some() {
+            if matches!(command, Command::Screenshot(ScreenshotTarget::Region)) {
+                self.finish_scroll(true);
+            }
+            return;
+        }
         match self.state.effect(command, true) {
             Some(Effect::Capture(ScreenshotTarget::Region)) => self.start_selection(true),
             Some(Effect::Capture(target)) => self.capture_screen(target),
@@ -276,12 +293,76 @@ impl App {
 
     /// Picks a region whose text is copied, without the editor.
     fn copy_text(&mut self) {
-        if !matches!(self.state, State::Idle) {
+        if !matches!(self.state, State::Idle) || self.scroll.is_some() {
             return;
         }
         self.reload();
         let started = self.capture_backend().select(Purpose::Text, &self.cfg);
         self.capture_started(started, Subject::Region);
+    }
+
+    /// The tray menu's "scrolling screenshot…": picks a region, which is then scrolled and captured.
+    pub(super) fn start_scroll_selection(&mut self) {
+        if !matches!(self.state, State::Idle) || self.scroll.is_some() {
+            return;
+        }
+        self.front = front_window();
+        self.reload();
+        let started = self.capture_backend().select(Purpose::Scroll, &self.cfg);
+        self.capture_started(started, Subject::Region);
+    }
+
+    fn begin_scroll(&mut self, region: Rect, source: Option<glint_core::naming::Source>) {
+        let monitors: Vec<Rect> = match glint_shell::monitors::enumerate() {
+            Ok(outputs) => outputs.iter().map(|o| o.rect).filter(|r| r.intersect(&region).is_some()).collect(),
+            Err(_) => Vec::new(),
+        };
+        let accent = self.cfg.accent_rgb();
+        match ScrollSession::start(region, &monitors, self.hwnd, WM_APP_SCROLL, self.cfg.indicator_inside, accent) {
+            Ok(session) => {
+                self.grab_escape();
+                self.scroll = Some(ScrollRun { session, region, source });
+            }
+            Err(e) => {
+                log(&format!("scrolling capture: {e}"));
+                self.notify("glint: couldn't start the scrolling capture", &e, true, ClickTarget::Log);
+            }
+        }
+    }
+
+    fn on_scroll_button(&mut self, button: usize) {
+        match button {
+            scroll::AUTO => {
+                if let Some(run) = &self.scroll {
+                    run.session.toggle_auto();
+                }
+            }
+            scroll::DONE => self.finish_scroll(true),
+            scroll::CANCEL => self.finish_scroll(false),
+            _ => {}
+        }
+    }
+
+    /// Ends the scrolling capture; `deliver` hands what was stitched on like a finished screenshot.
+    fn finish_scroll(&mut self, deliver: bool) {
+        let Some(ScrollRun { session, region, source }) = self.scroll.take() else { return };
+        self.release_escape();
+        if !deliver {
+            return drop(session);
+        }
+        if let Some(done) = session.finish() {
+            let shot = Shot { pixels: done.pixels, w: done.w, h: done.h, alpha: false, at: region, output: Output::Default, source };
+            self.finish_shot(shot, Subject::Region);
+        }
+    }
+
+    /// Esc: cancels what is waiting for it, the scrolling capture or the countdown.
+    fn escape(&mut self) {
+        if self.scroll.is_some() {
+            self.finish_scroll(false);
+        } else {
+            self.cancel_countdown();
+        }
     }
 
     fn capture_backend(&self) -> WindowsCapture {
@@ -319,6 +400,14 @@ impl App {
         let State::Selecting(picker) = std::mem::replace(&mut self.state, State::Idle) else { return };
         let sel = match picked {
             Some(Picked::Region(sel)) if !self.exiting => sel,
+            Some(Picked::Scroll(sel)) if !self.exiting => {
+                picker::dismiss(picker);
+                return self.begin_scroll(sel.rect, sel.source);
+            }
+            Some(Picked::Shot(shot)) if !self.exiting && shot.output == Output::Scroll => {
+                picker::dismiss(picker);
+                return self.begin_scroll(shot.at, shot.source);
+            }
             Some(Picked::Shot(shot)) if !self.exiting => {
                 picker::dismiss(picker);
                 return self.finish_shot(shot, Subject::Region);
@@ -642,6 +731,7 @@ impl App {
     /// Exit: finish a running recording first so the file is finalized.
     fn exit(&mut self) {
         self.exiting = true;
+        self.finish_scroll(false);
         match &self.state {
             State::Recording(_) => self.stop_recording(false),
             State::Saving(_) => {}
@@ -710,7 +800,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         WM_HOTKEY if wp.0 as i32 == ESC_HOTKEY_ID => {
-            with_app(|a| a.cancel_countdown());
+            with_app(|a| a.escape());
             return LRESULT(0);
         }
         WM_TIMER if wp.0 == COUNTDOWN_TIMER_ID => {
@@ -730,6 +820,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_APP_STOP => {
             with_app(|a| a.on_indicator(wp.0));
+            return LRESULT(0);
+        }
+        WM_APP_SCROLL => {
+            with_app(|a| a.on_scroll_button(wp.0));
             return LRESULT(0);
         }
         update::WM_UPDATE_CHECK => {
@@ -879,6 +973,7 @@ pub fn run() {
             monitor_hotkey: None,
             pause_hotkey: None,
             state: State::Idle,
+            scroll: None,
             tray,
             taskbar_created: window::taskbar_created(),
             click: ClickTarget::None,

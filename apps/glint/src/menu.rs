@@ -7,6 +7,7 @@ pub(crate) enum Command {
     CopyText,
     AllScreens,
     Monitor,
+    Scroll,
     Trim,
     Gallery,
     Recent,
@@ -33,6 +34,7 @@ pub(crate) struct MenuState {
     /// Copying the text in a picked region is offered.
     pub copy_text: bool,
     pub trim: Option<bool>,
+    pub scroll: bool,
     pub gallery: bool,
     pub recent: bool,
     pub update: bool,
@@ -58,6 +60,9 @@ pub(crate) fn items(state: MenuState) -> Vec<Item> {
         menu.push(item(Pause, if paused { "resume" } else { "pause" }, true));
     }
     menu.push(item(Region, "screenshot", idle));
+    if state.scroll {
+        menu.push(item(Scroll, "scrolling screenshot", idle));
+    }
     if state.copy_text {
         menu.push(item(CopyText, "copy text", idle));
     }

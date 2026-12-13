@@ -13,6 +13,8 @@ pub enum Output {
     Pin,
     /// Copy the text it shows, or what the QR codes it shows hold, instead of the picture.
     Text,
+    /// Not a result: the region is to be captured by scrolling.
+    Scroll,
 }
 
 use crate::geom::rect::Rect;

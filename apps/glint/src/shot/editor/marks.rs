@@ -154,6 +154,7 @@ impl Mark {
             Tool::Cursor => Mark::Cursor { at, sprite: Sprite::default(), size: strength },
             Tool::Grab => Mark::Grab { src: rect, rect },
             Tool::Image => unreachable!("pictures are pasted, not drawn"),
+            Tool::Scroll => unreachable!("the scroll tool starts a capture, it draws nothing"),
         }
     }
 

@@ -26,6 +26,7 @@ const ID_UPDATE: usize = 109;
 const ID_SHOT_MONITOR: usize = 110;
 const ID_GALLERY: usize = 111;
 const ID_COPY_TEXT: usize = 112;
+const ID_SHOT_SCROLL: usize = 113;
 const ID_RECENT: usize = 1000;
 const ID_CLEAR_HISTORY: usize = 1199;
 const RECENT: usize = 10;
@@ -110,6 +111,7 @@ fn recent_action(hwnd: HWND, e: &Entry, action: usize) {
 /// What glint is doing, for the menu's header: the version when there's nothing to say.
 fn status() -> Option<String> {
     with_app(|a| match &a.state {
+        _ if a.scroll.is_some() => "scrolling capture".to_string(),
         State::Idle if upload::active() => "uploading…".to_string(),
         State::Idle => match a.update.ready_version() {
             Some(v) => format!("{} → {v}", env!("CARGO_PKG_VERSION")),
@@ -133,7 +135,7 @@ pub(super) fn show_menu(hwnd: HWND, keyboard: bool) {
             _ => None,
         };
         let counting = matches!(a.state, State::Countdown(_));
-        let busy = a.state.is_busy();
+        let busy = a.state.is_busy() || a.scroll.is_some();
         let keys = [&a.hotkey, &a.shot_hotkey, &a.full_hotkey, &a.monitor_hotkey, &a.pause_hotkey].map(Clone::clone);
         (counting, paused, busy, keys, a.cfg.accent_rgb())
     }) else {
@@ -151,6 +153,7 @@ pub(super) fn show_menu(hwnd: HWND, keyboard: bool) {
         record_window: false,
         copy_text: true,
         trim: Some(last.is_some()),
+        scroll: true,
         gallery: true,
         recent: !recent.is_empty(),
         update: update.is_some(),
@@ -169,6 +172,7 @@ pub(super) fn show_menu(hwnd: HWND, keyboard: bool) {
             CopyText => command(ID_COPY_TEXT, Glyph::Text),
             AllScreens => command(ID_SHOT_ALL, Glyph::Screens).keys(full_hotkey.as_deref()),
             Monitor => command(ID_SHOT_MONITOR, Glyph::Monitor).keys(monitor_hotkey.as_deref()),
+            Scroll => command(ID_SHOT_SCROLL, Glyph::Scroll),
             Trim => command(ID_TRIM, Glyph::Trim),
             Gallery => command(ID_GALLERY, Glyph::Gallery),
             Recent => Item::submenu(label, if recent.is_empty() { Vec::new() } else { recent_menu(&recent) }).glyph(Glyph::Recent),
@@ -199,6 +203,9 @@ pub(super) fn show_menu(hwnd: HWND, keyboard: bool) {
         }
         ID_SHOT_ALL | ID_SHOT_MONITOR => {
             with_app(|a| a.shot_screens(cmd == ID_SHOT_MONITOR));
+        }
+        ID_SHOT_SCROLL => {
+            with_app(|a| a.start_scroll_selection());
         }
         ID_TRIM => {
             if let Some(path) = last

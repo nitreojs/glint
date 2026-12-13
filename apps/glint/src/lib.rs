@@ -8,6 +8,8 @@ pub mod gallery;
 mod indicator;
 #[cfg(windows)]
 mod picker;
+#[cfg(windows)]
+mod scroll;
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 mod menu;
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]

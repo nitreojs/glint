@@ -31,7 +31,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glint_core::edit_history::Undo;
-use glint_core::config::toolbar::{Slot, ToolKeys};
+use glint_core::config::toolbar::{Slot, ToolKeys, offered};
 use glint_core::geom::rect::Rect;
 use glint_core::geom::snap;
 use glint_core::markup::selection::{snap_moved, snap_resized};
@@ -220,6 +220,8 @@ pub(crate) struct Editor {
     wheel_group: Option<(usize, Instant)>,
     wheel_acc: i32,
     tool: Option<Tool>,
+    /// Canvas mode: the scroll tool waits for the region the picker picks next.
+    scroll_armed: bool,
     color: Ink,
     /// The custom colours on the palette, newest first.
     customs: Vec<Ink>,
@@ -332,6 +334,7 @@ impl Editor {
             wheel_group: None,
             wheel_acc: 0,
             tool: None,
+            scroll_armed: false,
             color: PALETTE[0],
             customs: palette::recent_customs(),
             picker: None,
@@ -400,6 +403,9 @@ impl Editor {
     /// The region tool picked `sel`: that's the shot, finished, unless `edit` opens it in here.
     pub(crate) fn region_picked(&mut self, sel: Rect, cutout: Option<Vec<Rect>>, edit: bool) -> Event {
         self.set_selection(sel, cutout);
+        if std::mem::take(&mut self.scroll_armed) {
+            return Event::Finish(Output::Scroll);
+        }
         if edit { Event::Repaint } else { Event::Finish(Output::Default) }
     }
 
@@ -694,7 +700,7 @@ impl Editor {
             _ => return None,
         };
         let t = self.keys.owner(key)?;
-        self.slots.contains(&Slot::Tool(t)).then_some(TOOLS[t])
+        (self.slots.contains(&Slot::Tool(t)) && offered(t)).then_some(TOOLS[t])
     }
 
     fn pill_text(&self) -> Option<(Item, String)> {
@@ -1271,6 +1277,7 @@ impl Editor {
             Item::Region => {
                 self.commit();
                 self.tool = None;
+                self.scroll_armed = false;
                 self.picked = None;
                 self.pick = None;
                 if self.selected {
@@ -1291,8 +1298,19 @@ impl Editor {
                 }
                 self.pick = self.hover_pick(self.mouse);
             }
+            Item::Tool(Tool::Scroll) => {
+                if self.selected {
+                    return Event::Finish(Output::Scroll);
+                }
+                self.commit();
+                self.tool = None;
+                self.picked = None;
+                self.pick = None;
+                self.scroll_armed = !self.scroll_armed;
+            }
             Item::Tool(t) => {
                 self.commit();
+                self.scroll_armed = false;
                 self.tool = if self.tool == Some(t) { None } else { Some(t) };
                 if self.tool == Some(Tool::Redact) {
                     self.start_reading();
@@ -1788,6 +1806,37 @@ mod tests {
         assert!(matches!(ed.key(0x0D, false, false), Event::Finish(Output::Default)), "Enter finishes");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn the_scroll_tool_finishes_a_picked_region_or_waits_for_one() {
+        let screen = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let sel = Rect { x: 100, y: 200, w: 300, h: 150 };
+        let mut picked = editor();
+        let scroll = cell(&picked, Item::Tool(Tool::Scroll));
+        picked.mouse_down(scroll, 0);
+        let event = picked.mouse_up(scroll);
+        assert!(matches!(event, Event::Finish(Output::Scroll)), "a region is picked: scroll it");
+        assert_eq!(picked.tip(Item::Tool(Tool::Scroll)).as_deref(), Some("scrolling capture  ·  S"));
+        assert!(matches!(editor().key(0x53, false, false), Event::Finish(Output::Scroll)), "S too");
+
+        let mut canvas = Editor::canvas(screen, vec![screen], 1.0, (500, 400));
+        let at = cell(&canvas, Item::Tool(Tool::Scroll));
+        click(&mut canvas, at);
+        assert!(canvas.picks_region() && canvas.scroll_armed, "armed: the next picked region is it");
+        assert!(canvas.marks.is_empty());
+        assert!(matches!(canvas.region_picked(sel, None, false), Event::Finish(Output::Scroll)));
+        assert_eq!(canvas.output_rect(), sel);
+
+        let mut again = Editor::canvas(screen, vec![screen], 1.0, (500, 400));
+        again.key(0x53, false, false);
+        again.key(0x53, false, false);
+        assert!(!again.scroll_armed, "S again disarms");
+        again.key(0x53, false, false);
+        again.key(0x50, false, false);
+        assert!(!again.scroll_armed && !again.picks_region(), "another tool takes over");
+        assert!(matches!(again.region_picked(sel, None, false), Event::Finish(Output::Default)));
+    }
+
     #[test]
     fn selection_snaps_to_nearby_edges() {
         let mut ed = editor();
@@ -2234,7 +2283,8 @@ mod tests {
         use glint_core::config::toolbar::KeyKind;
         let mut ed = editor();
         let tools = |ed: &Editor| ed.cells.iter().filter_map(|(i, _)| if let Item::Tool(t) = i { Some(*t) } else { None }).collect::<Vec<_>>();
-        assert_eq!(tools(&ed), TOOLS, "today's toolbar by default");
+        let offered: Vec<Tool> = TOOLS.into_iter().filter(|t| offered(*t as usize)).collect();
+        assert_eq!(tools(&ed), offered, "today's toolbar by default");
         assert_eq!(ed.tip(Item::Tool(Tool::Eraser)).as_deref(), Some("smart eraser  ·  9 / E"));
         assert_eq!(ed.tip(Item::Tool(Tool::Image)).as_deref(), Some("clipboard  ·  V  ·  Ctrl+V pastes"));
 

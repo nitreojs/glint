@@ -34,6 +34,17 @@ or don't stop there: pens, arrows, boxes, numbered steps, text in any font you h
 
 <img src="docs/readme/1-screenshot.avif" alt="taking a screenshot and marking it up" width="880">
 
+## scrolling screenshots
+
+pick a region from the tray menu (**scrolling screenshot…**) or press `s` in the screenshot editor, then scroll\
+glint stitches what you scroll past into one tall image and shows it growing beside the region
+
+- press play on the pill and glint scrolls the window for you, until the end or until something goes wrong\
+  sticky headers and footers are kept once, and a spot it isn't sure about is marked in amber
+- lost the place? the pill turns amber: scroll back a little and it carries on
+- the check (or the screenshot hotkey) finishes it like any screenshot, the x (or `esc`) throws it away
+- windows only, for now
+
 ## pin a grab
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/readme/head-grab-light.png"><img src="docs/readme/head-grab.png" alt="grab a piece, make it bigger" width="880"></picture>

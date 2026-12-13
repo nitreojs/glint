@@ -6,8 +6,22 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer};
 
 /// The editor's tools by the names config.toml uses, in the default toolbar order.
-pub const TOOLS: [&str; 13] =
-    ["pen", "highlighter", "arrow", "rectangle", "blur", "pixelate", "eraser", "text", "step", "cursor", "grab", "clipboard", "redact"];
+pub const TOOLS: [&str; 14] = [
+    "pen",
+    "highlighter",
+    "arrow",
+    "rectangle",
+    "blur",
+    "pixelate",
+    "eraser",
+    "text",
+    "step",
+    "cursor",
+    "grab",
+    "clipboard",
+    "redact",
+    "scroll",
+];
 /// What config.toml writes for a separator.
 pub const SEPARATOR: &str = "|";
 /// Picks the region in draw-first shots, so no tool can have it.
@@ -31,6 +45,7 @@ const DEFAULT_KEYS: [Keys; TOOLS.len()] = [
     keys(None, b'G'),
     keys(None, b'V'),
     keys(None, b'K'),
+    keys(None, b'S'),
 ];
 
 /// A place on the toolbar: a tool (an index into [`TOOLS`]) or a separator.
@@ -61,9 +76,19 @@ pub fn tidy(slots: impl IntoIterator<Item = Slot>) -> Vec<Slot> {
     out
 }
 
-/// The tools `slots` leaves out, in [`TOOLS`] order.
+/// A tool this build can run.
+pub fn offered(tool: usize) -> bool {
+    TOOLS.get(tool).is_some_and(|name| *name != "scroll" || cfg!(windows))
+}
+
+/// `slots` without the tools this build can't run.
+pub fn offered_slots(slots: &[Slot]) -> Vec<Slot> {
+    slots.iter().copied().filter(|s| !matches!(s, Slot::Tool(t) if !offered(*t))).collect()
+}
+
+/// The tools this build offers that `slots` leaves out, in [`TOOLS`] order.
 pub fn hidden(slots: &[Slot]) -> impl Iterator<Item = usize> + '_ {
-    (0..TOOLS.len()).filter(|t| !slots.contains(&Slot::Tool(*t)))
+    (0..TOOLS.len()).filter(|t| offered(*t) && !slots.contains(&Slot::Tool(*t)))
 }
 
 /// Reads `toolbar`: unknown names are skipped, and so is a tool named twice.
@@ -220,7 +245,19 @@ mod tests {
         assert_eq!(tidy([s, t(0), s, s, t(2), t(0), s, t(99), s]), [t(0), s, t(2)]);
         assert_eq!(tidy([s, s]), []);
         assert_eq!(tidy(default_slots()), default_slots());
-        assert_eq!(hidden(&[t(1), s, t(3)]).count(), TOOLS.len() - 2);
+        assert_eq!(hidden(&[t(1), s, t(3)]).count(), (0..TOOLS.len()).filter(|&i| offered(i)).count() - 2);
+    }
+
+    #[test]
+    fn a_tool_this_build_cannot_run_is_not_offered_but_stays_in_the_slots() {
+        let scroll = tool("scroll");
+        let slots = default_slots();
+
+        assert_eq!(offered(scroll), cfg!(windows));
+        assert!(offered(tool("pen")) && !offered(TOOLS.len()));
+        assert_eq!(offered_slots(&slots).contains(&Slot::Tool(scroll)), cfg!(windows));
+        assert_eq!(hidden(&[]).any(|t| t == scroll), cfg!(windows));
+        assert_eq!(ToolKeys::default().owner(b'S'), Some(scroll));
     }
 
     #[test]

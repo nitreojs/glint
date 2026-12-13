@@ -101,6 +101,8 @@ pub(crate) enum Purpose {
     Shot { draw_first: bool },
     /// The picked region's text is copied, without the editor.
     Text,
+    /// The picked region is captured by scrolling it, with no editor in between.
+    Scroll,
 }
 
 impl Purpose {
@@ -113,6 +115,7 @@ impl Purpose {
 pub(crate) enum Picked {
     Region(Selection),
     Shot(Shot),
+    Scroll(Selection),
 }
 
 /// What a pick takes (desktop coordinates): the rect, the parts of it kept for a multi-window
@@ -391,7 +394,7 @@ pub(crate) fn open(owner: HWND, msg: u32, outputs: Vec<Monitor>, purpose: Purpos
                 purpose,
                 fit: match purpose {
                     Purpose::Record { min } => Fit { min, even: true },
-                    Purpose::Shot { .. } | Purpose::Text => Fit::ANY,
+                    Purpose::Shot { .. } | Purpose::Text | Purpose::Scroll => Fit::ANY,
                 },
                 sel: None,
                 label: None,
@@ -947,7 +950,7 @@ impl State {
                 let fps = overlapped(desktop, &self.outputs).map(Monitor::native_fps).max().unwrap_or_default();
                 format!("{} × {}   ·   {} fps", target.w, target.h, fps)
             }
-            Purpose::Shot { .. } | Purpose::Text => format!("{} × {}", target.w, target.h),
+            Purpose::Shot { .. } | Purpose::Text | Purpose::Scroll => format!("{} × {}", target.w, target.h),
         };
         let same_text = self.label.as_ref().filter(|l| l.text == text);
         let (lw, lh) = match same_text {
@@ -1019,6 +1022,10 @@ impl State {
                         Action::Finish(None)
                     }
                 }
+            }
+            Purpose::Scroll => {
+                let outputs = overlapped(rect, &self.outputs).cloned().collect();
+                Action::Finish(Some(Picked::Scroll(Selection { rect, outputs, source })))
             }
             Purpose::Shot { .. } => {
                 self.set_gliding(false);
