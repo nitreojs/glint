@@ -6,6 +6,7 @@
 use crate::geom::rect::Rect;
 
 pub mod script;
+pub mod sensitive;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Word {
