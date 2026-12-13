@@ -309,11 +309,11 @@ fn the_thumbnail_follows_the_image() {
     let mut thumb = thumb::Thumb::new(W, W / 2);
     for top in [0, 40, 80, 120] {
         st.push(&screen.frame(top), None);
-        thumb.update(&st);
+        thumb.update(&mut st);
     }
 
     let mut fresh = thumb::Thumb::new(W, W / 2);
-    fresh.update(&st);
+    fresh.update(&mut st);
 
     assert_eq!(thumb.pixels(), fresh.pixels());
     assert_eq!((thumb.width(), thumb.rows()), (W / 2, st.height().div_ceil(2)));
@@ -348,4 +348,61 @@ fn timing_for_a_large_region() {
         let per = started.elapsed() / 3;
         println!("1500x1200 noise={noise}: {per:?} per frame, {placed} placed");
     }
+}
+
+#[test]
+fn a_big_change_in_place_does_not_lock_a_header() {
+    let screen = Screen::plain(text(900, 14));
+    let mut st = stitcher();
+    st.push(&screen.frame(0), None);
+    let mut changed = screen.frame(0);
+    changed[30 * W..].fill(0xFF33_6699);
+    for (i, p) in changed[30 * W..].iter_mut().enumerate() {
+        *p ^= (i as u32).wrapping_mul(2_654_435_761) & 0x0F_0F0F;
+    }
+
+    st.push(&changed, None);
+
+    assert_eq!(st.sticky(), (0, 0));
+}
+
+#[test]
+fn a_header_that_stops_staying_put_is_given_up() {
+    let doc = text(1500, 15);
+    let chromed = Screen::chromed(doc.clone(), 20, 0);
+    let plain = Screen::plain(doc);
+    let mut st = stitcher();
+    st.push(&chromed.frame(100), None);
+    st.push(&chromed.frame(140), None);
+    assert_eq!(st.sticky().0, 20);
+
+    let first = st.push(&plain.frame(160), None);
+    let second = st.push(&plain.frame(200), None);
+
+    assert!(matches!(first, Outcome::Placed { shift: 40, .. }), "{first:?}");
+    assert!(matches!(second, Outcome::Placed { shift: 40, .. }), "{second:?}");
+    assert_eq!(st.sticky().0, 0);
+}
+
+#[test]
+fn a_frame_far_above_the_start_cannot_reach_past_itself() {
+    let screen = Screen::chromed(text(1500, 16), 30, 20);
+    let mut st = stitcher();
+    st.push(&screen.frame(400), None);
+    st.push(&screen.frame(440), None);
+
+    let up = st.push(&screen.frame(370), None);
+
+    assert!(matches!(up, Outcome::Placed { shift: -70, added: 30, .. }), "{up:?}");
+}
+
+#[test]
+fn the_image_can_be_moved_out() {
+    let screen = Screen::chromed(text(600, 17), 12, 10);
+    let (st, _) = walk(&screen, &[0, 40, 80]);
+    let copied = st.image();
+
+    let moved = st.into_image();
+
+    assert_image(&moved, &copied, "moved");
 }

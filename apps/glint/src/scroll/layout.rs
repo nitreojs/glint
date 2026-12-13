@@ -19,6 +19,8 @@ pub(super) enum Status {
     /// Posted wheel messages change nothing in the target.
     Unsupported,
     Limit,
+    /// The capture loop failed.
+    Broken,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +54,7 @@ pub(super) fn say(status: Status, rows: usize) -> (String, Tone) {
         Status::Gone => (format!("the window went away · {kept} px kept"), Tone::Amber),
         Status::Unsupported => ("this window doesn't scroll by itself · scroll it by hand".into(), Tone::Amber),
         Status::Limit => (format!("that's the limit · {kept} px"), Tone::Amber),
+        Status::Broken => (format!("something went wrong · {kept} px kept"), Tone::Amber),
     }
 }
 

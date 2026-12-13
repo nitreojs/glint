@@ -52,7 +52,9 @@ impl View {
         if exclude {
             exclude_from_capture(hwnd);
         }
-        let rt = painter.window_target(hwnd, pos.w, pos.h)?;
+        let rt = painter.window_target(hwnd, pos.w, pos.h).inspect_err(|_| unsafe {
+            let _ = DestroyWindow(hwnd);
+        })?;
         VIEW.with(|v| {
             *v.borrow_mut() = Some(ViewState { painter, rt, size: (pos.w as f32, pos.h as f32), shared, back: 0.0, drawn: (u64::MAX, 0.0, 0.0), fade: 0.0 })
         });

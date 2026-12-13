@@ -5,6 +5,7 @@
 //! glass pill with the status and buttons, and a glass preview panel. Whatever overlaps the
 //! region is excluded from capture, so none of it ends up in the result, and none takes focus.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -34,6 +35,8 @@ mod e2e_tests;
 
 pub(crate) use pill::{AUTO, CANCEL, DONE};
 
+/// The smallest region that can be scrolled and stitched.
+const MIN_SIDE: i32 = 32;
 const FADE_IN_MS: f32 = 160.0;
 const FADE_OUT_MS: f32 = 120.0;
 
@@ -60,6 +63,9 @@ impl Session {
     /// frame overlaps the region; the pill and the preview always show, excluded from capture
     /// where they do. Fades in before returning, with the first grab still to come.
     pub(crate) fn start(region: Rect, monitors: &[Rect], owner: HWND, msg: u32, inside: IndicatorInside, accent: [u8; 3]) -> Result<Session, String> {
+        if region.w < MIN_SIDE || region.h < MIN_SIDE {
+            return Err(format!("the region is too small to scroll · pick one at least {MIN_SIDE} px each way"));
+        }
         let painter = Painter::new()?;
         let px = |v: f32| painter.px(v) as i32;
         let (mut frame, around) = Indicator::frame(region, monitors, owner, msg, inside)?;
@@ -73,8 +79,20 @@ impl Session {
         let thumb = Thumb::new(region.w as usize, inner_w as usize);
         let shared = Arc::new(Mutex::new(Shared { status: Status::Waiting, rows: 0, thumb, seams: Vec::new(), rev: 0 }));
         let control = Arc::new(Control::default());
-        let pill = Pill::open(pill_at, shown == Shown::Excluded, owner, msg, accent, shared.clone(), control.clone())?;
-        let view = View::open(view_at, view_inside, shared.clone())?;
+        let pill = match Pill::open(pill_at, shown == Shown::Excluded, owner, msg, accent, shared.clone(), control.clone()) {
+            Ok(pill) => pill,
+            Err(e) => {
+                frame.fade_frame(0.0);
+                return Err(e);
+            }
+        };
+        let view = match View::open(view_at, view_inside, shared.clone()) {
+            Ok(view) => view,
+            Err(e) => {
+                frame.fade_frame(0.0);
+                return Err(e);
+            }
+        };
         animate(FADE_IN_MS, |t| {
             frame.fade_frame(t);
             pill.fade(t);
@@ -107,11 +125,21 @@ impl Session {
         self.shared.lock().map(|s| (s.status, s.rows)).unwrap_or((Status::Waiting, 0))
     }
 
-    /// Stops capturing and returns what has been stitched.
+    /// Stops scrolling by itself; returns whether it was doing so.
+    pub(crate) fn stop_auto(&self) -> bool {
+        self.control.auto.swap(false, Ordering::Relaxed)
+    }
+
+    /// Stops capturing and returns what has been stitched, if anything could be.
     pub(crate) fn finish(mut self) -> Option<Finished> {
         self.control.stop.store(true, Ordering::Relaxed);
         let stitcher = self.worker.take()?.join().ok()?;
-        (!stitcher.is_empty()).then(|| Finished { pixels: stitcher.image(), w: stitcher.width() as u32, h: stitcher.height() as u32 })
+        if stitcher.is_empty() {
+            return None;
+        }
+        let (w, h) = (stitcher.width() as u32, stitcher.height() as u32);
+        let pixels = catch_unwind(AssertUnwindSafe(|| stitcher.into_image())).ok()?;
+        Some(Finished { pixels, w, h })
     }
 }
 

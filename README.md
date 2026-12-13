@@ -42,7 +42,8 @@ glint stitches what you scroll past into one tall image and shows it growing bes
 - press play on the pill and glint scrolls the window for you, until the end or until something goes wrong\
   sticky headers and footers are kept once, and a spot it isn't sure about is marked in amber
 - lost the place? the pill turns amber: scroll back a little and it carries on
-- the check (or the screenshot hotkey) finishes it like any screenshot, the x (or `esc`) throws it away
+- the check (or the screenshot hotkey) finishes it like any screenshot, the x throws it away\
+  `esc` stops the automatic scrolling, and throws the capture away when you scroll by hand
 - windows only, for now
 
 ## pin a grab

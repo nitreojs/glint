@@ -69,7 +69,7 @@ impl App {
 
     pub(super) fn grab_escape(&self) {
         if !register_key(self.hwnd, ESC_HOTKEY_ID, VK_ESCAPE.0 as u32) {
-            log("esc is taken by another app; the record hotkey cancels the countdown");
+            log("esc is taken by another app; it can't cancel from the keyboard");
         }
     }
 

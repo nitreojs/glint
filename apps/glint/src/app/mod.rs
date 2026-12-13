@@ -350,18 +350,24 @@ impl App {
         if !deliver {
             return drop(session);
         }
-        if let Some(done) = session.finish() {
-            let shot = Shot { pixels: done.pixels, w: done.w, h: done.h, alpha: false, at: region, output: Output::Default, source };
-            self.finish_shot(shot, Subject::Region);
+        match session.finish() {
+            Some(done) => {
+                let shot = Shot { pixels: done.pixels, w: done.w, h: done.h, alpha: false, at: region, output: Output::Default, source };
+                self.finish_shot(shot, Subject::Region);
+            }
+            None => {
+                log("scrolling capture: nothing to deliver");
+                self.notify("glint: couldn't finish the scrolling capture", "Nothing could be stitched.", true, ClickTarget::Log);
+            }
         }
     }
 
     /// Esc: cancels what is waiting for it, the scrolling capture or the countdown.
     fn escape(&mut self) {
-        if self.scroll.is_some() {
-            self.finish_scroll(false);
-        } else {
-            self.cancel_countdown();
+        match &self.scroll {
+            Some(run) if run.session.stop_auto() => {}
+            Some(_) => self.finish_scroll(false),
+            None => self.cancel_countdown(),
         }
     }
 

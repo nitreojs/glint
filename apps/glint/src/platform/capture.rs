@@ -50,16 +50,27 @@ fn under(monitors: &[Rect], x: i32, y: i32) -> Option<Rect> {
 /// Copies the desktop's `area` into `dib` (sized like `area`); pixels outside `monitors` become
 /// black. afterglow's note, kept out of capture otherwise, is in the copy.
 pub(crate) fn grab(dib: &mut Dib, area: Rect, monitors: &[Rect]) -> Result<(), String> {
-    with_note_visible(|| unsafe {
+    with_note_visible(|| copy_screen(dib, area))?;
+    black_outside(dib.pixels_mut(), area, monitors);
+    Ok(())
+}
+
+/// [`grab`] without afterglow's note, for grabs taken many times a second.
+pub(crate) fn grab_still(dib: &mut Dib, area: Rect, monitors: &[Rect]) -> Result<(), String> {
+    copy_screen(dib, area)?;
+    black_outside(dib.pixels_mut(), area, monitors);
+    Ok(())
+}
+
+fn copy_screen(dib: &mut Dib, area: Rect) -> Result<(), String> {
+    unsafe {
         let screen = GetDC(None);
         let copied =
             BitBlt(dib.dc, 0, 0, area.w, area.h, Some(screen), area.x, area.y, ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0));
         ReleaseDC(None, screen);
         let _ = GdiFlush();
         copied.map_err(|e| format!("BitBlt {}x{}: {e}", area.w, area.h))
-    })?;
-    black_outside(dib.pixels_mut(), area, monitors);
-    Ok(())
+    }
 }
 
 fn bounds(rects: &[Rect]) -> Option<Rect> {

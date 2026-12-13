@@ -97,6 +97,9 @@ pub struct Stitcher {
     shift: Option<i32>,
     seams: Vec<Seam>,
     edits: u32,
+    retaken: Option<usize>,
+    /// Frames in a row that contradicted the header found.
+    contradicted: u8,
 }
 
 impl Stitcher {
@@ -118,6 +121,8 @@ impl Stitcher {
             shift: None,
             seams: Vec::new(),
             edits: 0,
+            retaken: None,
+            contradicted: 0,
         }
     }
 
@@ -141,6 +146,12 @@ impl Stitcher {
     /// The rows the stitched image may still grow by.
     pub fn room(&self) -> usize {
         self.max_rows.saturating_sub(self.height())
+    }
+
+    /// The first row retaken in place since the last call, which anything derived from rows
+    /// at or after it must redo.
+    pub fn take_retaken(&mut self) -> Option<usize> {
+        self.retaken.take()
     }
 
     /// Counts the changes that touched rows already in the image (inserted above, cut off at the
@@ -181,6 +192,13 @@ impl Stitcher {
         image
     }
 
+    /// [`Stitcher::image`], moving the rows out instead of copying them.
+    pub fn into_image(mut self) -> Vec<u32> {
+        let footer = std::mem::take(&mut self.footer_pixels);
+        self.pixels.extend_from_slice(&footer);
+        self.pixels
+    }
+
     /// Places the next settled `frame`. `hint` is the shift expected from it (negative: up),
     /// else the last one is.
     pub fn push(&mut self, frame: &[u32], hint: Option<i32>) -> Outcome {
@@ -193,14 +211,19 @@ impl Stitcher {
         if info.hash == self.last_info.hash {
             return Outcome::Unchanged;
         }
-        let (header, footer) = self.sticky_rows(&info);
+        let (header, footer, contradicts) = self.sticky_rows(&info);
         let band = header..self.h - footer;
         if band.len() < MIN_BAND.min(self.h) {
             return Outcome::Lost;
         }
         let expect = hint.filter(|&s| s != 0).or(self.shift);
-        let Some((found, uncertain)) = self.place(frame, &info, &band, expect) else { return Outcome::Lost };
-        self.commit(frame, info, (header, footer), found, uncertain)
+        let known = self.info.len() - (footer - self.footer.min(footer)).min(self.info.len());
+        let Some((found, uncertain)) = self.place(frame, &info, &band, known, expect) else { return Outcome::Lost };
+        let moved = found.y != self.y;
+        let sticky = if moved { (header, footer) } else { (self.header, self.footer) };
+        self.contradicted = if moved && contradicts { self.contradicted + 1 } else { 0 };
+        let sticky = if self.contradicted >= 2 { self.shed_header(&info, sticky) } else { sticky };
+        self.commit(frame, info, sticky, found, uncertain)
     }
 
     fn seed(&mut self, frame: &[u32], info: Info) {
@@ -225,8 +248,9 @@ impl Stitcher {
     }
 
     /// The sticky rows at the top and the bottom as of `info` against the last frame: rows that
-    /// stayed put, up to the last one with anything on it.
-    fn sticky_rows(&self, info: &Info) -> (usize, usize) {
+    /// stayed put, up to the last one with anything on it; and whether the header found before
+    /// no longer stayed put.
+    fn sticky_rows(&self, info: &Info) -> (usize, usize, bool) {
         let last = &self.last_info;
         let mut top = 0;
         for r in (0..self.h).take_while(|&r| info.hash[r] == last.hash[r]) {
@@ -242,22 +266,37 @@ impl Stitcher {
         }
         let header = self.header.max(top);
         let footer = if self.at_end() { self.footer.max(bottom) } else { self.footer };
-        if header + footer > self.h / 2 { (self.header, self.footer) } else { (header, footer) }
+        let contradicts = top < self.header;
+        if header + footer > self.h / 2 { (self.header, self.footer, contradicts) } else { (header, footer, contradicts) }
     }
 
-    fn place(&self, frame: &[u32], info: &Info, band: &Range<usize>, expect: Option<i32>) -> Option<(Candidate, bool)> {
-        let mut found = self.exact(info, band, expect);
+    /// Lets the header shrink to what still stays put once frames keep contradicting it.
+    fn shed_header(&mut self, info: &Info, (header, footer): (usize, usize)) -> (usize, usize) {
+        let last = &self.last_info;
+        let mut kept = 0;
+        for r in (0..header).take_while(|&r| info.hash[r] == last.hash[r]) {
+            if !info.flat[r] {
+                kept = r + 1;
+            }
+        }
+        self.contradicted = 0;
+        self.header = kept;
+        (kept, footer)
+    }
+
+    fn place(&self, frame: &[u32], info: &Info, band: &Range<usize>, known: usize, expect: Option<i32>) -> Option<(Candidate, bool)> {
+        let mut found = self.exact(info, band, known, expect);
         if found.is_empty() {
-            found = self.tolerant(frame, band, expect);
+            found = self.tolerant(frame, band, known, expect);
         }
         self.choose(found, expect)
     }
 
-    fn exact(&self, info: &Info, band: &Range<usize>, expect: Option<i32>) -> Vec<Candidate> {
+    fn exact(&self, info: &Info, band: &Range<usize>, known: usize, expect: Option<i32>) -> Vec<Candidate> {
         let mut votes: HashMap<i32, u32> = HashMap::new();
         for r in band.clone().filter(|&r| !info.flat[r]) {
             if let Some(rows) = self.index.get(&info.hash[r]).filter(|rows| rows.len() <= MAX_BUCKET) {
-                for &j in rows {
+                for &j in rows.iter().filter(|&&j| (j as usize) < known) {
                     *votes.entry(j as i32 - r as i32).or_default() += 1;
                 }
             }
@@ -266,11 +305,11 @@ impl Stitcher {
         top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         let mut ys: Vec<i32> = top.into_iter().take(TOP).map(|(y, _)| y).collect();
         self.add_expected(&mut ys, expect);
-        let rows = self.info.len();
+        let rows = known;
         ys.into_iter()
             .map(|y| {
                 let mut c = Candidate { y, matched: 0, compared: 0 };
-                for r in overlap(band, y, rows) {
+                for r in overlap(band, y, self.header, rows) {
                     let j = (y + r as i32) as usize;
                     if info.flat[r] && self.info.flat[j] {
                         continue;
@@ -292,9 +331,9 @@ impl Stitcher {
         }
     }
 
-    fn tolerant(&self, frame: &[u32], band: &Range<usize>, expect: Option<i32>) -> Vec<Candidate> {
+    fn tolerant(&self, frame: &[u32], band: &Range<usize>, known: usize, expect: Option<i32>) -> Vec<Candidate> {
         let w = self.w;
-        let rows = self.info.len();
+        let rows = known;
         let profiles: Vec<Profile> = band.clone().map(|r| Profile::of(&frame[r * w..(r + 1) * w])).collect();
         let lo = (self.y - self.h as i32).clamp(0, rows as i32) as usize;
         let hi = (self.y + 2 * self.h as i32).clamp(0, rows as i32) as usize;
@@ -319,7 +358,7 @@ impl Stitcher {
         ys.into_iter()
             .map(|y| {
                 let mut c = Candidate { y, matched: 0, compared: 0 };
-                for r in overlap(band, y, rows) {
+                for r in overlap(band, y, self.header, rows) {
                     let j = (y + r as i32) as usize;
                     let mine = &profiles[r - band.start];
                     let theirs = if (lo..hi).contains(&j) { body[j - lo] } else { Profile::of(&self.pixels[j * w..(j + 1) * w]) };
@@ -380,8 +419,9 @@ impl Stitcher {
         let mut full = false;
         if y < 0 {
             let want = (-y) as usize;
-            let take = want.min(self.room());
-            let rows = &frame[(header + want - take) * w..(header + want) * w];
+            let end = (header + want).min(self.h - footer);
+            let take = want.min(self.room()).min(end.saturating_sub(header));
+            let rows = &frame[(end - take) * w..end * w];
             self.pixels.splice(header * w..header * w, rows.iter().map(|p| p | OPAQUE));
             let new = Info::of(rows, w);
             self.info.hash.splice(header..header, new.hash);
@@ -424,7 +464,8 @@ impl Stitcher {
             self.refresh(frame, &info, header..end, y);
         }
         self.y = y;
-        self.last = frame.to_vec();
+        self.last.clear();
+        self.last.extend_from_slice(frame);
         self.last_info = info;
         self.footer_pixels = frame[(self.h - footer) * w..].iter().map(|p| p | OPAQUE).collect();
         if shift != 0 {
@@ -440,6 +481,7 @@ impl Stitcher {
     /// Takes over what changed in place (an image that loaded, a progress bar).
     fn refresh(&mut self, frame: &[u32], info: &Info, band: Range<usize>, y: i32) {
         let w = self.w;
+        let band_start = band.start;
         let mut changed = false;
         for r in band {
             let j = y + r as i32;
@@ -450,21 +492,36 @@ impl Stitcher {
             for (to, from) in self.pixels[j * w..(j + 1) * w].iter_mut().zip(&frame[r * w..(r + 1) * w]) {
                 *to = from | OPAQUE;
             }
+            if !self.info.flat[j] {
+                self.unindex(self.info.hash[j], j as u32);
+            }
             self.info.hash[j] = info.hash[r];
             self.info.flat[j] = info.flat[r];
+            if !info.flat[r] {
+                self.index.entry(info.hash[r]).or_default().push(j as u32);
+            }
             changed = true;
         }
         if changed {
-            self.edits += 1;
-            self.rebuild_index();
+            let first = self.retaken.unwrap_or(usize::MAX);
+            self.retaken = Some(first.min(y.max(0) as usize + band_start));
+        }
+    }
+
+    fn unindex(&mut self, hash: u64, row: u32) {
+        if let Some(rows) = self.index.get_mut(&hash) {
+            rows.retain(|&r| r != row);
+            if rows.is_empty() {
+                self.index.remove(&hash);
+            }
         }
     }
 }
 
-/// The frame rows of `band` that lie on the image's `rows` rows when the frame's first row is
-/// on row `y`.
-fn overlap(band: &Range<usize>, y: i32, rows: usize) -> Range<usize> {
-    let lo = band.start.max((-y).max(0) as usize);
+/// The frame rows of `band` that lie on the image's content (rows `top` to `rows`) when the
+/// frame's first row is on row `y`.
+fn overlap(band: &Range<usize>, y: i32, top: usize, rows: usize) -> Range<usize> {
+    let lo = band.start.max((top as i32 - y).max(0) as usize);
     let hi = band.end.min((rows as i32 - y).max(0) as usize);
     lo..hi.max(lo)
 }
