@@ -50,7 +50,7 @@ use glint_shell::gfx::{Painter, animate};
 use glint_shell::identity::identify;
 use crate::platform::windows::{client_rect, visible_windows};
 use crate::shot::Shot;
-use crate::shot::editor::{self, Editor};
+use crate::shot::editor::{self, Editor, Output};
 
 mod aids;
 #[cfg(test)]
@@ -98,6 +98,15 @@ pub(crate) enum Purpose {
     /// The picked region opens in the markup editor; `draw_first` opens the editor on the whole
     /// screen straight away (ShareX style), where a picked region is the finished shot.
     Shot { draw_first: bool },
+    /// The picked region's text is copied, without the editor.
+    Text,
+}
+
+impl Purpose {
+    /// It ends with a picture of the pick, not a region to record.
+    fn shoots(self) -> bool {
+        !matches!(self, Purpose::Record { .. })
+    }
 }
 
 pub(crate) enum Picked {
@@ -374,7 +383,7 @@ pub(crate) fn open(owner: HWND, msg: u32, outputs: Vec<Monitor>, purpose: Purpos
                 purpose,
                 fit: match purpose {
                     Purpose::Record { min } => Fit { min, even: true },
-                    Purpose::Shot { .. } => Fit::ANY,
+                    Purpose::Shot { .. } | Purpose::Text => Fit::ANY,
                 },
                 sel: None,
                 label: None,
@@ -602,7 +611,7 @@ impl State {
 
     /// The pick for several rects (desktop coords): their bounding box, cut out for screenshots.
     fn multi(&self, set: &[Rect]) -> Option<Pick> {
-        let (rect, cut) = multi_pick(set, self.area(), self.fit, matches!(self.purpose, Purpose::Shot { .. }))?;
+        let (rect, cut) = multi_pick(set, self.area(), self.fit, self.purpose.shoots())?;
         Some((rect, cut, set.iter().map(|&r| self.owner(r)).collect()))
     }
 
@@ -929,7 +938,7 @@ impl State {
                 let fps = overlapped(desktop, &self.outputs).map(Monitor::native_fps).max().unwrap_or_default();
                 format!("{} × {}   ·   {} fps", target.w, target.h, fps)
             }
-            Purpose::Shot { .. } => format!("{} × {}", target.w, target.h),
+            Purpose::Shot { .. } | Purpose::Text => format!("{} × {}", target.w, target.h),
         };
         let same_text = self.label.as_ref().filter(|l| l.text == text);
         let (lw, lh) = match same_text {
@@ -969,12 +978,38 @@ impl State {
 
     /// Recording: done. Screenshot: the region opens in the editor, `cutout` (desktop coords) the
     /// only parts of it kept; in draw-first mode it's the finished shot unless `edit` (Shift held).
+    /// Copying text: the region, as it is, is the finished shot.
     fn picked(&mut self, (rect, cutout, windows): Pick, edit: bool) -> Action {
         let source = State::source_of(&windows);
         match self.purpose {
             Purpose::Record { .. } => {
                 let outputs = overlapped(rect, &self.outputs).cloned().collect();
                 Action::Finish(Some(Picked::Region(Selection { rect, outputs, source })))
+            }
+            Purpose::Text => {
+                self.set_gliding(false);
+                self.glide = None;
+                self.source = source;
+                if let Err(e) = self.freeze() {
+                    log(&format!("copy text: {e}"));
+                    return Action::Finish(None);
+                }
+                let sel = self.to_client(rect);
+                let cutout = cutout.map(|c| c.into_iter().map(|r| self.to_client(r)).collect());
+                let mut ed = Editor::new(sel, cutout, self.monitors(), self.painter.scale);
+                let Screen::Frozen(f) = &mut self.screen else { return Action::Finish(None) };
+                f.hide_cursor();
+                match ed.pixels(&f.bright, &self.painter) {
+                    Ok((pixels, rect, alpha)) => {
+                        let (w, h, at) = (rect.w as u32, rect.h as u32, rect.offset(self.origin.0, self.origin.1));
+                        let source = self.source.clone();
+                        Action::Finish(Some(Picked::Shot(Shot { pixels, w, h, alpha, at, output: Output::Text, source })))
+                    }
+                    Err(e) => {
+                        log(&format!("copy text: {e}"));
+                        Action::Finish(None)
+                    }
+                }
             }
             Purpose::Shot { .. } => {
                 self.set_gliding(false);

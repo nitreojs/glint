@@ -274,6 +274,16 @@ impl App {
         self.capture_started(started, Subject::Region);
     }
 
+    /// Picks a region whose text is copied, without the editor.
+    fn copy_text(&mut self) {
+        if !matches!(self.state, State::Idle) {
+            return;
+        }
+        self.reload();
+        let started = self.capture_backend().select(Purpose::Text, &self.cfg);
+        self.capture_started(started, Subject::Region);
+    }
+
     fn capture_backend(&self) -> WindowsCapture {
         WindowsCapture { owner: self.hwnd, selection_message: WM_APP_SELECTION }
     }

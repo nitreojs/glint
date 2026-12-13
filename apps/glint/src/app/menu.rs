@@ -25,6 +25,7 @@ const ID_TRIM: usize = 108;
 const ID_UPDATE: usize = 109;
 const ID_SHOT_MONITOR: usize = 110;
 const ID_GALLERY: usize = 111;
+const ID_COPY_TEXT: usize = 112;
 const ID_RECENT: usize = 1000;
 const ID_CLEAR_HISTORY: usize = 1199;
 const RECENT: usize = 10;
@@ -148,6 +149,7 @@ pub(super) fn show_menu(hwnd: HWND, keyboard: bool) {
         countdown: counting,
         paused,
         record_window: false,
+        copy_text: true,
         trim: Some(last.is_some()),
         gallery: true,
         recent: !recent.is_empty(),
@@ -164,6 +166,7 @@ pub(super) fn show_menu(hwnd: HWND, keyboard: bool) {
             }
             Pause => command(ID_PAUSE, if paused == Some(true) { Glyph::Play } else { Glyph::Pause }).keys(pause_hotkey.as_deref()),
             Region => command(ID_SHOT, Glyph::Region).keys(shot_hotkey.as_deref()),
+            CopyText => command(ID_COPY_TEXT, Glyph::Text),
             AllScreens => command(ID_SHOT_ALL, Glyph::Screens).keys(full_hotkey.as_deref()),
             Monitor => command(ID_SHOT_MONITOR, Glyph::Monitor).keys(monitor_hotkey.as_deref()),
             Trim => command(ID_TRIM, Glyph::Trim),
@@ -190,6 +193,9 @@ pub(super) fn show_menu(hwnd: HWND, keyboard: bool) {
         }
         ID_SHOT => {
             with_app(|a| a.toggle(true));
+        }
+        ID_COPY_TEXT => {
+            with_app(|a| a.copy_text());
         }
         ID_SHOT_ALL | ID_SHOT_MONITOR => {
             with_app(|a| a.shot_screens(cmd == ID_SHOT_MONITOR));

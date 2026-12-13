@@ -63,6 +63,7 @@ pub(super) fn hint_text(purpose: Purpose, monitors: usize, elements: UiElements)
     let verb = match purpose {
         Purpose::Record { .. } => "record",
         Purpose::Shot { .. } => "capture",
+        Purpose::Text => "copy the text of",
     };
     let wheel = match elements {
         UiElements::Shift => "   ·   Shift for parts of apps",

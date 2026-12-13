@@ -315,6 +315,7 @@ impl App {
                     countdown: matches!(self.state, State::Countdown(_)),
                     paused: match &self.state { State::Recording(recording) => Some(recording.paused), _ => None },
                     record_window: true,
+                    copy_text: false,
                     trim: Some(history::last_recording().is_some()),
                     gallery: true,
                     recent: !recent.is_empty(),
@@ -338,7 +339,7 @@ impl App {
                         Separator => Action::Separator,
                         Pause => Action::Pause,
                         Trim => Action::Trim,
-                        Update => return None,
+                        Update | CopyText => return None,
                     };
                     Some((action, item.label, item.enabled))
                 }).chain(cancel_upload));

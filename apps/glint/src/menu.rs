@@ -4,6 +4,7 @@ pub(crate) enum Command {
     RecordWindow,
     Pause,
     Region,
+    CopyText,
     AllScreens,
     Monitor,
     Trim,
@@ -29,6 +30,8 @@ pub(crate) struct MenuState {
     pub countdown: bool,
     pub paused: Option<bool>,
     pub record_window: bool,
+    /// Copying the text in a picked region is offered.
+    pub copy_text: bool,
     pub trim: Option<bool>,
     pub gallery: bool,
     pub recent: bool,
@@ -54,12 +57,11 @@ pub(crate) fn items(state: MenuState) -> Vec<Item> {
     if let Some(paused) = state.paused {
         menu.push(item(Pause, if paused { "resume" } else { "pause" }, true));
     }
-    menu.extend([
-        item(Region, "screenshot", idle),
-        item(AllScreens, "all screens", idle),
-        item(Monitor, "this monitor", idle),
-        separator(),
-    ]);
+    menu.push(item(Region, "screenshot", idle));
+    if state.copy_text {
+        menu.push(item(CopyText, "copy text…", idle));
+    }
+    menu.extend([item(AllScreens, "all screens", idle), item(Monitor, "this monitor", idle), separator()]);
     if let Some(can_trim) = state.trim {
         menu.push(item(Trim, "trim last recording", can_trim));
     }
