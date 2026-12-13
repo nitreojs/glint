@@ -12,6 +12,7 @@ pub mod markup;
 pub mod naming;
 pub mod paths;
 pub mod record;
+pub mod text;
 pub mod update;
 pub mod upload;
 pub mod wide;

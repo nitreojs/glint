@@ -9,8 +9,8 @@ glint-core.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 glint-media.workspace = true
-# WinRT: the clipboard history (Win+V) the screenshot editor's clipboard strip shows
-windows = { workspace = true, features = ["ApplicationModel_DataTransfer", "Foundation_Collections", "Storage_Streams"] }
+# WinRT: the clipboard history (Win+V) the screenshot editor's clipboard strip shows, and text recognition
+windows = { workspace = true, features = ["ApplicationModel_DataTransfer", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "System_UserProfile"] }
 windows-core.workspace = true
 windows-numerics.workspace = true
 
