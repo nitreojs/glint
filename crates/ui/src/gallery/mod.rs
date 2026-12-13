@@ -111,10 +111,12 @@ pub struct Extra {
     pub top: bool,
 }
 
-/// What work on an item ends with: the toast's text, and a link it offers to open.
+/// What work on an item ends with: the toast's text, and a link it offers to open, or else text
+/// it offers to copy (the action's label and the text).
 pub struct Note {
     pub text: String,
     pub link: Option<String>,
+    pub copy: Option<(&'static str, String)>,
 }
 
 /// Work on one item running in the background (an upload); its tile shows a moving bar until it
@@ -150,6 +152,16 @@ pub trait Host {
 
     fn can_pick_busy(&self, _key: u32) -> bool {
         false
+    }
+
+    /// The app reads `item`'s text: its menu offers copy text (ctrl+shift+c).
+    fn reads_text(&self, _item: &Item) -> bool {
+        false
+    }
+
+    /// Copies the text `item` shows; the work runs with a bar on the tile.
+    fn read_text(&mut self, _item: &Item, _owner: Handle) -> Result<Work, String> {
+        Err("copying text isn't available here".into())
     }
 
     /// The extra `key` was picked on `item`; work it starts runs with a bar on the tile.
@@ -382,6 +394,8 @@ struct Press {
 enum Action {
     Undo,
     Link(String),
+    /// Copies the text; the toast then says the other text.
+    Copy(String, &'static str),
 }
 
 struct Toast {
@@ -828,6 +842,36 @@ impl Gallery {
         }
     }
 
+    /// Starts copying the text `id` shows, unless work on it runs already.
+    fn read_text(&mut self, id: u64) {
+        let Some(item) = self.item(id).cloned() else { return };
+        if self.is_busy(id) || !self.host.reads_text(&item) {
+            return;
+        }
+        let owner = Handle {
+            #[cfg(windows)]
+            hwnd: self.owner(),
+        };
+        match self.host.read_text(&item, owner) {
+            Ok(work) => self.busy.push(Busy { id, work: Some(work) }),
+            Err(e) => self.say(&e, None, true),
+        }
+    }
+
+    /// Puts `text` on the clipboard and says `done`.
+    fn copy_text(&mut self, text: &str, done: &str) {
+        #[cfg(windows)]
+        let result = clipboard::copy_text(self.hwnd, text);
+        #[cfg(target_os = "macos")]
+        let result = glint_shell::macos::media::copy_link(text);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let result: Result<(), String> = Err(format!("no clipboard here for {} characters", text.len()));
+        match result {
+            Ok(()) => self.say(done, None, false),
+            Err(e) => self.say(&format!("couldn't copy: {e}"), None, true),
+        }
+    }
+
     fn copy_link(&mut self, url: &str) {
         #[cfg(windows)]
         let result = clipboard::copy_text(self.hwnd, url);
@@ -949,7 +993,14 @@ impl Gallery {
             };
             self.busy.remove(i);
             match work.join().unwrap_or_else(|_| Err("it crashed".into())) {
-                Ok(Note { text, link }) => self.say(&text, link.map(|url| ("open", Action::Link(url))), false),
+                Ok(Note { text, link, copy }) => {
+                    let action = match (link, copy) {
+                        (Some(url), _) => Some(("open", Action::Link(url))),
+                        (None, Some((label, text))) => Some((label, Action::Copy(text, "copied"))),
+                        (None, None) => None,
+                    };
+                    self.say(&text, action, false);
+                }
                 Err(e) => self.say(&e, None, true),
             }
         }
@@ -1151,7 +1202,7 @@ impl Gallery {
                 i.consume_key(none, Key::Enter),
                 i.consume_key(none, Key::Space),
                 i.consume_key(none, Key::Delete),
-                i.events.iter().any(|e| matches!(e, Event::Copy)),
+                i.events.iter().any(|e| matches!(e, Event::Copy)).then_some(i.modifiers.shift),
             )
         });
         let current = self.focus.and_then(|id| self.index(id));
@@ -1189,8 +1240,10 @@ impl Gallery {
         if delete {
             self.delete(id);
         }
-        if copy {
-            self.copy(id, false);
+        match copy {
+            Some(true) => self.read_text(id),
+            Some(false) => self.copy(id, false),
+            None => {}
         }
     }
 

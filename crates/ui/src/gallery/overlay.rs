@@ -18,6 +18,7 @@ enum Entry {
     Open,
     Copy,
     CopyFile,
+    CopyText,
     CopyLink,
     Folder,
     /// One of the app's own, by its key.
@@ -39,6 +40,9 @@ impl Gallery {
         if item.kind == Kind::Shot {
             out.push(Some((Entry::Copy, "copy image", "ctrl+c")));
             out.push(Some((Entry::CopyFile, "copy file", "")));
+            if self.host.reads_text(item) && !self.is_busy(id) {
+                out.push(Some((Entry::CopyText, "copy text", "ctrl+shift+c")));
+            }
         } else {
             out.push(Some((Entry::CopyFile, "copy file", "ctrl+c")));
         }
@@ -125,6 +129,7 @@ impl Gallery {
             Entry::Open => self.open_item(id, false),
             Entry::Copy => self.copy(id, false),
             Entry::CopyFile => self.copy(id, true),
+            Entry::CopyText => self.read_text(id),
             Entry::CopyLink => {
                 if let Some(u) = url {
                     self.copy_link(&u);
@@ -201,6 +206,7 @@ impl Gallery {
             match action {
                 Action::Undo => self.undo(),
                 Action::Link(url) => super::open_url(&url),
+                Action::Copy(text, done) => self.copy_text(&text, done),
             }
         }
     }

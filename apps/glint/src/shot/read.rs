@@ -2,6 +2,8 @@
 //! it shows hold, read on this PC and put on the clipboard as text. Nothing found leaves the
 //! clipboard as it was.
 
+use std::path::Path;
+
 use glint_core::qr::{self, Found};
 use glint_core::text::Page;
 use glint_shell::{clipboard, ocr};
@@ -32,6 +34,13 @@ pub(crate) fn read(px: &[u32], w: u32, h: u32) -> Result<Found, ocr::Error> {
     };
 
     Ok(qr::found(codes, &page, (w, h)))
+}
+
+/// Reads a saved picture.
+pub(crate) fn read_file(path: &Path) -> Result<Found, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("can't open {}: {e}", path.display()))?;
+    let (w, h, px) = glint_media::image::decode(&bytes)?;
+    read(&px, w, h).map_err(|e| e.message())
 }
 
 /// Puts what `found` holds on the clipboard, owned by `owner`.

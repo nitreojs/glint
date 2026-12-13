@@ -99,6 +99,38 @@ impl Host for Glint {
     fn refocus(&mut self) {
         self.uploadable = uploadable();
     }
+
+    fn reads_text(&self, item: &Item) -> bool {
+        cfg!(windows) && item.kind == Kind::Shot
+    }
+
+    #[cfg(windows)]
+    fn read_text(&mut self, item: &Item, owner: Handle) -> Result<Work, String> {
+        let (path, owner) = (item.path.clone(), owner.hwnd().0 as isize);
+        Ok(std::thread::spawn(move || read_text(&path, HWND(owner as _))))
+    }
+}
+
+/// Copies the text the screenshot at `path` shows, or its QR codes' contents; the toast says what
+/// and offers what else it found.
+#[cfg(windows)]
+fn read_text(path: &Path, owner: HWND) -> Result<Note, String> {
+    use crate::shot::read::{self, Copied};
+
+    let found = read::read_file(path)?;
+    let note = |text: String| Note { text, link: None, copy: None };
+    Ok(match read::copy(found, Some(owner))? {
+        Copied::Text { lines, codes, .. } => {
+            let copy = (!codes.is_empty()).then(|| ("copy qr code", codes.join("\n")));
+            Note { copy, ..note(format!("copied {} of text", read::lines(lines))) }
+        }
+        Copied::Codes(codes) => {
+            let link = codes.first().filter(|c| codes.len() == 1 && (c.starts_with("https://") || c.starts_with("http://"))).cloned();
+            let text = if codes.len() == 1 { "copied the qr code".into() } else { format!("copied {} qr codes", codes.len()) };
+            Note { link, ..note(text) }
+        }
+        Copied::Nothing => note("no text found · the clipboard wasn't changed".into()),
+    })
 }
 
 /// Uploads `item`, then remembers its link and copies it (as the settings say).
@@ -120,7 +152,7 @@ fn upload(item: &Item, owner: Handle) -> Result<Work, String> {
         ) {
             Ok(uploaded) => uploaded.url,
             #[cfg(target_os = "macos")]
-            Err(error) if error == crate::upload::CANCELLED => return Ok(Note { text: error, link: None }),
+            Err(error) if error == crate::upload::CANCELLED => return Ok(Note { text: error, link: None, copy: None }),
             Err(error) => {
                 log(&format!("gallery: upload to {} failed: {error}", dest.name));
                 return Err(format!("couldn't upload to {}: {error}", dest.name));
@@ -135,6 +167,6 @@ fn upload(item: &Item, owner: Handle) -> Result<Work, String> {
             result.is_ok()
         };
         let text = if copied { "uploaded, link copied" } else { "uploaded" };
-        Ok(Note { text: text.into(), link: Some(url) })
+        Ok(Note { text: text.into(), link: Some(url), copy: None })
     }))
 }
