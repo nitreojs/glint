@@ -28,6 +28,9 @@ or don't stop there: pens, arrows, boxes, numbered steps, text in any font you h
 - `ctrl+shift+c` copies the text in the selection instead of the picture, read on your pc\
   select a qr code and you get what it holds; links are copied, never opened\
   **copy text** in the tray menu skips the editor, and pins and the gallery have it too
+- **redact** (`k`) hides emails, phone numbers, ips, usernames, local paths and tokens on windows: it reads the shot and puts solid masks over them\
+  click a mask to keep that one after all, drag to hide something it missed\
+  masks are burned into whatever you copy, save, upload or pin
 
 <img src="docs/readme/1-screenshot.avif" alt="taking a screenshot and marking it up" width="880">
 

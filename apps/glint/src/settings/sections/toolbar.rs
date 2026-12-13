@@ -16,7 +16,7 @@ use crate::settings::SettingsApp;
 
 /// What the rows call the tools.
 const NAMES: [&str; TOOLS.len()] =
-    ["pen", "highlighter", "arrow", "rectangle", "blur", "pixelate", "smart eraser", "text", "step", "cursor", "grab", "clipboard"];
+    ["pen", "highlighter", "arrow", "rectangle", "blur", "pixelate", "smart eraser", "text", "step", "cursor", "grab", "clipboard", "redact"];
 const ROW_H: f32 = 34.0;
 const SEP_H: f32 = 18.0;
 const GAP: f32 = 4.0;

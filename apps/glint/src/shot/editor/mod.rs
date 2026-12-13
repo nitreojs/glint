@@ -52,6 +52,9 @@ mod native;
 pub(crate) mod macos;
 mod palette;
 mod paste;
+mod redact;
+#[cfg(all(test, windows))]
+mod redact_checks;
 mod render;
 #[cfg(windows)]
 pub(crate) use render::DIM;
@@ -63,6 +66,9 @@ mod typing;
 use marks::{Edges, Grip, Ink, MIN_SIDE, Mark, PALETTE, Sprite, Strength, TOOLS, Tool, dist, resize, shift_within};
 use palette::{Part, Picker};
 use paste::{Clip, Load};
+use redact::Redact;
+#[cfg(windows)]
+pub(crate) use redact::Reading;
 #[cfg(windows)]
 pub(crate) use fonts::{start as start_fonts, unwake as unwake_fonts, wake as wake_on_fonts, woken as fonts_seen};
 pub(crate) use paste::Recent;
@@ -244,6 +250,7 @@ pub(crate) struct Editor {
     panel_since: Cell<Option<(Panel, Instant)>>,
     hover: Option<Item>,
     notice: Option<(String, Instant)>,
+    redact: Redact,
     scale: f32,
     /// The frozen desktop with its committed effects, and what it was built from.
     base: Option<(Rect, Vec<Mark>, Dib)>,
@@ -345,6 +352,7 @@ impl Editor {
             panel_since: Cell::new(None),
             hover: None,
             notice: None,
+            redact: Redact::default(),
             scale,
             base: None,
             view: None,
@@ -693,6 +701,9 @@ impl Editor {
         if let Some((text, _)) = &self.notice {
             return Some((Item::Size(1), text.clone()));
         }
+        if let Some(text) = self.redact_pill() {
+            return Some((Item::Size(1), text));
+        }
         let item = self.hover.filter(|_| self.pressed().is_none())?;
         self.tip(item).map(|t| (item, t))
     }
@@ -999,6 +1010,7 @@ impl Editor {
                     | Mark::Blur { rect, .. }
                     | Mark::Pixelate { rect, .. }
                     | Mark::Eraser { rect, .. }
+                    | Mark::Mask { rect, .. }
                     | Mark::Grab { src: rect, .. } => {
                         if !clicking {
                             let x = snap::snap_edge(q.0, (q.1, q.1), &snap.xs, th);
@@ -1131,6 +1143,10 @@ impl Editor {
             Some(Drag::Edit { index, from, retype, fresh, .. }) => {
                 self.settled(&self.marks[index].clone());
                 if self.marks[index] == from {
+                    if self.tool == Some(Tool::Redact) && self.marks[index].is_mask() {
+                        self.toggle_mask(index);
+                        return Event::Repaint;
+                    }
                     return if retype { self.retype(index, p) } else { Event::Repaint };
                 }
                 self.marks_rev += 1;
@@ -1278,6 +1294,9 @@ impl Editor {
             Item::Tool(t) => {
                 self.commit();
                 self.tool = if self.tool == Some(t) { None } else { Some(t) };
+                if self.tool == Some(Tool::Redact) {
+                    self.start_reading();
+                }
                 self.strip_open = false;
                 self.fonts_open = None;
                 if self.tool.is_some_and(|t| self.picked_mark().is_some_and(|m| m.tool() != t)) {
@@ -1514,7 +1533,7 @@ impl Editor {
     pub(crate) fn next_tick(&self) -> Option<Duration> {
         let notice = self.notice.as_ref().map(|(_, at)| NOTICE.saturating_sub(at.elapsed()));
         let frame = (self.animation().is_some() || self.fonts.previews_deferred()).then_some(self.frame);
-        notice.into_iter().chain(frame).min()
+        notice.into_iter().chain(self.redact_due()).chain(frame).min()
     }
 
     /// A timer from [`Editor::next_tick`] fired: the notice may be due to go, an animation has its
@@ -1523,6 +1542,7 @@ impl Editor {
         if self.notice.as_ref().is_some_and(|(_, at)| at.elapsed() >= NOTICE) {
             self.notice = None;
         }
+        self.redact_tick();
         if self.fonts.take_deferred() {
             self.previews += 1;
         }

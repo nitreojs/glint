@@ -1,0 +1,390 @@
+//! The redact tool: headless, driving the editor like the picker does. The ignored test reads
+//! real text with Windows' engine.
+
+use glint_core::text::sensitive::{Kind, Match};
+use glint_shell::gfx::Painter;
+
+use super::*;
+
+const MASK_RGB: u32 = 0x000E_0E12;
+
+fn editor() -> Editor {
+    Editor::new(Rect { x: 0, y: 0, w: 400, h: 300 }, None, vec![Rect { x: 0, y: 0, w: 1920, h: 1080 }], 1.0)
+}
+
+fn white() -> Dib {
+    let mut bright = Dib::new(1920, 1080).unwrap();
+    bright.pixels_mut().fill(0xFFFF_FFFF);
+    bright
+}
+
+fn found(kind: Kind, x: i32, y: i32) -> Match {
+    Match { kind, text: String::new(), rect: Rect { x, y, w: 120, h: 18 } }
+}
+
+fn masks(ed: &Editor) -> Vec<(Rect, Option<Kind>, bool)> {
+    ed.marks
+        .iter()
+        .filter_map(|m| match m {
+            Mark::Mask { rect, kind, off } => Some((*rect, *kind, *off)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn choose(ed: &mut Editor, bright: &Dib, painter: &Painter) -> super::redact::Reading {
+    ed.key(0x4B, false, false);
+    ed.take_redact_request(bright, painter).expect("choosing the tool asks for a reading")
+}
+
+fn drag(ed: &mut Editor, from: (i32, i32), to: (i32, i32)) {
+    ed.mouse_down(from, 0);
+    ed.mouse_move(to);
+    ed.mouse_up(to);
+    ed.last_click = None;
+}
+
+fn click(ed: &mut Editor, p: (i32, i32)) {
+    ed.mouse_down(p, 0);
+    ed.mouse_up(p);
+    ed.last_click = None;
+}
+
+fn mask_at(ed: &mut Editor, bright: &Dib, painter: &Painter, (x, y): (i32, i32)) -> bool {
+    let (px, rect, _) = ed.pixels(bright, painter).unwrap();
+
+    px[((y - rect.y) * rect.w + x - rect.x) as usize] & 0x00FF_FFFF == MASK_RGB
+}
+
+#[test]
+fn choosing_the_tool_reads_the_shot_once_and_masks_what_is_found() {
+    let (bright, painter) = (white(), Painter::new().unwrap());
+    let mut ed = editor();
+    ed.sel = Rect { x: 20, y: 30, w: 360, h: 240 };
+
+    let reading = choose(&mut ed, &bright, &painter);
+
+    assert_eq!(reading.rect, ed.sel);
+    assert_eq!(reading.pixels.len(), 360 * 240);
+    assert_eq!(ed.redact_pill().as_deref(), Some("reading text…"));
+    assert!(ed.take_redact_request(&bright, &painter).is_none(), "once");
+
+    let found = vec![found(Kind::Email, 40, 50), found(Kind::Email, 40, 90), found(Kind::Token, 40, 130)];
+    let event = ed.set_redaction(reading.id, Ok(found));
+
+    assert!(matches!(event, Event::Repaint));
+    assert_eq!(
+        masks(&ed),
+        [
+            (Rect { x: 60, y: 80, w: 120, h: 18 }, Some(Kind::Email), false),
+            (Rect { x: 60, y: 120, w: 120, h: 18 }, Some(Kind::Email), false),
+            (Rect { x: 60, y: 160, w: 120, h: 18 }, Some(Kind::Token), false),
+        ],
+        "in the shot's own pixels, offset to the screen"
+    );
+    assert_eq!(ed.redact_pill().as_deref(), Some("hid 2 emails and a token · click one to keep it"));
+    ed.undo();
+    assert!(ed.marks.is_empty(), "one undo step");
+    ed.redo();
+    assert_eq!(masks(&ed).len(), 3);
+}
+
+#[test]
+fn suggestions_outside_the_selection_are_clipped_to_it() {
+    let (bright, painter) = (white(), Painter::new().unwrap());
+    let mut ed = editor();
+    let reading = choose(&mut ed, &bright, &painter);
+
+    ed.set_redaction(reading.id, Ok(vec![found(Kind::Ip, 330, 50), found(Kind::Ip, 900, 50)]));
+
+    assert_eq!(masks(&ed), [(Rect { x: 330, y: 50, w: 70, h: 18 }, Some(Kind::Ip), false)]);
+}
+
+#[test]
+fn a_click_turns_a_suggestion_off_and_on_and_the_picture_follows() {
+    let (bright, painter) = (white(), Painter::new().unwrap());
+    let mut ed = editor();
+    let reading = choose(&mut ed, &bright, &painter);
+    ed.set_redaction(reading.id, Ok(vec![found(Kind::Phone, 100, 100)]));
+    assert!(mask_at(&mut ed, &bright, &painter, (150, 110)), "opaque in the picture");
+
+    click(&mut ed, (150, 110));
+
+    assert_eq!(masks(&ed), [(Rect { x: 100, y: 100, w: 120, h: 18 }, Some(Kind::Phone), true)]);
+    assert!(!mask_at(&mut ed, &bright, &painter, (150, 110)), "left out of the picture");
+    click(&mut ed, (150, 110));
+    assert!(!masks(&ed)[0].2);
+    assert!(mask_at(&mut ed, &bright, &painter, (150, 110)));
+    ed.undo();
+    assert!(masks(&ed)[0].2, "each click is an undo step");
+}
+
+#[test]
+fn masks_sit_above_blur_and_pixelate_and_every_other_shape() {
+    let (bright, painter) = (white(), Painter::new().unwrap());
+    let mut ed = editor();
+    let reading = choose(&mut ed, &bright, &painter);
+    ed.set_redaction(reading.id, Ok(vec![found(Kind::Email, 100, 100)]));
+    let area = Rect { x: 90, y: 90, w: 150, h: 40 };
+    ed.marks.push(Mark::Pixelate { rect: area, block: 12.0 });
+    ed.marks.push(Mark::Blur { rect: area, radius: 8.0 });
+    ed.marks.push(Mark::Rectangle { rect: area, color: PALETTE[0], width: 40.0 });
+    ed.touch();
+
+    assert!(mask_at(&mut ed, &bright, &painter, (150, 110)));
+    assert!(mask_at(&mut ed, &bright, &painter, (104, 104)));
+}
+
+#[test]
+fn a_mask_hides_what_a_grab_copied_from_under_it() {
+    let (mut bright, painter) = (white(), Painter::new().unwrap());
+    bright.pixels_mut()[110 * 1920 + 150] = 0xFF11_2233;
+    let mut ed = editor();
+    let reading = choose(&mut ed, &bright, &painter);
+    ed.set_redaction(reading.id, Ok(vec![found(Kind::Email, 100, 100)]));
+    ed.marks.insert(0, Mark::Grab { src: Rect { x: 100, y: 100, w: 120, h: 18 }, rect: Rect { x: 200, y: 200, w: 120, h: 18 } });
+    ed.touch();
+
+    let (px, rect, _) = ed.pixels(&bright, &painter).unwrap();
+
+    assert_eq!(px[((110 - rect.y) * rect.w + 150) as usize] & 0x00FF_FFFF, MASK_RGB);
+    assert_ne!(px[((210 - rect.y) * rect.w + 250) as usize] & 0x00FF_FFFF, 0x00FF_FFFF, "the grab itself is still there");
+}
+
+#[test]
+fn rereading_suggests_only_what_is_not_covered_yet() {
+    let (bright, painter) = (white(), Painter::new().unwrap());
+    let mut ed = editor();
+    let reading = choose(&mut ed, &bright, &painter);
+    ed.set_redaction(reading.id, Ok(vec![found(Kind::Email, 100, 100)]));
+    click(&mut ed, (150, 110));
+
+    ed.key(0x4B, false, false);
+    ed.key(0x4B, false, false);
+    let reading = ed.take_redact_request(&bright, &painter).expect("chosen again, read again");
+    ed.set_redaction(reading.id, Ok(vec![found(Kind::Email, 102, 101), found(Kind::Token, 100, 200)]));
+
+    let kinds: Vec<_> = masks(&ed).iter().map(|m| (m.1, m.2)).collect();
+    assert_eq!(kinds, [(Some(Kind::Email), true), (Some(Kind::Token), false)], "the one turned off stays as it was");
+    assert_eq!(ed.redact_pill().as_deref(), Some("hid a token · click one to keep it"));
+
+    let reading = {
+        ed.key(0x4B, false, false);
+        ed.key(0x4B, false, false);
+        ed.take_redact_request(&bright, &painter).unwrap()
+    };
+    ed.set_redaction(reading.id, Ok(vec![found(Kind::Token, 100, 200)]));
+    assert_eq!(masks(&ed).len(), 2);
+    assert_eq!(ed.redact_pill().as_deref(), Some("nothing new to hide · drag to hide something"));
+}
+
+#[test]
+fn nothing_found_and_no_engine_are_said_and_the_tool_still_masks_by_hand() {
+    let (bright, painter) = (white(), Painter::new().unwrap());
+    let mut ed = editor();
+    let reading = choose(&mut ed, &bright, &painter);
+
+    ed.set_redaction(reading.id, Ok(Vec::new()));
+
+    assert_eq!(ed.redact_pill().as_deref(), Some("nothing sensitive found · drag to hide something"));
+    assert!(ed.marks.is_empty() && ed.history.is_empty(), "no empty undo step");
+    ed.key(0x4B, false, false);
+    ed.key(0x4B, false, false);
+    let reading = ed.take_redact_request(&bright, &painter).unwrap();
+    ed.set_redaction(reading.id, Err("add a text recognition language in windows settings".into()));
+    assert_eq!(
+        ed.redact_pill().as_deref(),
+        Some("add a text recognition language in windows settings · drag to hide something")
+    );
+
+    drag(&mut ed, (50, 50), (150, 80));
+
+    assert_eq!(masks(&ed), [(Rect { x: 50, y: 50, w: 100, h: 30 }, None, false)]);
+}
+
+#[test]
+fn an_answer_for_an_older_reading_is_ignored() {
+    let (bright, painter) = (white(), Painter::new().unwrap());
+    let mut ed = editor();
+    let first = choose(&mut ed, &bright, &painter);
+    ed.key(0x4B, false, false);
+    ed.key(0x4B, false, false);
+    let second = ed.take_redact_request(&bright, &painter).unwrap();
+
+    let stale = ed.set_redaction(first.id, Ok(vec![found(Kind::Email, 10, 10)]));
+
+    assert!(matches!(stale, Event::None) && ed.marks.is_empty());
+    ed.set_redaction(second.id, Ok(vec![found(Kind::Email, 10, 10)]));
+    assert_eq!(masks(&ed).len(), 1);
+}
+
+#[test]
+fn hand_made_masks_click_cover_move_resize_and_delete_like_other_areas() {
+    let (bright, painter) = (white(), Painter::new().unwrap());
+    let mut ed = editor();
+    let client = Rect { x: 58, y: 80, w: 184, h: 112 };
+    ed.set_windows(vec![(Rect { x: 50, y: 50, w: 200, h: 150 }, Some(client))]);
+    choose(&mut ed, &bright, &painter);
+    ed.mouse_move((100, 100));
+    assert_eq!(ed.pick, Some(client), "the tool highlights what a click would cover");
+
+    click(&mut ed, (100, 100));
+    assert_eq!(masks(&ed), [(client, None, false)]);
+    assert!(mask_at(&mut ed, &bright, &painter, (100, 100)));
+
+    ed.mouse_down((100, 100), 0);
+    ed.mouse_move((130, 110));
+    ed.mouse_up((130, 110));
+    assert_eq!(masks(&ed)[0].0, Rect { x: 88, y: 90, w: 184, h: 112 }, "a drag on it moves it");
+    assert!(!masks(&ed)[0].2, "and doesn't switch it off");
+
+    let corner = (88 + 184, 90 + 112);
+    ed.mouse_down(corner, 0);
+    ed.mouse_move((corner.0 + 20, corner.1 + 10));
+    ed.mouse_up((corner.0 + 20, corner.1 + 10));
+    assert_eq!(masks(&ed)[0].0, Rect { x: 88, y: 90, w: 204, h: 122 }, "a corner resizes it");
+
+    ed.right_click((150, 150));
+    assert!(ed.marks.is_empty(), "right-click deletes it");
+}
+
+#[test]
+fn the_tool_has_its_key_and_hides_nothing_when_left() {
+    let ed = editor();
+
+    assert_eq!(ed.tool_for_key(0x4B), Some(Tool::Redact));
+    assert_eq!(ed.tip(Item::Tool(Tool::Redact)).unwrap(), "hide sensitive text  ·  K  ·  click a mask to keep it");
+}
+
+#[test]
+fn old_configs_without_the_tool_keep_working() {
+    let slots: Vec<Slot> = glint_core::config::toolbar::tidy((0..12).map(Slot::Tool));
+    let mut ed = editor();
+    ed.slots = slots;
+
+    assert_eq!(ed.tool_for_key(0x4B), None, "a toolbar saved before the tool doesn't grow it");
+}
+
+fn pixels_of(ed: &mut Editor, bright: &Dib, painter: &Painter) -> (Vec<u32>, Rect) {
+    let (px, rect, _) = ed.pixels(bright, painter).unwrap();
+
+    (px, rect)
+}
+
+#[test]
+#[ignore = "needs a Windows text recognition language: cargo test --release -p glint -- --ignored redact_real"]
+fn redact_real_text_read_by_windows_is_masked_and_stays_unreadable() {
+    let painter = Painter::new().unwrap();
+    let font = painter.font(15.0).unwrap();
+    let lines = [
+        "Send the invoice to billing@example.com by Friday",
+        "Settings saved to C:\\Users\\alex\\Documents\\report.docx",
+        "Connected to 192.168.1.20:8080 as admin",
+        "key ghp_0123456789abcdefghijABCDEFGHIJ0123456789 expires soon",
+        "This ordinary sentence stays completely visible",
+    ];
+    let (w, h) = (760, 190);
+    let mut bright = Dib::new(w, h).unwrap();
+    bright.pixels_mut().fill(0xFFFF_FFFF);
+    painter
+        .draw(&bright, |c| {
+            for (i, line) in lines.iter().enumerate() {
+                let ink = glint_shell::gfx::rgba(20, 20, 24, 1.0);
+                c.text(line, &font, [12.0, 10.0 + i as f32 * 34.0, w as f32 - 24.0, 28.0], ink);
+            }
+        })
+        .unwrap();
+    let screen = Rect { x: 0, y: 0, w, h };
+    let mut ed = Editor::new(screen, None, vec![screen], 1.0);
+    let reading = choose(&mut ed, &bright, &painter);
+
+    let page = glint_shell::ocr::read(&reading.pixels, reading.rect.w as u32, reading.rect.h as u32).unwrap();
+    let matches = glint_core::text::sensitive::find(&page);
+    let kinds: Vec<Kind> = matches.iter().map(|m| m.kind).collect();
+    ed.set_redaction(reading.id, Ok(matches));
+
+    for kind in [Kind::Email, Kind::Path, Kind::Ip, Kind::Token] {
+        assert!(kinds.contains(&kind), "{kind:?} missing from {kinds:?} in {:?}", page.text());
+    }
+    let (px, rect) = pixels_of(&mut ed, &bright, &painter);
+    let after = glint_shell::ocr::read(&px, rect.w as u32, rect.h as u32).unwrap().text();
+    for secret in ["example.com", "alex", "192.168", "ghp_", "0123456789"] {
+        assert!(!after.contains(secret), "{secret} still reads in {after:?}");
+    }
+    assert!(after.contains("ordinary sentence stays completely visible"), "{after:?}");
+    let last = page.lines.last().unwrap().rect();
+    for m in masks(&ed) {
+        assert!(m.0.intersect(&last).is_none(), "{m:?} spills onto the ordinary line {last:?}");
+    }
+}
+
+/// Renders the tool's states to look at: `%TEMP%\glint-review\redact\*.png`.
+#[test]
+#[ignore = "writes review PNGs: cargo test --release -p glint --lib -- --ignored review_redact_shots"]
+fn review_redact_shots() {
+    use windows::Win32::Graphics::Gdi::{BitBlt, GdiFlush, SRCCOPY};
+
+    let dir = std::env::temp_dir().join("glint-review").join("redact");
+    std::fs::create_dir_all(&dir).unwrap();
+    let painter = Painter::new().unwrap();
+    let font = painter.font(13.0).unwrap();
+    let page_font = painter.font(15.0).unwrap();
+    let screen = Rect { x: 0, y: 0, w: 1000, h: 560 };
+    let mut bright = Dib::new(screen.w, screen.h).unwrap();
+    bright.pixels_mut().fill(0xFFF4_F5F7);
+    let lines = [
+        "Inbox  -  3 new messages",
+        "From billing@example.com  -  Invoice 2481 is ready, call +1 (555) 123-4567 with questions",
+        "Settings saved to C:\\Users\\alex\\Documents\\report.docx",
+        "Run ssh deploy@10.0.0.5 -p 2222 on the server at 192.168.1.20:8080",
+        "key ghp_0123456789abcdefghijABCDEFGHIJ0123456789 expires soon",
+        "Thanks @maria_dev, the build number 2481 passed in 3 minutes 12 seconds",
+        "This ordinary sentence stays completely visible",
+    ];
+    painter
+        .draw(&bright, |c| {
+            for (i, line) in lines.iter().enumerate() {
+                c.text(line, &page_font, [24.0, 30.0 + i as f32 * 44.0, 940.0, 28.0], glint_shell::gfx::rgba(24, 24, 28, 1.0));
+            }
+        })
+        .unwrap();
+    let mut dim = Dib::new(screen.w, screen.h).unwrap();
+    for (d, b) in dim.pixels_mut().iter_mut().zip(bright.pixels()) {
+        *d = ((b & 0x00FE_FEFE) >> 1) | 0xFF00_0000;
+    }
+    let shoot = |ed: &mut Editor, name: &str| {
+        let window = Dib::new(screen.w, screen.h).unwrap();
+        unsafe {
+            let _ = BitBlt(window.dc, 0, 0, screen.w, screen.h, Some(dim.dc), 0, 0, SRCCOPY);
+        }
+        ed.render(&bright, &painter, &font).unwrap();
+        ed.paint(window.dc, screen, &dim, &painter, &font).unwrap();
+        unsafe {
+            let _ = GdiFlush();
+        }
+        let png = glint_media::image::encode(window.pixels(), screen.w as u32, screen.h as u32, false, glint_media::image::ImageFormat::Png, 100).unwrap();
+        std::fs::write(dir.join(format!("{name}.png")), png).unwrap();
+    };
+    let sel = Rect { x: 0, y: 0, w: 1000, h: 470 };
+    let mut ed = Editor::new(sel, None, vec![screen], 1.0);
+    ed.clip = Box::new(std::rc::Rc::new(super::paste::tests::Fake::default()));
+    let reading = choose(&mut ed, &bright, &painter);
+    ed.render(&bright, &painter, &font).unwrap();
+    ed.render_chrome(&painter, &font);
+    shoot(&mut ed, "reading");
+
+    let page = glint_shell::ocr::read(&reading.pixels, reading.rect.w as u32, reading.rect.h as u32).unwrap();
+    ed.set_redaction(reading.id, Ok(glint_core::text::sensitive::find(&page)));
+    ed.mouse_move((900, 520));
+    ed.render(&bright, &painter, &font).unwrap();
+    ed.render_chrome(&painter, &font);
+    shoot(&mut ed, "suggested");
+
+    let mask = masks(&ed).iter().find(|m| m.1 == Some(Kind::Token)).map(|m| m.0).unwrap();
+    click(&mut ed, (mask.x + mask.w / 2, mask.y + mask.h / 2));
+    let phone = masks(&ed).iter().find(|m| m.1 == Some(Kind::Phone)).map(|m| m.0).unwrap();
+    ed.mouse_move((phone.x + 5, phone.y + 5));
+    ed.render(&bright, &painter, &font).unwrap();
+    ed.render_chrome(&painter, &font);
+    shoot(&mut ed, "token-kept");
+}

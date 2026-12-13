@@ -31,6 +31,7 @@ use glint_core::geom::rect::Rect;
 use glint_core::geom::snap::{self, Edges, snap_edge};
 use glint_core::log::log;
 use glint_core::naming::Source;
+use glint_core::text::sensitive::{self, Match};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, TRUE, WPARAM};
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmFlush, DwmSetWindowAttribute};
@@ -135,6 +136,8 @@ const WM_ELEMENTS: u32 = WM_APP + 41;
 const WM_RECENTS: u32 = WM_APP + 42;
 /// Posted by the editor's font thread when the font list's families arrive or one is ready.
 const WM_FONTS: u32 = WM_APP + 43;
+/// Posted by the thread reading a shot's text for the redact tool.
+const WM_REDACT: u32 = WM_APP + 71;
 
 enum Screen {
     Frozen(Frozen),
@@ -222,6 +225,8 @@ struct State {
     arrow: Option<Arc<CursorImage>>,
     /// The clipboard strip's pictures as the loader finds them, and whether it's done.
     recents: Option<Recents>,
+    /// What the redact tool's reader found, once it has.
+    redaction: Option<Redaction>,
     /// Which selection aids are on, their sizes and pieces (made only when one is on), and where
     /// they show (nowhere when off).
     aids: Aids,
@@ -231,6 +236,9 @@ struct State {
 
 /// The clipboard strip's pictures as the loader finds them, and whether it's done.
 type Recents = Arc<Mutex<(Vec<editor::Recent>, bool)>>;
+
+/// A reading's number and the sensitive text found in it, or why it couldn't be read.
+type Redaction = Arc<Mutex<Option<(u64, Result<Vec<Match>, String>)>>>;
 
 impl Drop for State {
     fn drop(&mut self) {
@@ -400,6 +408,7 @@ pub(crate) fn open(owner: HWND, msg: u32, outputs: Vec<Monitor>, purpose: Purpos
                 shot_cursor: shot_cursor.map(|(img, at)| (Arc::new(img), (at.0 - area.x, at.1 - area.y))),
                 arrow,
                 recents: None,
+                redaction: None,
                 aids,
                 aid_kit,
                 aids_shown: aids::Shown::default(),
@@ -1057,9 +1066,16 @@ impl State {
         let before = ed.frame();
         let event = call(ed);
         let wants_recents = ed.take_recents_request();
+        let reading = match &self.screen {
+            Screen::Frozen(f) => ed.take_redact_request(&f.bright, &self.painter),
+            _ => None,
+        };
         schedule_tick(self.hwnd, &self.tick_due, ed);
         if wants_recents {
             self.load_recents();
+        }
+        if let Some(reading) = reading {
+            self.read_text(reading);
         }
         let Some(ed) = self.edit.as_mut() else { return Action::Handled };
         match event {
@@ -1129,6 +1145,30 @@ impl State {
             post();
             if com {
                 unsafe { CoUninitialize() };
+            }
+        });
+    }
+
+    /// Reads the text in a shot on a thread of its own and posts what is sensitive in it back as
+    /// [`WM_REDACT`].
+    fn read_text(&mut self, reading: editor::Reading) {
+        let slot: Redaction = Arc::default();
+        self.redaction = Some(slot.clone());
+        let hwnd = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let found = match glint_shell::ocr::read(&reading.pixels, reading.rect.w as u32, reading.rect.h as u32) {
+                Ok(page) => Ok(sensitive::find(&page)),
+                Err(glint_shell::ocr::Error::NoLanguage) => Err("add a text recognition language in windows settings".to_owned()),
+                Err(e) => {
+                    log(&format!("reading text for redaction: {}", e.message()));
+                    Err("couldn't read the text".to_owned())
+                }
+            };
+            if let Ok(mut s) = slot.lock() {
+                *s = Some((reading.id, found));
+            }
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as _)), WM_REDACT, WPARAM(0), LPARAM(0));
             }
         });
     }
@@ -1321,6 +1361,13 @@ impl State {
             let got = self.recents.as_ref().and_then(|slot| slot.lock().ok().map(|s| (s.0.clone(), s.1)));
             return match got {
                 Some((list, done)) => self.edit_event(|e| e.set_recents(list, done)),
+                None => Action::Handled,
+            };
+        }
+        if msg == WM_REDACT {
+            let got = self.redaction.as_ref().and_then(|slot| slot.lock().ok().and_then(|mut s| s.take()));
+            return match got {
+                Some((id, found)) => self.edit_event(|e| e.set_redaction(id, found)),
                 None => Action::Handled,
             };
         }

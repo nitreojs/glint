@@ -225,6 +225,13 @@ impl Editor {
             outline(r, r.inflate(-1), BLACK);
             outline(r.inflate(-1), r.inflate(-2), OPAQUE_WHITE);
         }
+        for m in &self.marks {
+            if let Mark::Mask { rect, off: true, .. } = m
+                && visible(rect.inflate(2))
+            {
+                dashed_box(target, *rect, self.px(4.0) as i32);
+            }
+        }
         if let Some(m) = self.picked_mark() {
             if let Mark::Stroke { .. } | Mark::Text { .. } | Mark::Step { .. } | Mark::Cursor { .. } = m {
                 dashed_box(target, self.outline(m), self.px(4.0) as i32);
@@ -253,6 +260,20 @@ impl Editor {
 
     fn draw_controls(&self, target: &impl Target, rp: Rect, font: &UiFont) -> Result<(), String> {
         let visible = |r: Rect| r.intersect(&rp).is_some();
+        for m in &self.marks {
+            let Mark::Mask { rect, kind, off: true } = m else { continue };
+            let text = kind.map_or("mask", |k| k.name());
+            let (w, h) = ((target.measure(text, font) + self.px(14.0)).ceil() as i32, self.px(20.0) as i32);
+            let above = rect.y - h - self.px(2.0) as i32;
+            let tag = Rect { x: rect.x, y: if above >= self.area.y { above } else { rect.bottom() + self.px(2.0) as i32 }, w, h };
+            if visible(tag) {
+                let pad = self.px(7.0);
+                target.layer(tag, |canvas| {
+                    canvas.round_rect(0.0, 0.0, w as f32, h as f32, h as f32 / 2.0, BAR_BG);
+                    canvas.text(text, font, [pad, 0.0, w as f32 - pad, h as f32], WHITE);
+                })?;
+            }
+        }
         if visible(self.bar) {
             target.layer(self.bar, |canvas| self.draw_bar(canvas))?;
         }
@@ -293,6 +314,13 @@ impl Editor {
         // a colour still in the picker joins the custom swatches
         self.close_picker();
         self.drag = None;
+        let (mut px, out) = self.raster(bright, painter)?;
+        let alpha = self.cutout.as_ref().map(|cut| cut_alpha(&mut px, out, cut)).is_some();
+        Ok((px, out, alpha))
+    }
+
+    /// The finished shot's pixels and the client rect they cover, as they are now.
+    pub(crate) fn raster(&mut self, bright: &Dib, painter: &Painter) -> Result<(Vec<u32>, Rect), String> {
         self.render_view(bright, painter, None)?;
         let v = self.view.as_ref().expect("rendered above");
         let out = self.output_rect().intersect(&self.sel).unwrap_or(self.sel);
@@ -303,12 +331,12 @@ impl Editor {
         for y in rows {
             px.extend_from_slice(&v.pixels()[y * stride + x0..y * stride + x1]);
         }
-        let alpha = self.cutout.as_ref().map(|cut| cut_alpha(&mut px, out, cut)).is_some();
-        Ok((px, out, alpha))
+
+        Ok((px, out))
     }
 }
 
-/// Draws the shapes among `marks` (effects are skipped), numbering step markers in order.
+/// Draws the shapes among `marks` (effects are skipped), numbering step markers in order. Masks go on last: they hide whatever is under them, grabs included.
 fn draw_shapes<'a>(
     c: &Canvas,
     marks: impl Iterator<Item = &'a Mark>,
@@ -317,8 +345,12 @@ fn draw_shapes<'a>(
     fonts: &Typesetter,
     screen: &Dib,
 ) {
-    for (m, step) in numbered(marks.filter(|m| !m.is_effect())) {
+    let marks: Vec<&Mark> = marks.filter(|m| !m.is_effect()).collect();
+    for (m, step) in numbered(marks.iter().copied().filter(|m| !m.is_mask())) {
         draw_mark(c, m, shift, scale, fonts, step, screen);
+    }
+    for m in marks.iter().filter(|m| m.is_mask()) {
+        draw_mark(c, m, shift, scale, fonts, 0, screen);
     }
 }
 
@@ -381,6 +413,7 @@ fn cut_alpha(px: &mut [u32], r: Rect, cutout: &[Rect]) {
 }
 
 trait Target {
+    fn measure(&self, text: &str, font: &UiFont) -> f32;
     fn solid(&self, rect: Rect, color: PaintColor);
     fn layer(&self, rect: Rect, draw: impl FnOnce(&Canvas)) -> Result<(), String>;
 }
@@ -394,6 +427,10 @@ struct WindowTarget<'a> {
 
 #[cfg(windows)]
 impl Target for WindowTarget<'_> {
+    fn measure(&self, text: &str, font: &UiFont) -> f32 {
+        self.painter.measure(text, font).0
+    }
+
     fn solid(&self, rect: Rect, color: PaintColor) {
         let local = rect.offset(-self.origin.x, -self.origin.y);
         unsafe {
@@ -409,6 +446,10 @@ impl Target for WindowTarget<'_> {
 
 #[cfg(target_os = "macos")]
 impl Target for Canvas<'_> {
+    fn measure(&self, text: &str, font: &UiFont) -> f32 {
+        Painter.measure(text, font).0
+    }
+
     fn solid(&self, rect: Rect, color: PaintColor) {
         if rect.w > 0 && rect.h > 0 {
             self.fill(rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32, color);

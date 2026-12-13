@@ -49,6 +49,8 @@ pub enum Tool {
     Grab,
     /// Pictures from the clipboard: pasted, or picked from the recent ones.
     Image,
+    /// Opaque masks over sensitive text.
+    Redact,
 }
 
 /// Every tool, in the order of `Tool` and of the config's names ([`toolbar::TOOLS`]).
@@ -65,6 +67,7 @@ pub const TOOLS: [Tool; toolbar::TOOLS.len()] = [
     Tool::Cursor,
     Tool::Grab,
     Tool::Image,
+    Tool::Redact,
 ];
 
 impl Tool {
@@ -83,6 +86,7 @@ impl Tool {
             Tool::Cursor => "cursor",
             Tool::Grab => "grab a piece of the screen",
             Tool::Image => "clipboard",
+            Tool::Redact => "hide sensitive text",
         }
     }
 
@@ -91,7 +95,7 @@ impl Tool {
     }
 
     pub fn picks_rects(self) -> bool {
-        matches!(self, Tool::Rectangle | Tool::Blur | Tool::Pixelate | Tool::Eraser | Tool::Grab)
+        matches!(self, Tool::Rectangle | Tool::Blur | Tool::Pixelate | Tool::Eraser | Tool::Grab | Tool::Redact)
     }
 }
 
@@ -106,6 +110,7 @@ pub fn tool_tip(tool: Tool, keys: Keys) -> String {
         Tool::Image => "  ·  Ctrl+V pastes",
         Tool::Pen => "  ·  shift for a straight line",
         Tool::Blur | Tool::Pixelate => "  ·  shift+drag to paint",
+        Tool::Redact => "  ·  click a mask to keep it",
         _ => "",
     });
     tip
@@ -367,6 +372,11 @@ pub fn draw_icon(c: &impl Painter, item: Item, (x, y): Point, s: f32, ink: Color
             c.round_rect_outline([x - 6.0 * s, y - 5.5 * s, 12.0 * s, 13.0 * s], 1.5 * s, 1.4 * s, ink);
             c.round_rect(x - 3.0 * s, y - 7.5 * s, 6.0 * s, 3.5 * s, 1.0 * s, ink);
             c.polygon(&[p(-3.5, 5.0), p(-0.5, 1.0), p(1.5, 3.0), p(2.5, 2.0), p(3.5, 5.0)], ink);
+        }
+        Item::Tool(Tool::Redact) => {
+            c.polyline(&[p(-6.5, -6.0), p(3.5, -6.0)], 1.6 * s, ink);
+            c.round_rect(x - 6.5 * s, y - 2.5 * s, 13.0 * s, 5.0 * s, 1.2 * s, ink);
+            c.polyline(&[p(-6.5, 6.0), p(1.5, 6.0)], 1.6 * s, ink);
         }
         Item::Color(_) | Item::Custom(_) => {
             let swatch = match item {
