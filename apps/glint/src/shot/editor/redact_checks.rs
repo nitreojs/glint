@@ -207,6 +207,7 @@ fn an_answer_for_an_older_reading_is_ignored() {
     let (bright, painter) = (white(), Painter::new().unwrap());
     let mut ed = editor();
     let first = choose(&mut ed, &bright, &painter);
+    ed.sel = Rect { x: 0, y: 0, w: 300, h: 200 };
     ed.key(0x4B, false, false);
     ed.key(0x4B, false, false);
     let second = ed.take_redact_request(&bright, &painter).unwrap();
@@ -263,6 +264,160 @@ fn old_configs_without_the_tool_keep_working() {
     ed.slots = slots;
 
     assert_eq!(ed.tool_for_key(0x4B), None, "a toolbar saved before the tool doesn't grow it");
+}
+
+fn tick_pill(ed: &mut Editor) -> Option<String> {
+    ed.tick();
+
+    ed.redact_pill()
+}
+
+#[test]
+fn a_wanted_read_waits_for_the_host_and_is_never_left_hanging() {
+    let (bright, painter) = (white(), Painter::new().unwrap());
+    let mut ed = editor();
+
+    ed.key(0x4B, false, false);
+
+    assert!(ed.wants_redact_read(), "asked for, not taken yet");
+    assert_eq!(ed.redact_pill().as_deref(), Some("reading text…"));
+    ed.decline_redaction("couldn't capture the screen");
+    assert!(!ed.wants_redact_read());
+    assert_eq!(ed.redact_pill().as_deref(), Some("couldn't capture the screen · drag to hide something"));
+    ed.key(0x4B, false, false);
+    ed.key(0x4B, false, false);
+    assert!(ed.take_redact_request(&bright, &painter).is_some());
+    assert!(!ed.wants_redact_read());
+}
+
+#[test]
+fn choosing_the_tool_again_reuses_a_read_of_the_same_part() {
+    let (bright, painter) = (white(), Painter::new().unwrap());
+    let mut ed = editor();
+    let first = choose(&mut ed, &bright, &painter);
+
+    ed.key(0x4B, false, false);
+    ed.key(0x4B, false, false);
+
+    assert!(ed.take_redact_request(&bright, &painter).is_none(), "the running read answers for it");
+    assert_eq!(ed.redact_pill().as_deref(), Some("reading text…"));
+    ed.set_redaction(first.id, Ok(vec![found(Kind::Email, 10, 10)]));
+    assert_eq!(masks(&ed).len(), 1);
+
+    ed.key(0x4B, false, false);
+    let again = choose(&mut ed, &bright, &painter);
+    ed.sel = Rect { x: 10, y: 10, w: 200, h: 100 };
+    ed.key(0x4B, false, false);
+    ed.key(0x4B, false, false);
+    let other = ed.take_redact_request(&bright, &painter).expect("another part is another read");
+    assert_ne!(again.id, other.id);
+}
+
+#[test]
+fn a_read_that_never_answers_is_given_up_and_stops_outranking_the_hints() {
+    let (bright, painter) = (white(), Painter::new().unwrap());
+    let mut ed = editor();
+    let reading = choose(&mut ed, &bright, &painter);
+    assert!(ed.redact_due().is_some(), "the editor asks for a tick to give up on it");
+
+    ed.give_up_waiting();
+
+    assert_eq!(tick_pill(&mut ed).as_deref(), Some("couldn't read the text · drag to hide something"));
+    assert!(matches!(ed.set_redaction(reading.id, Ok(vec![found(Kind::Email, 10, 10)])), Event::None), "a late answer is dropped");
+    assert!(ed.marks.is_empty());
+    assert!(ed.redact_due().is_some_and(|d| d <= Duration::from_millis(4500)), "and its notice goes by itself");
+}
+
+#[test]
+fn finishing_waits_for_the_read_and_ships_the_masks() {
+    let (bright, painter) = (white(), Painter::new().unwrap());
+    for key in [(0x0D, false), (0x43, true), (0x53, true), (0x55, true)] {
+        let mut ed = editor();
+        let reading = choose(&mut ed, &bright, &painter);
+
+        let waiting = ed.key(key.0, key.1, false);
+
+        assert!(matches!(waiting, Event::Repaint), "{key:?} waits");
+        assert_eq!(ed.redact_pill().as_deref(), Some("reading text…"));
+        let done = ed.set_redaction(reading.id, Ok(vec![found(Kind::Email, 100, 100)]));
+        assert!(matches!(done, Event::Finish(_)), "{key:?} goes on once the read is in");
+        assert!(mask_at(&mut ed, &bright, &painter, (150, 110)), "with the masks in the picture");
+    }
+}
+
+#[test]
+fn finishing_waits_for_every_output_button() {
+    let (bright, painter) = (white(), Painter::new().unwrap());
+    for item in [Item::Copy, Item::Save, Item::Upload, Item::Pin, Item::Done] {
+        let mut ed = editor();
+        let reading = choose(&mut ed, &bright, &painter);
+
+        assert!(matches!(ed.activate(item), Event::Repaint), "{item:?} waits");
+
+        assert!(matches!(ed.set_redaction(reading.id, Ok(Vec::new())), Event::Finish(_)), "{item:?} goes on");
+    }
+}
+
+#[test]
+fn a_failed_read_does_not_finish_the_shot_and_enter_works_again_after() {
+    let (bright, painter) = (white(), Painter::new().unwrap());
+    let mut ed = editor();
+    let reading = choose(&mut ed, &bright, &painter);
+    ed.key(0x0D, false, false);
+
+    let failed = ed.set_redaction(reading.id, Err("couldn't read the text".into()));
+
+    assert!(matches!(failed, Event::Repaint), "no unmasked shot goes out");
+    assert_eq!(ed.redact_pill().as_deref(), Some("couldn't read the text · not finished, drag to hide something"));
+    assert!(matches!(ed.key(0x0D, false, false), Event::Finish(Output::Default)), "Enter again finishes");
+
+    let reading = {
+        ed.key(0x4B, false, false);
+        ed.key(0x4B, false, false);
+        ed.take_redact_request(&bright, &painter).unwrap()
+    };
+    ed.key(0x0D, false, false);
+    ed.give_up_waiting();
+    assert!(matches!(ed.tick(), Event::Repaint));
+    assert_eq!(ed.redact_pill().as_deref(), Some("couldn't read the text · not finished, drag to hide something"));
+    assert!(matches!(ed.set_redaction(reading.id, Ok(Vec::new())), Event::None));
+}
+
+#[test]
+fn escape_still_cancels_while_reading() {
+    let (bright, painter) = (white(), Painter::new().unwrap());
+    let mut ed = editor();
+    choose(&mut ed, &bright, &painter);
+    ed.key(0x0D, false, false);
+
+    assert!(matches!(ed.key(0x1B, false, false), Event::Cancel));
+}
+
+#[test]
+fn masks_take_the_click_over_the_marks_drawn_under_them() {
+    let mut ed = editor();
+    ed.marks.push(Mark::Rectangle { rect: Rect { x: 90, y: 90, w: 100, h: 60 }, color: PALETTE[0], width: 40.0 });
+    ed.marks.push(Mark::Mask { rect: Rect { x: 100, y: 100, w: 50, h: 20 }, kind: None, off: false });
+    ed.marks.push(Mark::Rectangle { rect: Rect { x: 95, y: 95, w: 100, h: 60 }, color: PALETTE[0], width: 40.0 });
+
+    assert_eq!(ed.mark_at((120.0, 110.0), true), Some(1));
+    assert_eq!(ed.mark_at((120.0, 110.0), false), Some(1));
+    assert_eq!(ed.mark_at((180.0, 140.0), true), Some(2), "off the mask the shapes are theirs");
+}
+
+#[test]
+fn a_mask_is_opaque_to_its_corner_pixels() {
+    let (bright, painter) = (white(), Painter::new().unwrap());
+    let mut ed = editor();
+    let reading = choose(&mut ed, &bright, &painter);
+    ed.set_redaction(reading.id, Ok(vec![found(Kind::Email, 100, 100)]));
+    let (px, rect, _) = ed.pixels(&bright, &painter).unwrap();
+
+    for (x, y) in [(100, 100), (219, 100), (100, 117), (219, 117)] {
+        let p = px[((y - rect.y) * rect.w + x - rect.x) as usize];
+        let grey = ((p >> 16 & 0xFF) + (p >> 8 & 0xFF) + (p & 0xFF)) / 3;
+        assert!(grey < 60, "({x}, {y}) shows {p:#x}");
+    }
 }
 
 fn pixels_of(ed: &mut Editor, bright: &Dib, painter: &Painter) -> (Vec<u32>, Rect) {

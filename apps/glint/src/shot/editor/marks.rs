@@ -514,9 +514,9 @@ pub(super) fn draw_mark(
         }
         Mark::Mask { rect, off: false, .. } => {
             let (x, y) = at((rect.x as f32, rect.y as f32));
-            let radius = (3.0 * scale).min(rect.w.min(rect.h) as f32 / 4.0);
-            c.round_rect(x, y, rect.w as f32, rect.h as f32, radius, MASK);
-            c.round_rect_outline([x + 0.5, y + 0.5, rect.w as f32 - 1.0, rect.h as f32 - 1.0], radius, 1.0, MASK_EDGE);
+            let (w, h) = (rect.w as f32, rect.h as f32);
+            c.fill(x, y, w, h, MASK);
+            c.rect_outline(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 1.0, MASK_EDGE);
         }
         Mark::Mask { .. } => {}
         Mark::Text { at: corner, text, color, size, style, width, height, .. } => {
