@@ -31,6 +31,8 @@ pub struct Page {
 const TAB_GAP: f32 = 2.5;
 /// A gap between words this many times the line's height or narrower is a space within a line.
 const WORD_GAP: f32 = 0.8;
+const WIDE_SPACE: f32 = 0.5;
+const SPACE_GAPS: f32 = 3.0;
 /// A gap between lines this many times their height or taller starts a new paragraph.
 const PARAGRAPH_GAP: f32 = 0.8;
 
@@ -58,6 +60,13 @@ impl Line {
         heights.sort_unstable();
 
         heights.get(heights.len() / 2).copied().unwrap_or(0)
+    }
+
+    fn word_gap(&self) -> i32 {
+        let mut gaps: Vec<i32> = self.words.windows(2).map(|p| p[1].rect.x - p[0].rect.right()).filter(|g| *g > 0).collect();
+        gaps.sort_unstable();
+
+        gaps.get(gaps.len() / 2).copied().unwrap_or(0)
     }
 
     pub fn text(&self) -> String {
@@ -140,7 +149,11 @@ fn spaced(a: &Line, b: &Line) -> bool {
     let (ra, rb) = (a.rect(), b.rect());
     let gap = (rb.x - ra.right()).max(ra.x - rb.right()) as f32;
 
-    gap <= WORD_GAP * a.height().min(b.height()).max(1) as f32
+    let height = a.height().min(b.height()).max(1) as f32;
+    let own = if a.word_gap() > 0 { a.word_gap() } else { b.word_gap() } as f32;
+    let space = if own >= WIDE_SPACE * height { SPACE_GAPS * own } else { WORD_GAP * height };
+
+    gap <= space
 }
 
 /// `b` sits on `a`'s row, left or right of it: their heights mostly overlap, their widths don't.

@@ -117,6 +117,59 @@ fn columns_with_a_narrow_gutter_stay_apart() {
     assert_eq!(text, "left one\nleft two\n\nright one\nright two");
 }
 
+fn mono(x: i32, y: i32, h: i32, text: &str) -> Line {
+    let words = text
+        .split(' ')
+        .scan(x, |at, t| {
+            let w = word(t, *at, y, 10 * t.chars().count() as i32 - 2, h);
+            *at += 10 * (t.chars().count() as i32 + 1);
+            Some(w)
+        })
+        .collect();
+
+    Line { words }
+}
+
+#[test]
+fn tails_of_long_monospace_rows_rejoin_their_rows() {
+    let head = mono(12, 90, 18, "copy text, drag over some text. no editor opens, you just get a notification,");
+    let wrapped = mono(30, 110, 18, "your clipboard ready to paste");
+    let second = mono(12, 130, 17, "then press ctrl+shift+c");
+    let tail = mono(head.rect().right() + 12, 90, 13, "and the text is on");
+    let more = mono(second.rect().right() + 12, 130, 14, "(or the new button next to copy)");
+    let page = Page { lines: vec![head, wrapped, second, tail, more] };
+
+    let text = page.text();
+
+    assert_eq!(
+        text,
+        "copy text, drag over some text. no editor opens, you just get a notification, and the text is on\nyour clipboard ready to paste\nthen press ctrl+shift+c (or the new button next to copy)"
+    );
+}
+
+#[test]
+fn a_dropped_symbol_leaves_monospace_pieces_one_row() {
+    let head = mono(12, 10, 17, "first, once: open settings");
+    let tail = mono(head.rect().right() + 36, 10, 16, "toolbar and add redact");
+    let below = mono(12, 50, 17, "then try these");
+    let page = Page { lines: vec![head, below, tail] };
+
+    let text = page.text();
+
+    assert_eq!(text, "first, once: open settings toolbar and add redact\n\nthen try these");
+}
+
+#[test]
+fn monospace_columns_a_few_cells_apart_stay_apart() {
+    let (left_one, left_two) = (mono(12, 0, 16, "left column one"), mono(12, 20, 16, "left column two"));
+    let gutter = left_one.rect().right() + 50;
+    let page = Page { lines: vec![left_one, left_two, mono(gutter, 0, 16, "right column one"), mono(gutter, 20, 16, "right column two")] };
+
+    let text = page.text();
+
+    assert_eq!(text, "left column one\nleft column two\n\nright column one\nright column two");
+}
+
 #[test]
 fn small_pictures_are_read_enlarged_in_one_pass() {
     let plan = passes(1200, 800, 10_000);
