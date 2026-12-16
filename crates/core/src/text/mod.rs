@@ -118,7 +118,7 @@ impl Page {
         for line in self.lines.iter().filter(|l| !l.words.is_empty()) {
             let r = line.rect();
             let joins = match rows.last() {
-                Some(row) if beside(row.rect(), r) && (row.word_gap() == 0 || spaced(row, line)) => Some(rows.len() - 1),
+                Some(row) if beside(row.rect(), r) && (row.word_gap() == 0 || tab_apart(row, line) || spaced(row, line)) => Some(rows.len() - 1),
                 _ => rows
                     .iter()
                     .rposition(|row| beside(row.rect(), r) && spaced(row, line))
@@ -179,6 +179,10 @@ fn spaced(a: &Line, b: &Line) -> bool {
     let tall = a.rect().h.min(b.rect().h).max(1) as f32;
 
     gap_between(a, b) <= (WORD_GAP * height).max((SPACE_GAPS * a.word_gap() as f32).min(MOST_SPACE * tall))
+}
+
+fn tab_apart(a: &Line, b: &Line) -> bool {
+    gap_between(a, b) >= TAB_GAP * a.height().min(b.height()).max(1) as f32
 }
 
 fn dropped(a: &Line, b: &Line) -> bool {

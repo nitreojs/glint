@@ -239,7 +239,7 @@ fn ragged_monospace_panes_stay_apart() {
 }
 
 #[test]
-fn a_single_line_pane_stays_apart() {
+fn a_single_line_pane_beside_a_row_of_fewer_than_four_words_stays_apart() {
     let left = mono(12, 0, 16, "left column one");
     let gutter = left.rect().right() + 30;
     let page = Page { lines: vec![left, mono(gutter, 0, 16, "right pane")] };
@@ -297,6 +297,27 @@ fn rows_of_short_words_still_take_a_space_wide_neighbour() {
     let text = Page { lines: vec![right, left] }.text();
 
     assert_eq!(text, "qr code: same as above,");
+}
+
+#[test]
+fn multi_word_table_cells_read_as_one_row_with_a_tab() {
+    let cells = |y: i32, words: Vec<Word>, price: &str| [Line { words }, Line { words: vec![word(price, 300, y, 30, 16)] }];
+    let first = cells(0, vec![word("Quarterly", 0, 0, 90, 16), word("sales", 100, 0, 50, 16), word("report", 160, 0, 60, 16)], "$40");
+    let second = cells(20, vec![word("Annual", 0, 20, 60, 16), word("tax", 70, 20, 30, 16), word("filing", 110, 20, 60, 16)], "$90");
+
+    let text = Page { lines: first.into_iter().chain(second).collect() }.text();
+
+    assert_eq!(text, "Quarterly sales report\t$40\nAnnual tax filing\t$90");
+}
+
+#[test]
+fn a_title_bar_and_its_clock_read_as_one_row_with_a_tab() {
+    let title = mono(0, 0, 16, "My Terminal Window Title Here");
+    let clock = Line { words: vec![word("12:45", 400, 0, 50, 16)] };
+
+    let text = Page { lines: vec![title, clock] }.text();
+
+    assert_eq!(text, "My Terminal Window Title Here\t12:45");
 }
 
 #[test]
