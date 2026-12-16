@@ -117,6 +117,209 @@ fn columns_with_a_narrow_gutter_stay_apart() {
     assert_eq!(text, "left one\nleft two\n\nright one\nright two");
 }
 
+fn mono(x: i32, y: i32, h: i32, text: &str) -> Line {
+    let words = text
+        .split(' ')
+        .scan(x, |at, t| {
+            let w = word(t, *at, y, 10 * t.chars().count() as i32 - 2, h);
+            *at += 10 * (t.chars().count() as i32 + 1);
+            Some(w)
+        })
+        .collect();
+
+    Line { words }
+}
+
+#[test]
+fn tails_of_long_monospace_rows_rejoin_their_rows() {
+    let head = mono(12, 90, 18, "copy text, drag over some text. no editor opens, you just get a notification,");
+    let wrapped = mono(30, 110, 18, "your clipboard ready to paste");
+    let second = mono(12, 130, 17, "then press ctrl+shift+c");
+    let tail = mono(head.rect().right() + 12, 90, 13, "and the text is on");
+    let more = mono(second.rect().right() + 12, 130, 14, "(or the new button next to copy)");
+    let page = Page { lines: vec![head, wrapped, second, tail, more] };
+
+    let text = page.text();
+
+    assert_eq!(
+        text,
+        "copy text, drag over some text. no editor opens, you just get a notification, and the text is on\nyour clipboard ready to paste\nthen press ctrl+shift+c (or the new button next to copy)"
+    );
+}
+
+#[test]
+fn monospace_columns_a_few_cells_apart_stay_apart() {
+    let (left_one, left_two) = (mono(12, 0, 16, "left column one"), mono(12, 20, 16, "left column two"));
+    let gutter = left_one.rect().right() + 50;
+    let page = Page { lines: vec![left_one, left_two, mono(gutter, 0, 16, "right column one"), mono(gutter, 20, 16, "right column two")] };
+
+    let text = page.text();
+
+    assert_eq!(text, "left column one\nleft column two\n\nright column one\nright column two");
+}
+
+#[test]
+fn monospace_panes_two_or_three_cells_apart_stay_apart() {
+    for cells in [2, 3] {
+        let (left_one, left_two) = (mono(12, 0, 16, "left column one"), mono(12, 20, 16, "left column two"));
+        let gutter = left_one.rect().right() + 10 * cells;
+        let page = Page { lines: vec![left_one, left_two, mono(gutter, 0, 16, "right column one"), mono(gutter, 20, 16, "right column two")] };
+
+        let text = page.text();
+
+        assert_eq!(text, "left column one\nleft column two\n\nright column one\nright column two", "{cells} cells");
+    }
+}
+
+#[test]
+fn a_wide_table_gap_is_not_a_rows_space() {
+    let page = Page {
+        lines: vec![
+            Line { words: vec![word("name", 0, 0, 40, 16), word("size", 120, 0, 40, 16)] },
+            Line { words: vec![word("alpha", 0, 20, 50, 16), word("beta", 120, 20, 40, 16)] },
+            mono(360, 0, 16, "right pane one"),
+            mono(360, 20, 16, "right pane two"),
+        ],
+    };
+
+    let text = page.text();
+
+    assert_eq!(text, "name\tsize\nalpha\tbeta\n\nright pane one\nright pane two");
+}
+
+#[test]
+fn keys_and_multi_word_values_stay_in_their_columns() {
+    let keys = ["name", "version", "license"];
+    let values = ["glint core", "1.2.3 beta", "MIT OR Apache"];
+    let mut lines: Vec<Line> = keys.iter().enumerate().map(|(i, k)| mono(0, 20 * i as i32, 16, k)).collect();
+    lines.extend(values.iter().enumerate().map(|(i, v)| mono(100, 20 * i as i32, 16, v)));
+
+    let text = Page { lines }.text();
+
+    assert_eq!(text, "name\nversion\nlicense\n\nglint core\n1.2.3 beta\nMIT OR Apache");
+}
+
+#[test]
+fn small_proportional_columns_stay_apart() {
+    let small = |y: i32, words: &[&str]| {
+        let mut x = 10;
+        let words = words
+            .iter()
+            .map(|t| {
+                let w = 6 * t.chars().count() as i32;
+                x += w + 6;
+                word(t, x - w - 6, y, w, 10)
+            })
+            .collect();
+        Line { words }
+    };
+    let left = small(0, &["left", "one", "two"]);
+    let gutter = left.rect().right() + 12;
+    let page = Page { lines: vec![left, small(14, &["left", "two", "one"]), Line { words: vec![word("right", gutter, 0, 30, 10), word("one", gutter + 36, 0, 18, 10)] }, Line { words: vec![word("right", gutter, 14, 30, 10), word("two", gutter + 36, 14, 18, 10)] }] };
+
+    let text = page.text();
+
+    assert_eq!(text, "left one two\nleft two one\n\nright one\nright two");
+}
+
+#[test]
+fn ragged_monospace_panes_stay_apart() {
+    for offsets in [&[0, 4][..], &[0, 3, 6][..]] {
+        let left: Vec<Line> = (0..2).map(|i| mono(12, 20 * i, 16, if i == 0 { "left column one" } else { "left column two" })).collect();
+        let gutter = left[0].rect().right() + 30;
+        let mut lines = left;
+        for (i, name) in ["right column one", "right column two"].iter().enumerate() {
+            lines.push(mono(gutter + offsets[i % offsets.len()], 20 * i as i32, 16, name));
+        }
+
+        let text = Page { lines }.text();
+
+        assert_eq!(text, "left column one\nleft column two\n\nright column one\nright column two", "{offsets:?}");
+    }
+}
+
+#[test]
+fn a_single_line_pane_beside_a_row_of_fewer_than_four_words_stays_apart() {
+    let left = mono(12, 0, 16, "left column one");
+    let gutter = left.rect().right() + 30;
+    let page = Page { lines: vec![left, mono(gutter, 0, 16, "right pane")] };
+
+    let text = page.text();
+
+    assert_eq!(text, "left column one\n\nright pane");
+}
+
+#[test]
+fn wide_spaced_rows_keep_a_two_cell_gutter() {
+    let row = |y: i32, x: i32, words: &[&str]| Line {
+        words: words.iter().enumerate().map(|(i, t)| word(t, x + 56 * i as i32, y, 40, 16)).collect(),
+    };
+    let (first, second) = (row(0, 0, &["aaaa", "bbbb", "cccc"]), row(20, 0, &["dddd", "eeee", "ffff"]));
+    let gutter = first.rect().right() + 20;
+    let page = Page { lines: vec![first, second, row(0, gutter, &["xxxx", "yyyy"]), row(20, gutter, &["zzzz", "wwww"])] };
+
+    let text = page.text();
+
+    assert_eq!(text, "aaaa bbbb cccc\ndddd eeee ffff\n\nxxxx yyyy\nzzzz wwww");
+}
+
+#[test]
+fn a_dropped_symbol_leaves_a_long_rows_tail_on_its_row() {
+    let head = mono(12, 11, 16, "first, once: open settings");
+    let tail = mono(head.rect().right() + 28, 11, 13, "toolbar and add redact");
+    let below = mono(12, 52, 15, "then try these, roughly in order:");
+    let page = Page { lines: vec![head, below, tail] };
+
+    let text = page.text();
+
+    assert_eq!(text, "first, once: open settings toolbar and add redact\n\nthen try these, roughly in order:");
+}
+
+#[test]
+fn panes_of_four_word_rows_stay_apart() {
+    for (cells, offsets) in [(2, [0, 0]), (3, [0, 4]), (3, [0, 6])] {
+        let left = [mono(12, 0, 16, "aaaa bbbb cccc dddd"), mono(12, 20, 16, "eeee ffff gggg hhhh")];
+        let gutter = left[0].rect().right() + 10 * cells;
+        let right = [mono(gutter + offsets[0], 0, 16, "wwww xxxx yyyy zzzz"), mono(gutter + offsets[1], 20, 16, "iiii jjjj kkkk llll")];
+        let page = Page { lines: left.into_iter().chain(right).collect() };
+
+        let text = page.text();
+
+        assert_eq!(text, "aaaa bbbb cccc dddd\neeee ffff gggg hhhh\n\nwwww xxxx yyyy zzzz\niiii jjjj kkkk llll", "{cells} cells, {offsets:?}");
+    }
+}
+
+#[test]
+fn rows_of_short_words_still_take_a_space_wide_neighbour() {
+    let right = Line { words: vec![word("same", 112, 155, 35, 9), word("as", 156, 155, 17, 9), word("above,", 183, 152, 52, 15)] };
+    let left = Line { words: vec![word("qr", 30, 155, 18, 12), word("code:", 57, 152, 42, 12)] };
+
+    let text = Page { lines: vec![right, left] }.text();
+
+    assert_eq!(text, "qr code: same as above,");
+}
+
+#[test]
+fn multi_word_table_cells_read_as_one_row_with_a_tab() {
+    let cells = |y: i32, words: Vec<Word>, price: &str| [Line { words }, Line { words: vec![word(price, 300, y, 30, 16)] }];
+    let first = cells(0, vec![word("Quarterly", 0, 0, 90, 16), word("sales", 100, 0, 50, 16), word("report", 160, 0, 60, 16)], "$40");
+    let second = cells(20, vec![word("Annual", 0, 20, 60, 16), word("tax", 70, 20, 30, 16), word("filing", 110, 20, 60, 16)], "$90");
+
+    let text = Page { lines: first.into_iter().chain(second).collect() }.text();
+
+    assert_eq!(text, "Quarterly sales report\t$40\nAnnual tax filing\t$90");
+}
+
+#[test]
+fn a_title_bar_and_its_clock_read_as_one_row_with_a_tab() {
+    let title = mono(0, 0, 16, "My Terminal Window Title Here");
+    let clock = Line { words: vec![word("12:45", 400, 0, 50, 16)] };
+
+    let text = Page { lines: vec![title, clock] }.text();
+
+    assert_eq!(text, "My Terminal Window Title Here\t12:45");
+}
+
 #[test]
 fn small_pictures_are_read_enlarged_in_one_pass() {
     let plan = passes(1200, 800, 10_000);

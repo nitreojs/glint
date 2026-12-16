@@ -55,6 +55,20 @@ fn reads_light_text_on_dark() {
 }
 
 #[test]
+#[ignore = "needs a Windows text recognition language: cargo test -p glint-shell -- --ignored ocr"]
+fn long_terminal_rows_read_whole() {
+    let (w, h, px) = glint_media::image::decode(include_bytes!("fixtures/terminal-dark.png")).unwrap();
+
+    let read = read(&px, w, h).unwrap();
+
+    let text = read.text();
+    assert!(text.contains("you just get a notification, and the text is on\nyour clipboard ready to paste\n"), "{text}");
+    assert!(text.contains("then press ctrl+shift+c (or the new button next to copy)\n"), "{text}");
+    assert!(text.ends_with("say \"QR code copied\""), "{text}");
+    assert_eq!(text.lines().filter(|l| !l.is_empty()).count(), 6, "{text}");
+}
+
+#[test]
 #[ignore = "needs Windows text recognition for Russian: cargo test -p glint-shell -- --ignored ocr"]
 fn reads_another_script_with_its_own_engine() {
     let lines = ["Настройки сохранены в папку документов", "Откройте Settings и нажмите Save"];
