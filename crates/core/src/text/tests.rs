@@ -264,6 +264,42 @@ fn wide_spaced_rows_keep_a_two_cell_gutter() {
 }
 
 #[test]
+fn a_dropped_symbol_leaves_a_long_rows_tail_on_its_row() {
+    let head = mono(12, 11, 16, "first, once: open settings");
+    let tail = mono(head.rect().right() + 28, 11, 13, "toolbar and add redact");
+    let below = mono(12, 52, 15, "then try these, roughly in order:");
+    let page = Page { lines: vec![head, below, tail] };
+
+    let text = page.text();
+
+    assert_eq!(text, "first, once: open settings toolbar and add redact\n\nthen try these, roughly in order:");
+}
+
+#[test]
+fn panes_of_four_word_rows_stay_apart() {
+    for (cells, offsets) in [(2, [0, 0]), (3, [0, 4]), (3, [0, 6])] {
+        let left = [mono(12, 0, 16, "aaaa bbbb cccc dddd"), mono(12, 20, 16, "eeee ffff gggg hhhh")];
+        let gutter = left[0].rect().right() + 10 * cells;
+        let right = [mono(gutter + offsets[0], 0, 16, "wwww xxxx yyyy zzzz"), mono(gutter + offsets[1], 20, 16, "iiii jjjj kkkk llll")];
+        let page = Page { lines: left.into_iter().chain(right).collect() };
+
+        let text = page.text();
+
+        assert_eq!(text, "aaaa bbbb cccc dddd\neeee ffff gggg hhhh\n\nwwww xxxx yyyy zzzz\niiii jjjj kkkk llll", "{cells} cells, {offsets:?}");
+    }
+}
+
+#[test]
+fn rows_of_short_words_still_take_a_space_wide_neighbour() {
+    let right = Line { words: vec![word("same", 112, 155, 35, 9), word("as", 156, 155, 17, 9), word("above,", 183, 152, 52, 15)] };
+    let left = Line { words: vec![word("qr", 30, 155, 18, 12), word("code:", 57, 152, 42, 12)] };
+
+    let text = Page { lines: vec![right, left] }.text();
+
+    assert_eq!(text, "qr code: same as above,");
+}
+
+#[test]
 fn small_pictures_are_read_enlarged_in_one_pass() {
     let plan = passes(1200, 800, 10_000);
 

@@ -33,6 +33,10 @@ const TAB_GAP: f32 = 2.5;
 const WORD_GAP: f32 = 0.8;
 const SPACE_GAPS: f32 = 1.5;
 const MOST_SPACE: f32 = 1.2;
+const DROPPED_GAPS: f32 = 3.0;
+const MOST_DROPPED: f32 = 3.6;
+const LONG_ROW: usize = 4;
+const NEIGHBOURS: f32 = 1.5;
 /// A gap between lines this many times their height or taller starts a new paragraph.
 const PARAGRAPH_GAP: f32 = 0.8;
 
@@ -63,7 +67,7 @@ impl Line {
     }
 
     fn word_gap(&self) -> i32 {
-        let height = self.height().max(1);
+        let height = self.rect().h.max(1);
         let mut gaps: Vec<i32> = self
             .words
             .windows(2)
@@ -115,7 +119,10 @@ impl Page {
             let r = line.rect();
             let joins = match rows.last() {
                 Some(row) if beside(row.rect(), r) && (row.word_gap() == 0 || spaced(row, line)) => Some(rows.len() - 1),
-                _ => rows.iter().rposition(|row| beside(row.rect(), r) && spaced(row, line)),
+                _ => rows
+                    .iter()
+                    .rposition(|row| beside(row.rect(), r) && spaced(row, line))
+                    .or_else(|| rows.iter().rposition(|row| beside(row.rect(), r) && dropped(row, line) && self.isolated(row, line))),
             };
             match joins {
                 Some(i) => {
@@ -127,6 +134,22 @@ impl Page {
         }
 
         rows
+    }
+
+    fn isolated(&self, row: &Line, line: &Line) -> bool {
+        let (rr, r) = (row.rect(), line.rect());
+        let height = line.height().max(1) as f32;
+        let tolerance = (height / 2.0).max(2.0) as i32;
+        let pitch = NEIGHBOURS * 1.3 * height;
+
+        self.lines.iter().filter(|o| !std::ptr::eq(*o, line)).all(|o| {
+            let q = o.rect();
+            let same_row = beside(r, q);
+            let between = same_row && q.x >= rr.right() && q.right() <= r.x;
+            let neighbour = !same_row && (q.x - r.x).abs() <= tolerance && ((q.y + q.h / 2 - r.y - r.h / 2).abs() as f32) <= pitch;
+
+            !between && !neighbour
+        })
     }
 
     /// The page as plain text: a row per line, an empty line between paragraphs and columns.
@@ -153,8 +176,16 @@ impl Page {
 /// `a` and `b` are parted by no more than a space between words.
 fn spaced(a: &Line, b: &Line) -> bool {
     let height = a.height().min(b.height()).max(1) as f32;
+    let tall = a.rect().h.min(b.rect().h).max(1) as f32;
 
-    gap_between(a, b) <= (WORD_GAP * height).max((SPACE_GAPS * a.word_gap() as f32).min(MOST_SPACE * height))
+    gap_between(a, b) <= (WORD_GAP * height).max((SPACE_GAPS * a.word_gap() as f32).min(MOST_SPACE * tall))
+}
+
+fn dropped(a: &Line, b: &Line) -> bool {
+    let height = a.height().max(b.height()).max(1) as f32;
+    let (ra, rb) = (a.rect(), b.rect());
+
+    a.words.len() >= LONG_ROW && a.word_gap() > 0 && rb.x >= ra.right() && gap_between(a, b) <= (DROPPED_GAPS * a.word_gap() as f32).min(MOST_DROPPED * height)
 }
 
 fn gap_between(a: &Line, b: &Line) -> f32 {
