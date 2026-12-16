@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 
 use super::effects::apply_effect;
-use super::marks::{Edges, GRIPS, Mark, draw_mark, edge_point, numbered};
+use super::marks::{Edges, GRIPS, Mark, draw_mark, edge_point, numbered, tag_spots, tag_text};
 use super::native::{Canvas, PaintColor, Painter, Surface as Dib, UiFont, copy_area, draw_area, rgba, ring};
 use super::text::Typesetter;
 use super::toolbar::{BAR_BG, WHITE};
@@ -262,15 +262,14 @@ impl Editor {
         let visible = |r: Rect| r.intersect(&rp).is_some();
         for m in &self.marks {
             let Mark::Mask { rect, kind, off: true } = m else { continue };
-            let text = kind.map_or("mask", |k| k.name());
-            let (w, h) = ((target.measure(text, font) + self.px(14.0)).ceil() as i32, self.px(20.0) as i32);
-            let above = rect.y - h - self.px(2.0) as i32;
-            let tag = Rect { x: rect.x, y: if above >= self.area.y { above } else { rect.bottom() + self.px(2.0) as i32 }, w, h };
+            let text = tag_text(*kind);
+            let [above, below] = tag_spots(*rect, *kind, self.scale);
+            let tag = if above.y >= self.area.y { above } else { below };
             if visible(tag) {
                 let pad = self.px(7.0);
                 target.layer(tag, |canvas| {
-                    canvas.round_rect(0.0, 0.0, w as f32, h as f32, h as f32 / 2.0, BAR_BG);
-                    canvas.text(text, font, [pad, 0.0, w as f32 - pad, h as f32], WHITE);
+                    canvas.round_rect(0.0, 0.0, tag.w as f32, tag.h as f32, tag.h as f32 / 2.0, BAR_BG);
+                    canvas.text(text, font, [pad, 0.0, tag.w as f32 - pad, tag.h as f32], WHITE);
                 })?;
             }
         }
@@ -375,7 +374,7 @@ fn handle_box(s: Rect, e: Edges, hs: i32, inside: Sides) -> Rect {
     b
 }
 
-fn dim(p: u32) -> u32 {
+pub(super) fn dim(p: u32) -> u32 {
     let rb = (((p & 0x00FF_00FF) * DIM) >> 8) & 0x00FF_00FF;
     let g = (((p & 0x0000_FF00) * DIM) >> 8) & 0x0000_FF00;
     rb | g
@@ -413,7 +412,6 @@ fn cut_alpha(px: &mut [u32], r: Rect, cutout: &[Rect]) {
 }
 
 trait Target {
-    fn measure(&self, text: &str, font: &UiFont) -> f32;
     fn solid(&self, rect: Rect, color: PaintColor);
     fn layer(&self, rect: Rect, draw: impl FnOnce(&Canvas)) -> Result<(), String>;
 }
@@ -427,10 +425,6 @@ struct WindowTarget<'a> {
 
 #[cfg(windows)]
 impl Target for WindowTarget<'_> {
-    fn measure(&self, text: &str, font: &UiFont) -> f32 {
-        self.painter.measure(text, font).0
-    }
-
     fn solid(&self, rect: Rect, color: PaintColor) {
         let local = rect.offset(-self.origin.x, -self.origin.y);
         unsafe {
@@ -446,10 +440,6 @@ impl Target for WindowTarget<'_> {
 
 #[cfg(target_os = "macos")]
 impl Target for Canvas<'_> {
-    fn measure(&self, text: &str, font: &UiFont) -> f32 {
-        Painter.measure(text, font).0
-    }
-
     fn solid(&self, rect: Rect, color: PaintColor) {
         if rect.w > 0 && rect.h > 0 {
             self.fill(rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32, color);
