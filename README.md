@@ -90,7 +90,7 @@ open **clip details** for the selected recording's individual pieces, clicks, an
 
 - **trim** — drag an edge to the playhead to snap there\
   hold `ctrl` to bypass snapping
-- **cut a piece out** — press `s` at both ends, then right-click the piece in the thumbnail strip to remove or restore it
+- **cut a piece out** — press `s` at both ends, then right-click the piece in the thumbnail strip to remove it, the rest closes up (`ctrl+z` brings it back)
 - **change speed** — `shift+drag` an edge of a kept piece\
   the other edge stays put, and the clip keeps the same source frames\
   speed and duration show as you drag\

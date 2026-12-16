@@ -3240,29 +3240,43 @@ fn one_video_is_edited_on_the_strip_and_still_saves_losslessly_when_it_can() {
     let copied = |h: &Harness| matches!(h.app.job(), Some(Job::Video(v)) if v.video == Video::Copy);
     assert!(copied(&h), "untouched: copied as recorded");
     // cut 10–20 s out on the timeline: split at both, take the middle off
-    let third = {
-        let p = h.app.project.as_mut().unwrap().project_mut_for_tests();
-        let b = p.split_clip(ClipId { track: 0, clip: 0 }, 10 * SECOND, SECOND / 30).unwrap();
-        let c = p.split_clip(b, 20 * SECOND, SECOND / 30).unwrap();
-        let key = p.clip(c).unwrap().key;
-        p.remove_clip(b).unwrap();
-        key
-    };
-    h.app.take_project_edit();
-    h.settle();
-    assert!(h.app.composed(), "a gap where the piece was: black there, so it's put together");
-    // the rest pulled back against the first part: one recording in order again
     {
         let p = h.app.project.as_mut().unwrap().project_mut_for_tests();
-        let id = p.find(third).unwrap();
-        p.move_clip(id, 0, 10 * SECOND).unwrap();
+        let b = p.split_clip(ClipId { track: 0, clip: 0 }, 10 * SECOND, SECOND / 30).unwrap();
+        p.split_clip(b, 20 * SECOND, SECOND / 30).unwrap();
+        p.remove_clip(b).unwrap();
     }
+    h.app.take_project_edit();
     h.settle();
-    assert!(!h.app.composed(), "back to back: still one recording");
+    assert!(!h.app.composed(), "the rest closes up against the first part: one recording in order");
     assert!(copied(&h), "so it's still copied, losslessly");
     let Some(Job::Video(v)) = h.app.job() else { panic!() };
     let kept: Vec<_> = v.pieces.iter().map(|p| (p.start, p.end)).collect();
     assert_eq!(kept, [(0, 10 * SECOND), (20 * SECOND, 42 * SECOND)], "the cut-out stretch is a removed piece");
+}
+
+#[test]
+fn undo_brings_a_removed_piece_back_with_the_pieces_after_it() {
+    use glint_core::clip::project::ClipId;
+    let mut h = Harness::opened(info(1, None, None), Some(index(1)));
+    h.app.strip_single = true;
+    h.settle();
+    let key = {
+        let p = h.app.project.as_mut().unwrap().project_mut_for_tests();
+        let b = p.split_clip(ClipId { track: 0, clip: 0 }, 10 * SECOND, SECOND / 30).unwrap();
+        p.split_clip(b, 20 * SECOND, SECOND / 30).unwrap();
+        p.clip(b).unwrap().key
+    };
+    h.app.take_project_edit();
+    h.settle();
+    let spans = |h: &mut Harness| h.app.project.as_mut().unwrap().project_mut_for_tests().tracks[0].clips.iter().map(|c| c.span()).collect::<Vec<_>>();
+    let before = spans(&mut h);
+    h.app.remove_clip(&egui::Context::default(), key);
+    h.settle();
+    assert_eq!(spans(&mut h).len(), 2);
+    h.chord(Key::Z, Modifiers::COMMAND, true);
+    h.settle();
+    assert_eq!(spans(&mut h), before);
 }
 
 #[path = "marker_motion_tests.rs"]
