@@ -435,8 +435,6 @@ impl Mark {
 }
 
 
-/// The pill naming what a mask turned off was taken for sits above it, or below it when there is
-/// no room above: both places, so a move repaints either.
 pub(super) fn tag_spots(rect: Rect, kind: Option<Kind>, scale: f32) -> [Rect; 2] {
     let w = ((tag_text(kind).chars().count() as f32 * 7.0 + 14.0) * scale).ceil() as i32;
     let (h, gap) = ((20.0 * scale).round() as i32, (2.0 * scale).round() as i32);

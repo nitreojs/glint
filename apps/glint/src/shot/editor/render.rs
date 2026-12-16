@@ -265,12 +265,11 @@ impl Editor {
             let text = tag_text(*kind);
             let [above, below] = tag_spots(*rect, *kind, self.scale);
             let tag = if above.y >= self.area.y { above } else { below };
-            let (w, h) = (tag.w, tag.h);
             if visible(tag) {
                 let pad = self.px(7.0);
                 target.layer(tag, |canvas| {
-                    canvas.round_rect(0.0, 0.0, w as f32, h as f32, h as f32 / 2.0, BAR_BG);
-                    canvas.text(text, font, [pad, 0.0, w as f32 - pad, h as f32], WHITE);
+                    canvas.round_rect(0.0, 0.0, tag.w as f32, tag.h as f32, tag.h as f32 / 2.0, BAR_BG);
+                    canvas.text(text, font, [pad, 0.0, tag.w as f32 - pad, tag.h as f32], WHITE);
                 })?;
             }
         }
@@ -375,7 +374,7 @@ fn handle_box(s: Rect, e: Edges, hs: i32, inside: Sides) -> Rect {
     b
 }
 
-fn dim(p: u32) -> u32 {
+pub(super) fn dim(p: u32) -> u32 {
     let rb = (((p & 0x00FF_00FF) * DIM) >> 8) & 0x00FF_00FF;
     let g = (((p & 0x0000_FF00) * DIM) >> 8) & 0x0000_FF00;
     rb | g

@@ -505,7 +505,7 @@ fn review_redact_shots() {
         .unwrap();
     let mut dim = Dib::new(screen.w, screen.h).unwrap();
     for (d, b) in dim.pixels_mut().iter_mut().zip(bright.pixels()) {
-        *d = ((b & 0x00FE_FEFE) >> 1) | 0xFF00_0000;
+        *d = super::render::dim(*b) | 0xFF00_0000;
     }
     let shoot = |ed: &mut Editor, name: &str| {
         let window = Dib::new(screen.w, screen.h).unwrap();
@@ -593,7 +593,7 @@ impl Stage {
         }
         let mut dim = Dib::new(screen.w, screen.h).unwrap();
         for (d, b) in dim.pixels_mut().iter_mut().zip(bright.pixels()) {
-            *d = ((b & 0x00FE_FEFE) >> 1) | 0xFF00_0000;
+            *d = super::render::dim(*b) | 0xFF00_0000;
         }
 
         Stage { painter, font, screen, bright, dim }
@@ -622,7 +622,12 @@ impl Stage {
         f(ed);
         let damage = ed.damage(&before);
         ed.render(&self.bright, &self.painter, &self.font).unwrap();
-        if let Some(rp) = damage.iter().copied().reduce(hull) {
+        if let Some(rp) = damage.iter().copied().reduce(hull).and_then(|rp| rp.intersect(&self.screen)) {
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::BitBlt(
+                    window.dc, rp.x, rp.y, rp.w, rp.h, Some(self.dim.dc), rp.x, rp.y, windows::Win32::Graphics::Gdi::SRCCOPY,
+                );
+            }
             ed.paint(window.dc, rp, &self.dim, &self.painter, &self.font).unwrap();
         }
         Stage::flush();
@@ -674,6 +679,7 @@ fn movable(kind: &str) -> Mark {
         "suggested mask" => Mark::Mask { rect, kind: Some(Kind::Email), off: false },
         "hand mask" => Mark::Mask { rect, kind: None, off: false },
         "mask turned off" => Mark::Mask { rect, kind: Some(Kind::Token), off: true },
+        "mask turned off at the top" => Mark::Mask { rect: Rect { y: 6, ..rect }, kind: Some(Kind::Phone), off: true },
         "rectangle" => Mark::Rectangle { rect, color: PALETTE[0], width: 4.0 },
         "blur" => Mark::Blur { rect, radius: 8.0 },
         "pixelate" => Mark::Pixelate { rect, block: 8.0 },
@@ -685,7 +691,7 @@ fn movable(kind: &str) -> Mark {
 fn a_moved_mark_leaves_nothing_behind_on_screen_or_in_the_output() {
     let screen = Rect { x: 0, y: 0, w: 640, h: 420 };
     let stage = Stage::new(screen);
-    for kind in ["suggested mask", "hand mask", "mask turned off", "rectangle", "blur", "pixelate", "grab"] {
+    for kind in ["suggested mask", "hand mask", "mask turned off", "mask turned off at the top", "rectangle", "blur", "pixelate", "grab"] {
         let mut ed = Editor::new(Rect { x: 40, y: 40, w: 520, h: 300 }, None, vec![screen], 1.0);
         ed.marks.push(movable(kind));
         ed.tool = match kind {
@@ -699,7 +705,11 @@ fn a_moved_mark_leaves_nothing_behind_on_screen_or_in_the_output() {
         let window = stage.window();
         stage.paint_all(&mut ed, &window);
         stage.show(&mut ed, &window, |e| {
-            e.mouse_down(if kind == "rectangle" { (150, 100) } else { (150, 120) }, 0);
+            e.mouse_down(match kind {
+                "rectangle" => (150, 100),
+                "mask turned off at the top" => (150, 20),
+                _ => (150, 120),
+            }, 0);
         });
         let steps = [(170, 140), (230, 180), (300, 230), (360, 250), (330, 200), (250, 130)];
         for (i, to) in steps.into_iter().enumerate() {
