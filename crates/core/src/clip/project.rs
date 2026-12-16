@@ -520,12 +520,20 @@ impl Project {
             .min_by_key(|&s| (s - at).abs())
     }
 
-    /// Takes a clip out, and its track with it when that leaves the track empty and others remain.
+    /// Takes a clip out and closes its gap; a track it leaves empty goes too while others remain.
     pub fn remove_clip(&mut self, id: ClipId) -> Option<Clip> {
         if self.clip(id).is_none() || self.clips().nth(1).is_none() {
             return None;
         }
         let c = self.tracks[id.track].clips.remove(id.clip);
+        let clips = &mut self.tracks[id.track].clips;
+        if let Some(next) = clips.get(id.clip).map(|n| n.at) {
+            let prev_end = clips[..id.clip].iter().map(Clip::end).max().unwrap_or(c.at);
+            let shift = (c.end().min(next) - c.at.max(prev_end)).max(0);
+            for later in &mut clips[id.clip..] {
+                later.at -= shift;
+            }
+        }
         if self.tracks[id.track].clips.is_empty() && self.tracks.len() > 1 {
             self.tracks.remove(id.track);
         }
@@ -1127,6 +1135,103 @@ mod tests {
         assert_eq!(p.tracks.len(), 1);
         assert!(p.remove_clip(id(0, 0)).is_none());
         assert!(p.uses(0) && !p.uses(1));
+    }
+
+    fn three() -> Project {
+        let mut p = Project::single(Edit::new(30 * S, 1));
+        let b = p.split_clip(id(0, 0), 10 * S, S / 30).unwrap();
+        p.split_clip(b, 20 * S, S / 30).unwrap();
+        p
+    }
+
+    #[test]
+    fn removing_the_middle_piece_closes_the_gap_on_its_track() {
+        let mut p = three();
+        let third = p.clip(id(0, 2)).unwrap().key;
+        assert!(p.remove_clip(id(0, 1)).is_some());
+        assert_eq!(p.tracks[0].clips.len(), 2);
+        assert_eq!(p.find(third), Some(id(0, 1)));
+        assert_eq!(p.clip(id(0, 1)).unwrap().span(), r(10 * S, 20 * S));
+        assert_eq!(p.duration(), 20 * S);
+    }
+
+    #[test]
+    fn removing_the_first_piece_pulls_the_rest_to_the_start() {
+        let mut p = three();
+        assert!(p.remove_clip(id(0, 0)).is_some());
+        assert_eq!(p.clip(id(0, 0)).unwrap().span(), r(0, 10 * S));
+        assert_eq!(p.clip(id(0, 1)).unwrap().span(), r(10 * S, 20 * S));
+    }
+
+    #[test]
+    fn a_gap_left_on_purpose_after_the_removed_piece_stays() {
+        let mut p = three();
+        p.move_clip(id(0, 2), 0, 25 * S).unwrap();
+        assert!(p.remove_clip(id(0, 1)).is_some());
+        assert_eq!(p.clip(id(0, 0)).unwrap().span(), r(0, 10 * S));
+        assert_eq!(p.clip(id(0, 1)).unwrap().span(), r(15 * S, 25 * S));
+    }
+
+    #[test]
+    fn removing_a_piece_leaves_other_tracks_and_sounds_where_they_are() {
+        let mut p = three();
+        p.add_track(1, Edit::new(4 * S, 1));
+        p.add_sound(1, 25 * S, Edit::new(3 * S, 1)).unwrap();
+        let other = p.clip(id(1, 0)).unwrap().span();
+        assert!(p.remove_clip(id(0, 1)).is_some());
+        assert_eq!(p.clip(id(1, 0)).unwrap().span(), other);
+        assert_eq!(p.sounds[0].at, 25 * S);
+    }
+
+    fn crossfaded(starts: &[i64]) -> Project {
+        let mut p = Project::single(Edit::new(10 * S, 1));
+        for (i, &at) in starts.iter().enumerate() {
+            p.tracks[0].clips.push(Clip::new(0, at, Edit::new(12 * S, 1)));
+            p.tracks[0].clips[i + 1].key = i as u32 + 10;
+        }
+        p
+    }
+
+    #[test]
+    fn removing_the_first_of_a_crossfaded_pair_puts_the_second_at_the_start() {
+        let mut p = crossfaded(&[8 * S]);
+        assert!(p.remove_clip(id(0, 0)).is_some());
+        assert_eq!(p.clip(id(0, 0)).unwrap().span(), r(0, 12 * S));
+    }
+
+    #[test]
+    fn removing_the_middle_of_three_crossfaded_clips_butts_the_third_against_the_first() {
+        let mut p = crossfaded(&[8 * S, 18 * S]);
+        assert!(p.remove_clip(id(0, 1)).is_some());
+        assert_eq!(p.clip(id(0, 1)).unwrap().span(), r(10 * S, 22 * S));
+    }
+
+    #[test]
+    fn removing_a_clip_never_deepens_an_overlap_with_the_one_before() {
+        let mut p = Project::single(Edit::new(30 * S, 1));
+        p.tracks[0].clips.push(Clip::new(0, 28 * S, Edit::new(3 * S, 1)));
+        p.tracks[0].clips.push(Clip::new(0, 29 * S, Edit::new(31 * S, 1)));
+        assert!(p.remove_clip(id(0, 1)).is_some());
+        assert_eq!(p.clip(id(0, 1)).unwrap().at, 29 * S);
+    }
+
+    #[test]
+    fn a_gap_before_the_removed_clip_is_kept() {
+        let mut p = three();
+        p.move_clip(id(0, 1), 0, 13 * S).unwrap();
+        p.move_clip(id(0, 2), 0, 23 * S).unwrap();
+        assert!(p.remove_clip(id(0, 1)).is_some());
+        assert_eq!(p.clip(id(0, 0)).unwrap().span(), r(0, 10 * S));
+        assert_eq!(p.clip(id(0, 1)).unwrap().span(), r(13 * S, 23 * S));
+    }
+
+    #[test]
+    fn a_clip_on_another_track_after_the_removed_one_stays() {
+        let mut p = three();
+        p.add_track(1, Edit::new(4 * S, 1));
+        p.move_clip(id(1, 0), 1, 15 * S).unwrap();
+        assert!(p.remove_clip(id(0, 1)).is_some());
+        assert_eq!(p.clip(id(1, 0)).unwrap().span(), r(15 * S, 19 * S));
     }
 
     #[test]
