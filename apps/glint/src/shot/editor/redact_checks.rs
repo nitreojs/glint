@@ -574,3 +574,197 @@ fn redact_fixture_leaves_no_part_of_the_token_or_the_path_readable() {
     }
     assert!(after.contains("build finished in 42 seconds"), "{after:?}");
 }
+
+struct Stage {
+    painter: Painter,
+    font: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    screen: Rect,
+    bright: Dib,
+    dim: Dib,
+}
+
+impl Stage {
+    fn new(screen: Rect) -> Stage {
+        let painter = Painter::new().unwrap();
+        let font = painter.font(13.0).unwrap();
+        let mut bright = Dib::new(screen.w, screen.h).unwrap();
+        for (i, p) in bright.pixels_mut().iter_mut().enumerate() {
+            *p = 0xFF00_0000 | (i as u32).wrapping_mul(2_654_435_761) >> 8;
+        }
+        let mut dim = Dib::new(screen.w, screen.h).unwrap();
+        for (d, b) in dim.pixels_mut().iter_mut().zip(bright.pixels()) {
+            *d = ((b & 0x00FE_FEFE) >> 1) | 0xFF00_0000;
+        }
+
+        Stage { painter, font, screen, bright, dim }
+    }
+
+    fn window(&self) -> Dib {
+        use windows::Win32::Graphics::Gdi::{BitBlt, GdiFlush, SRCCOPY};
+
+        let window = Dib::new(self.screen.w, self.screen.h).unwrap();
+        unsafe {
+            let _ = BitBlt(window.dc, 0, 0, self.screen.w, self.screen.h, Some(self.dim.dc), 0, 0, SRCCOPY);
+            let _ = GdiFlush();
+        }
+
+        window
+    }
+
+    fn flush() {
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::GdiFlush();
+        }
+    }
+
+    fn show(&self, ed: &mut Editor, window: &Dib, f: impl FnOnce(&mut Editor)) {
+        let before = ed.frame();
+        f(ed);
+        let damage = ed.damage(&before);
+        ed.render(&self.bright, &self.painter, &self.font).unwrap();
+        if let Some(rp) = damage.iter().copied().reduce(hull) {
+            ed.paint(window.dc, rp, &self.dim, &self.painter, &self.font).unwrap();
+        }
+        Stage::flush();
+    }
+
+    fn paint_all(&self, ed: &mut Editor, window: &Dib) {
+        ed.render(&self.bright, &self.painter, &self.font).unwrap();
+        ed.paint(window.dc, self.screen, &self.dim, &self.painter, &self.font).unwrap();
+        Stage::flush();
+    }
+
+    fn fresh(&self, like: &Editor) -> Dib {
+        let mut ed = Editor::new(like.sel, None, like.monitors.clone(), 1.0);
+        ed.marks = like.marks.clone();
+        ed.picked = like.picked;
+        ed.tool = like.tool;
+        ed.pick = like.pick;
+        let window = self.window();
+        ed.render(&self.bright, &self.painter, &self.font).unwrap();
+        ed.paint(window.dc, self.screen, &self.dim, &self.painter, &self.font).unwrap();
+        Stage::flush();
+
+        window
+    }
+
+    fn differs(&self, ed: &Editor, shown: &Dib) -> Option<String> {
+        let want = self.fresh(ed);
+        let chrome = ed.chrome();
+        let wrong: Vec<(i32, i32)> = (0..self.screen.h)
+            .flat_map(|y| (0..self.screen.w).map(move |x| (x, y)))
+            .filter(|&(x, y)| !chrome.iter().any(|r| r.contains(x, y)))
+            .filter(|&(x, y)| {
+                let i = (y * self.screen.w + x) as usize;
+                let (a, b) = (shown.pixels()[i], want.pixels()[i]);
+                (0..3).any(|c| ((a >> (8 * c)) & 0xFF).abs_diff((b >> (8 * c)) & 0xFF) > 2)
+            })
+            .collect();
+        let first = *wrong.first()?;
+        let (x0, y0) = wrong.iter().fold((i32::MAX, i32::MAX), |a, p| (a.0.min(p.0), a.1.min(p.1)));
+        let (x1, y1) = wrong.iter().fold((0, 0), |a, p| (a.0.max(p.0), a.1.max(p.1)));
+
+        Some(format!("{} pixels from {first:?}, in ({x0}, {y0}) to ({x1}, {y1})", wrong.len()))
+    }
+}
+
+fn movable(kind: &str) -> Mark {
+    let rect = Rect { x: 120, y: 100, w: 140, h: 40 };
+    match kind {
+        "suggested mask" => Mark::Mask { rect, kind: Some(Kind::Email), off: false },
+        "hand mask" => Mark::Mask { rect, kind: None, off: false },
+        "mask turned off" => Mark::Mask { rect, kind: Some(Kind::Token), off: true },
+        "rectangle" => Mark::Rectangle { rect, color: PALETTE[0], width: 4.0 },
+        "blur" => Mark::Blur { rect, radius: 8.0 },
+        "pixelate" => Mark::Pixelate { rect, block: 8.0 },
+        _ => Mark::Grab { src: Rect { x: 300, y: 200, w: 80, h: 30 }, rect },
+    }
+}
+
+#[test]
+fn a_moved_mark_leaves_nothing_behind_on_screen_or_in_the_output() {
+    let screen = Rect { x: 0, y: 0, w: 640, h: 420 };
+    let stage = Stage::new(screen);
+    for kind in ["suggested mask", "hand mask", "mask turned off", "rectangle", "blur", "pixelate", "grab"] {
+        let mut ed = Editor::new(Rect { x: 40, y: 40, w: 520, h: 300 }, None, vec![screen], 1.0);
+        ed.marks.push(movable(kind));
+        ed.tool = match kind {
+            "rectangle" => Some(Tool::Rectangle),
+            "blur" => Some(Tool::Blur),
+            "pixelate" => Some(Tool::Pixelate),
+            "grab" => Some(Tool::Grab),
+            _ => Some(Tool::Redact),
+        };
+        ed.touch();
+        let window = stage.window();
+        stage.paint_all(&mut ed, &window);
+        stage.show(&mut ed, &window, |e| {
+            e.mouse_down(if kind == "rectangle" { (150, 100) } else { (150, 120) }, 0);
+        });
+        let steps = [(170, 140), (230, 180), (300, 230), (360, 250), (330, 200), (250, 130)];
+        for (i, to) in steps.into_iter().enumerate() {
+            stage.show(&mut ed, &window, |e| {
+                e.mouse_move(to);
+            });
+            if let Some(at) = stage.differs(&ed, &window) {
+                panic!("{kind}: wrong while dragging, step {i}: {at}");
+            }
+        }
+        stage.show(&mut ed, &window, |e| {
+            e.mouse_up((250, 130));
+        });
+        assert_ne!(ed.marks[0], movable(kind), "{kind} moved");
+        if let Some(at) = stage.differs(&ed, &window) {
+            panic!("{kind}: wrong after letting go: {at}");
+        }
+        let (moved, rect, _) = ed.pixels(&stage.bright, &stage.painter).unwrap();
+        let mut again = Editor::new(ed.sel, None, vec![screen], 1.0);
+        again.marks = ed.marks.clone();
+        let (fresh, fresh_rect, _) = again.pixels(&stage.bright, &stage.painter).unwrap();
+        assert!(rect == fresh_rect && moved == fresh, "{kind}: the output after the move is not what the marks draw");
+
+        stage.show(&mut ed, &window, |e| {
+            e.undo();
+        });
+        assert_eq!(ed.marks[0], movable(kind), "{kind} back");
+        if let Some(at) = stage.differs(&ed, &window) {
+            panic!("{kind}: wrong after undo: {at}");
+        }
+        stage.show(&mut ed, &window, |e| {
+            e.redo();
+        });
+        if let Some(at) = stage.differs(&ed, &window) {
+            panic!("{kind}: wrong after redo: {at}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "writes a review PNG: cargo test --release -p glint --lib -- --ignored review_moved_off_mask"]
+fn review_moved_off_mask() {
+    let screen = Rect { x: 0, y: 0, w: 640, h: 420 };
+    let stage = Stage::new(screen);
+    let mut ed = Editor::new(Rect { x: 40, y: 40, w: 520, h: 300 }, None, vec![screen], 1.0);
+    ed.marks.push(movable("mask turned off"));
+    ed.marks.push(Mark::Mask { rect: Rect { x: 380, y: 260, w: 120, h: 30 }, kind: Some(Kind::Ip), off: false });
+    ed.tool = Some(Tool::Redact);
+    ed.touch();
+    let window = stage.window();
+    stage.paint_all(&mut ed, &window);
+    stage.show(&mut ed, &window, |e| {
+        e.mouse_down((150, 120), 0);
+    });
+    for to in [(190, 150), (240, 190), (300, 210), (330, 170)] {
+        stage.show(&mut ed, &window, |e| {
+            e.mouse_move(to);
+        });
+    }
+    stage.show(&mut ed, &window, |e| {
+        e.mouse_up((330, 170));
+    });
+    let dir = std::env::temp_dir().join("glint-review").join("redact");
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = glint_media::image::encode(window.pixels(), screen.w as u32, screen.h as u32, false, glint_media::image::ImageFormat::Png, 100).unwrap();
+    std::fs::write(dir.join("off-mask-moved.png"), png).unwrap();
+    assert!(stage.differs(&ed, &window).is_none());
+}
