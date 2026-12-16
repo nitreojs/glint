@@ -931,6 +931,16 @@ fn list_opacity(ed: &Editor) -> f32 {
     ed.fonts_open.as_ref().map_or(0.0, |f| textbar::progress(f.since, textbar::PANEL_MS))
 }
 
+fn set_clock(ed: &mut Editor, elapsed: Duration) {
+    let start = Instant::now() - elapsed;
+    if let Some(f) = ed.fonts_open.as_mut() {
+        f.since = start;
+    }
+    if let Some((p, _)) = ed.panel_since.get() {
+        ed.panel_since.set(Some((p, start)));
+    }
+}
+
 #[test]
 fn the_font_list_fades_in_without_input() {
     let screen = Rect { x: 0, y: 0, w: 1280, h: 800 };
@@ -939,13 +949,16 @@ fn the_font_list_fades_in_without_input() {
     ed.activate(Item::Tool(Tool::Text));
     off.paint_all(&mut ed);
     off.show(&mut ed, |e| e.activate(Item::Font));
+    let mut elapsed = Duration::ZERO;
+    set_clock(&mut ed, elapsed);
     let mut painted = list_opacity(&ed);
     assert!(painted < 1.0, "it fades in");
     // nothing but the ticks the editor asks for, as the picker's timer gives them
     let mut frames = 0;
     while let Some(wait) = ed.next_tick() {
         assert!(wait <= Duration::from_millis(16), "a frame at a time: {wait:?}");
-        std::thread::sleep(wait);
+        elapsed += wait;
+        set_clock(&mut ed, elapsed);
         let (damage, _) = off.show(&mut ed, |e| e.tick());
         let now = list_opacity(&ed);
         if repaints_list(&ed, &damage) {
