@@ -171,6 +171,70 @@ fn monospace_columns_a_few_cells_apart_stay_apart() {
 }
 
 #[test]
+fn monospace_panes_two_or_three_cells_apart_stay_apart() {
+    for cells in [2, 3] {
+        let (left_one, left_two) = (mono(12, 0, 16, "left column one"), mono(12, 20, 16, "left column two"));
+        let gutter = left_one.rect().right() + 10 * cells;
+        let page = Page { lines: vec![left_one, left_two, mono(gutter, 0, 16, "right column one"), mono(gutter, 20, 16, "right column two")] };
+
+        let text = page.text();
+
+        assert_eq!(text, "left column one\nleft column two\n\nright column one\nright column two", "{cells} cells");
+    }
+}
+
+#[test]
+fn a_wide_table_gap_is_not_a_rows_space() {
+    let page = Page {
+        lines: vec![
+            Line { words: vec![word("name", 0, 0, 40, 16), word("size", 120, 0, 40, 16)] },
+            Line { words: vec![word("alpha", 0, 20, 50, 16), word("beta", 120, 20, 40, 16)] },
+            mono(360, 0, 16, "right pane one"),
+            mono(360, 20, 16, "right pane two"),
+        ],
+    };
+
+    let text = page.text();
+
+    assert_eq!(text, "name\tsize\nalpha\tbeta\n\nright pane one\nright pane two");
+}
+
+#[test]
+fn keys_and_multi_word_values_stay_in_their_columns() {
+    let keys = ["name", "version", "license"];
+    let values = ["glint core", "1.2.3 beta", "MIT OR Apache"];
+    let mut lines: Vec<Line> = keys.iter().enumerate().map(|(i, k)| mono(0, 20 * i as i32, 16, k)).collect();
+    lines.extend(values.iter().enumerate().map(|(i, v)| mono(100, 20 * i as i32, 16, v)));
+
+    let text = Page { lines }.text();
+
+    assert_eq!(text, "name\nversion\nlicense\n\nglint core\n1.2.3 beta\nMIT OR Apache");
+}
+
+#[test]
+fn small_proportional_columns_stay_apart() {
+    let small = |y: i32, words: &[&str]| {
+        let mut x = 10;
+        let words = words
+            .iter()
+            .map(|t| {
+                let w = 6 * t.chars().count() as i32;
+                x += w + 6;
+                word(t, x - w - 6, y, w, 10)
+            })
+            .collect();
+        Line { words }
+    };
+    let left = small(0, &["left", "one", "two"]);
+    let gutter = left.rect().right() + 12;
+    let page = Page { lines: vec![left, small(14, &["left", "two", "one"]), Line { words: vec![word("right", gutter, 0, 30, 10), word("one", gutter + 36, 0, 18, 10)] }, Line { words: vec![word("right", gutter, 14, 30, 10), word("two", gutter + 36, 14, 18, 10)] }] };
+
+    let text = page.text();
+
+    assert_eq!(text, "left one two\nleft two one\n\nright one\nright two");
+}
+
+#[test]
 fn small_pictures_are_read_enlarged_in_one_pass() {
     let plan = passes(1200, 800, 10_000);
 

@@ -31,8 +31,8 @@ pub struct Page {
 const TAB_GAP: f32 = 2.5;
 /// A gap between words this many times the line's height or narrower is a space within a line.
 const WORD_GAP: f32 = 0.8;
-const WIDE_SPACE: f32 = 0.5;
-const SPACE_GAPS: f32 = 3.0;
+const SPACE_GAPS: f32 = 1.5;
+const DROPPED_GAPS: f32 = 3.0;
 /// A gap between lines this many times their height or taller starts a new paragraph.
 const PARAGRAPH_GAP: f32 = 0.8;
 
@@ -63,10 +63,16 @@ impl Line {
     }
 
     fn word_gap(&self) -> i32 {
-        let mut gaps: Vec<i32> = self.words.windows(2).map(|p| p[1].rect.x - p[0].rect.right()).filter(|g| *g > 0).collect();
+        let height = self.height().max(1);
+        let mut gaps: Vec<i32> = self
+            .words
+            .windows(2)
+            .map(|p| p[1].rect.x - p[0].rect.right())
+            .filter(|g| *g > 0 && (*g as f32) < TAB_GAP * height as f32)
+            .collect();
         gaps.sort_unstable();
 
-        gaps.get(gaps.len() / 2).copied().unwrap_or(0)
+        if gaps.len() < 2 { 0 } else { gaps[gaps.len() / 2].min(height) }
     }
 
     pub fn text(&self) -> String {
@@ -109,7 +115,10 @@ impl Page {
             let r = line.rect();
             let joins = match rows.last() {
                 Some(row) if beside(row.rect(), r) => Some(rows.len() - 1),
-                _ => rows.iter().rposition(|row| beside(row.rect(), r) && spaced(row, line)),
+                _ => rows
+                    .iter()
+                    .rposition(|row| beside(row.rect(), r) && spaced(row, line))
+                    .or_else(|| rows.iter().rposition(|row| beside(row.rect(), r) && dropped(row, line) && self.alone(line))),
             };
             match joins {
                 Some(i) => {
@@ -121,6 +130,15 @@ impl Page {
         }
 
         rows
+    }
+
+    fn alone(&self, line: &Line) -> bool {
+        let r = line.rect();
+
+        !self.lines.iter().any(|o| {
+            let q = o.rect();
+            !std::ptr::eq(o, line) && (q.x - r.x).abs() <= 2 && (q.y >= r.bottom() || q.bottom() <= r.y)
+        })
     }
 
     /// The page as plain text: a row per line, an empty line between paragraphs and columns.
@@ -146,14 +164,20 @@ impl Page {
 
 /// `a` and `b` are parted by no more than a space between words.
 fn spaced(a: &Line, b: &Line) -> bool {
-    let (ra, rb) = (a.rect(), b.rect());
-    let gap = (rb.x - ra.right()).max(ra.x - rb.right()) as f32;
-
     let height = a.height().min(b.height()).max(1) as f32;
-    let own = if a.word_gap() > 0 { a.word_gap() } else { b.word_gap() } as f32;
-    let space = if own >= WIDE_SPACE * height { SPACE_GAPS * own } else { WORD_GAP * height };
 
-    gap <= space
+    gap_between(a, b) <= (WORD_GAP * height).max(SPACE_GAPS * a.word_gap() as f32)
+}
+
+/// `a` and `b` are parted by a few spaces: a symbol the engine didn't read sat between them.
+fn dropped(a: &Line, b: &Line) -> bool {
+    gap_between(a, b) <= DROPPED_GAPS * a.word_gap() as f32
+}
+
+fn gap_between(a: &Line, b: &Line) -> f32 {
+    let (ra, rb) = (a.rect(), b.rect());
+
+    (rb.x - ra.right()).max(ra.x - rb.right()) as f32
 }
 
 /// `b` sits on `a`'s row, left or right of it: their heights mostly overlap, their widths don't.
