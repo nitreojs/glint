@@ -148,18 +148,6 @@ fn tails_of_long_monospace_rows_rejoin_their_rows() {
 }
 
 #[test]
-fn a_dropped_symbol_leaves_monospace_pieces_one_row() {
-    let head = mono(12, 10, 17, "first, once: open settings");
-    let tail = mono(head.rect().right() + 36, 10, 16, "toolbar and add redact");
-    let below = mono(12, 50, 17, "then try these");
-    let page = Page { lines: vec![head, below, tail] };
-
-    let text = page.text();
-
-    assert_eq!(text, "first, once: open settings toolbar and add redact\n\nthen try these");
-}
-
-#[test]
 fn monospace_columns_a_few_cells_apart_stay_apart() {
     let (left_one, left_two) = (mono(12, 0, 16, "left column one"), mono(12, 20, 16, "left column two"));
     let gutter = left_one.rect().right() + 50;
@@ -232,6 +220,47 @@ fn small_proportional_columns_stay_apart() {
     let text = page.text();
 
     assert_eq!(text, "left one two\nleft two one\n\nright one\nright two");
+}
+
+#[test]
+fn ragged_monospace_panes_stay_apart() {
+    for offsets in [&[0, 4][..], &[0, 3, 6][..]] {
+        let left: Vec<Line> = (0..2).map(|i| mono(12, 20 * i, 16, if i == 0 { "left column one" } else { "left column two" })).collect();
+        let gutter = left[0].rect().right() + 30;
+        let mut lines = left;
+        for (i, name) in ["right column one", "right column two"].iter().enumerate() {
+            lines.push(mono(gutter + offsets[i % offsets.len()], 20 * i as i32, 16, name));
+        }
+
+        let text = Page { lines }.text();
+
+        assert_eq!(text, "left column one\nleft column two\n\nright column one\nright column two", "{offsets:?}");
+    }
+}
+
+#[test]
+fn a_single_line_pane_stays_apart() {
+    let left = mono(12, 0, 16, "left column one");
+    let gutter = left.rect().right() + 30;
+    let page = Page { lines: vec![left, mono(gutter, 0, 16, "right pane")] };
+
+    let text = page.text();
+
+    assert_eq!(text, "left column one\n\nright pane");
+}
+
+#[test]
+fn wide_spaced_rows_keep_a_two_cell_gutter() {
+    let row = |y: i32, x: i32, words: &[&str]| Line {
+        words: words.iter().enumerate().map(|(i, t)| word(t, x + 56 * i as i32, y, 40, 16)).collect(),
+    };
+    let (first, second) = (row(0, 0, &["aaaa", "bbbb", "cccc"]), row(20, 0, &["dddd", "eeee", "ffff"]));
+    let gutter = first.rect().right() + 20;
+    let page = Page { lines: vec![first, second, row(0, gutter, &["xxxx", "yyyy"]), row(20, gutter, &["zzzz", "wwww"])] };
+
+    let text = page.text();
+
+    assert_eq!(text, "aaaa bbbb cccc\ndddd eeee ffff\n\nxxxx yyyy\nzzzz wwww");
 }
 
 #[test]

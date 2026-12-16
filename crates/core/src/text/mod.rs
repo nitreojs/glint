@@ -32,7 +32,7 @@ const TAB_GAP: f32 = 2.5;
 /// A gap between words this many times the line's height or narrower is a space within a line.
 const WORD_GAP: f32 = 0.8;
 const SPACE_GAPS: f32 = 1.5;
-const DROPPED_GAPS: f32 = 3.0;
+const MOST_SPACE: f32 = 1.2;
 /// A gap between lines this many times their height or taller starts a new paragraph.
 const PARAGRAPH_GAP: f32 = 0.8;
 
@@ -114,11 +114,8 @@ impl Page {
         for line in self.lines.iter().filter(|l| !l.words.is_empty()) {
             let r = line.rect();
             let joins = match rows.last() {
-                Some(row) if beside(row.rect(), r) => Some(rows.len() - 1),
-                _ => rows
-                    .iter()
-                    .rposition(|row| beside(row.rect(), r) && spaced(row, line))
-                    .or_else(|| rows.iter().rposition(|row| beside(row.rect(), r) && dropped(row, line) && self.alone(line))),
+                Some(row) if beside(row.rect(), r) && (row.word_gap() == 0 || spaced(row, line)) => Some(rows.len() - 1),
+                _ => rows.iter().rposition(|row| beside(row.rect(), r) && spaced(row, line)),
             };
             match joins {
                 Some(i) => {
@@ -132,15 +129,6 @@ impl Page {
         rows
     }
 
-    fn alone(&self, line: &Line) -> bool {
-        let r = line.rect();
-
-        !self.lines.iter().any(|o| {
-            let q = o.rect();
-            !std::ptr::eq(o, line) && (q.x - r.x).abs() <= 2 && (q.y >= r.bottom() || q.bottom() <= r.y)
-        })
-    }
-
     /// The page as plain text: a row per line, an empty line between paragraphs and columns.
     pub fn text(&self) -> String {
         let rows = self.rows();
@@ -152,7 +140,7 @@ impl Page {
                 let height = before.height().max(line.height()).max(1) as f32;
                 let gap = (b.y - a.bottom()) as f32;
                 let back_up = b.y + b.h / 2 < a.y;
-                out.push_str(if back_up || gap >= PARAGRAPH_GAP * height { "\n\n" } else { "\n" });
+                out.push_str(if back_up || beside(a, b) || gap >= PARAGRAPH_GAP * height { "\n\n" } else { "\n" });
             }
             out.push_str(&line.text());
             last = Some(line);
@@ -166,12 +154,7 @@ impl Page {
 fn spaced(a: &Line, b: &Line) -> bool {
     let height = a.height().min(b.height()).max(1) as f32;
 
-    gap_between(a, b) <= (WORD_GAP * height).max(SPACE_GAPS * a.word_gap() as f32)
-}
-
-/// `a` and `b` are parted by a few spaces: a symbol the engine didn't read sat between them.
-fn dropped(a: &Line, b: &Line) -> bool {
-    gap_between(a, b) <= DROPPED_GAPS * a.word_gap() as f32
+    gap_between(a, b) <= (WORD_GAP * height).max((SPACE_GAPS * a.word_gap() as f32).min(MOST_SPACE * height))
 }
 
 fn gap_between(a: &Line, b: &Line) -> f32 {
