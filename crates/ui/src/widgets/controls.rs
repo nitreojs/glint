@@ -843,9 +843,10 @@ mod tests {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width + 16.0, 200.0))),
                     ..Default::default()
                 };
-                let out = ctx.run_ui(input, |ui| {
+                let mut out = ctx.run_ui(input, |ui| {
                     segmented(ui, &look, &mut selected, &choices, Some(width));
                 });
+                out.textures_delta.clear();
                 let tree = out.platform_output.accesskit_update.unwrap();
                 for (_, label) in choices {
                     let cell = tree.nodes.iter().find(|(_, n)| n.role() == Role::RadioButton && n.label() == Some(label))
@@ -869,10 +870,11 @@ mod tests {
             time: Some(time),
             ..Default::default()
         };
-        let out = ctx.run_ui(input, |ui| {
+        let mut out = ctx.run_ui(input, |ui| {
             let mut v = value;
             slider(ui, &look, &mut v, 4..=60, "", "", "");
         });
+        out.textures_delta.clear();
         out.shapes
             .iter()
             .find_map(|c| match &c.shape {

@@ -1,6 +1,6 @@
 # glint
 
-screenshots and screen recording for windows and macos, living in your tray or menu bar
+screenshots and screen recording on linux, windows and macos, living in your tray or menu bar
 
 **[download glint](https://github.com/nitreojs/glint/releases/latest)** · [afterglow](#afterglow)
 
@@ -8,6 +8,8 @@ on windows, run the exe and look in your tray\
 glint checks for updates from there
 
 on macos, [build the menu bar app](#macos)
+
+on linux, [build glint](#linux)
 
 <p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="docs/readme/hero-light.png"><img src="docs/readme/hero.png" alt="glint: grab it, record it, trim it, send it" width="880"></picture></p>
 
@@ -27,6 +29,41 @@ or don't stop there: pens, arrows, boxes, numbered steps, text in any font you h
 - with **blur** or **pixelate**, drag a box or `shift+drag` to paint just the bits you want
 
 <img src="docs/readme/1-screenshot.avif" alt="taking a screenshot and marking it up" width="880">
+
+## linux
+
+build with rust, a c compiler, pkg-config, and the development files for cairo, pango, wayland, xkbcommon, pipewire (0.3.65 or newer) and spa. on endeavourOS or arch install `base-devel cairo pango wayland libxkbcommon libpipewire ffmpeg`. on recent ubuntu:
+
+```sh
+sudo apt install build-essential pkg-config libcairo2-dev libpango1.0-dev libwayland-dev libxkbcommon-dev libpipewire-0.3-dev libspa-0.2-dev ffmpeg
+```
+
+then build and try a screenshot without starting the tray:
+
+```sh
+cargo build --release -p glint
+./target/release/glint --screenshot
+```
+
+run `./target/release/glint` to add glint to your status notifier tray. click the icon to take a screenshot; use its menu to record, open settings or quit.
+
+### record on linux
+
+choose `record` or run `glint --record` without the tray. you need a desktop screencast portal, pipewire, a private `XDG_RUNTIME_DIR` and `ffmpeg` with `libx264` on your path. choose one window or monitor in the portal. for a monitor, press `enter` for the whole screen or drag over a region. `esc` or right-click cancels the picker. the elapsed-time indicator may appear in a monitor recording.
+
+in settings → audio, turn on system sound or microphone (both off by default). glint uses the default output monitor and your selected or default microphone through pipewire, separately from the screen portal. requested devices must be available. if one disconnects, recording ends instead of switching devices. enable ffmpeg's aac encoder for audio. the h.264 mp4 keeps separate 48 khz tracks: system sound (stereo), then microphone (mono). linux ignores custom track names and grouping.
+
+use pause or resume in the indicator or tray, or run `glint --pause-recording` to toggle. elapsed time stays frozen until a fresh frame arrives. click stop or run `glint --stop-recording` from another terminal to save in your output folder, even while paused. stopping before recording starts cancels. quitting the tray leaves the recorder running. if stop times out, saving can continue: use the printed `glint --stop-recording <session-id>` command to check that recording without stopping a newer one. only the most recent result is kept.
+
+### take screenshots on linux
+
+to set a desktop keyboard shortcut, bind `glint --screenshot` in your desktop's keyboard settings. use the full path if `glint` isn't on `PATH`.
+
+on wayland, the native picker uses `wlr-screencopy`, layer-shell, and viewporter. it freezes the displays before showing the picker, and each selection stays within one output. if those protocols are unavailable or a display is rotated, glint uses the desktop screenshot portal instead. the portal may ask for permission; cancelling cancels the capture, and denial or other errors aren't retried through another backend.
+
+clipboard copy uses the wayland clipboard when available. when wayland clipboard access isn't available and `DISPLAY` is set, glint can fall back to `xclip`; install `xclip` for that fallback.
+
+in the screenshot editor, `enter` uses your screenshot settings, `ctrl+c` copies, `ctrl+s` saves, and `esc` cancels. run `glint --settings` to set the format, copy/save actions, output folder, and toolbar shortcuts.
 
 ## pin a grab
 

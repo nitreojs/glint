@@ -21,7 +21,7 @@ windows.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-eframe = { workspace = true, features = ["x11"] }
+eframe = { workspace = true, features = ["wayland", "x11"] }
 
 [features]
 test-rows = []
