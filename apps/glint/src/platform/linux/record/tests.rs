@@ -41,14 +41,14 @@ fn negotiation_respects_preference_and_stops_at_first_success() {
 }
 
 #[test]
-fn negotiation_never_retries_fatal_errors_or_cancellation() {
+fn negotiation_never_retries_cancellation() {
     let mut attempts = 0;
     let err = negotiate(Auto, &[Route::Nvenc(0), Route::Vaapi(128)], |_| {
         attempts += 1;
-        Err(Refusal::Fatal("no space".into()))
+        Err(Refusal::Fatal("cancelled".into()))
     })
     .unwrap_err();
-    assert_eq!(err, "no space");
+    assert_eq!(err, "cancelled");
     assert_eq!(attempts, 1);
     let cfg = Config {
         linux_encoder: Auto,

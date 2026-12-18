@@ -282,7 +282,7 @@ impl RecorderBackend for &Owner {
         let Some(mut source) = source::open(cfg.draw_cursor, || self.request().is_some())? else {
             return Ok(None);
         };
-        let mut selection = if source.monitor {
+        let selection = if source.monitor {
             let Some((frame, _)) = first(&mut source, self, None)? else {
                 return Ok(None);
             };
@@ -306,13 +306,13 @@ impl RecorderBackend for &Owner {
         // Resolve automatic fps from the granted stream. Never count probing time or
         // feed pre-probe audio/video into the new recording.
         let probe = if cfg.linux_encoder != glint_core::config::LinuxEncoder::Software {
-            let (crop, _, _, fps) = match selection {
-                Some(selected) => selected,
+            let (crop, fps) = match selection {
+                Some((crop, _, _, fps)) => (crop, fps),
                 None => {
                     let Some((frame, _)) = first(&mut source, self, None)? else {
                         return Ok(None);
                     };
-                    *selection.insert((frame.full(), frame.width, frame.height, frame.fps))
+                    (frame.full(), frame.fps)
                 }
             };
             cfg.fps = encode::rate(&cfg, fps);
@@ -326,6 +326,7 @@ impl RecorderBackend for &Owner {
             |cancelled| match probe {
                 Some(crop) => hardware::select(crop, &cfg, cancelled),
                 None => {
+                    hardware::invalidate();
                     eprintln!("recording encoder: Software");
                     Ok(hardware::Route::Software)
                 }
@@ -334,7 +335,7 @@ impl RecorderBackend for &Owner {
             return Ok(None);
         };
         let mut sound = audio::Capture::open(&tracks)?;
-        if selection.is_some() || tracks.system || tracks.mic.is_some() {
+        if selection.is_some() || probe.is_some() || tracks.system || tracks.mic.is_some() {
             source.refresh()?;
         }
         let Some((frame, startup)) = first(&mut source, self, Some(&mut sound))? else {
@@ -350,7 +351,9 @@ impl RecorderBackend for &Owner {
         };
         let file = Recording::new(&cfg, source.monitor, crop != full)?;
         let at = frame.at;
-        let mut encoder = encode::Encoder::with_route(file.path(), crop, frame, &cfg, &tracks, route)?;
+        let mut encoder = encode::Encoder::with_route(file.path(), crop, frame, &cfg, &tracks, route)
+            .inspect_err(|_| hardware::invalidate())?;
+        let fallback = encoder.fallback_flag();
         if !self.recording() {
             return Ok(None);
         }
@@ -389,7 +392,7 @@ impl RecorderBackend for &Owner {
             };
             let now = Instant::now();
             if paused {
-                encoder.check_running()?;
+                encoder.check_running().inspect_err(|_| hardware::invalidate())?;
                 // Establish the fresh video boundary before filtering a split audio packet.
                 if let Some(frame) = frame.filter(|_| resume_deadline.is_some()) {
                     match self.toggled(false, frame.at, || encoder.resume(frame)) {
@@ -441,7 +444,11 @@ impl RecorderBackend for &Owner {
         drop(sound);
         drop(source);
         drop(indicator);
-        let path = file.publish(encoder.finish(end)?)?;
+        let duration = encoder.finish(end);
+        if duration.is_err() || fallback.load(std::sync::atomic::Ordering::Relaxed) {
+            hardware::invalidate();
+        }
+        let path = file.publish(duration?)?;
         if let Some(error) = video_error {
             return Err(format!("{PARTIAL} at {}: {error}", path.display()));
         }

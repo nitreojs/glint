@@ -1,13 +1,17 @@
 use super::{Crop, encode};
 use glint_core::config::{Config, LinuxEncoder};
 use glint_core::record::pipeline::VideoConfig;
-use std::io::{self, Read};
+use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Route {
     Software,
     Nvenc(u32), // CUDA ordinal, not the DRM card index
@@ -101,6 +105,7 @@ impl Route {
 #[derive(Debug)]
 pub(super) enum Refusal {
     Unsupported(&'static str),
+    // Reserved for cancellation, never for a disposable probe's I/O errors.
     Fatal(String),
 }
 
@@ -176,6 +181,10 @@ pub(super) fn select_at_rate(
         return Err("recording cancelled".into());
     }
     let video = encode::video_config(crop, cfg, encode::rate(cfg, source))?;
+    if cfg.linux_encoder == LinuxEncoder::Software {
+        invalidate();
+        return Ok(Route::Software);
+    }
     let mut devices = Vec::new();
     if matches!(cfg.linux_encoder, Auto | Nvenc) {
         // CUDA_VISIBLE_DEVICES can renumber the visible GPUs into a dense prefix.
@@ -185,9 +194,88 @@ pub(super) fn select_at_rate(
     if matches!(cfg.linux_encoder, Auto | Vaapi) {
         devices.extend(nodes("/dev/dri", "renderD").into_iter().map(Route::Vaapi));
     }
-    negotiate(cfg.linux_encoder, &devices, |route| {
+    select_cached(cfg.linux_encoder, &devices, &video, |route| {
         probe(route, &video, &mut cancelled)
     })
+}
+
+// The tray spawns a new --record process each time. Keep one entry per desktop,
+// not a process-local map or a permanent record of previously captured sizes.
+fn cache_path() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    let meta = dir.symlink_metadata().ok()?;
+    // SAFETY: geteuid has no preconditions.
+    if !dir.is_absolute()
+        || !meta.is_dir()
+        || meta.uid() != unsafe { libc::geteuid() }
+        || meta.mode() & 0o777 != 0o700
+    {
+        return None;
+    }
+    let mut session = DefaultHasher::new();
+    #[cfg(test)]
+    "test".hash(&mut session);
+    for name in ["XDG_SESSION_ID", "WAYLAND_DISPLAY", "DISPLAY"] {
+        std::env::var_os(name).hash(&mut session);
+    }
+    Some(dir.join(format!("glint-encoder-{:016x}", session.finish())))
+}
+
+/// Forget the session's last successful probe after encoder startup or stream failure.
+pub(super) fn invalidate() {
+    if let Some(path) = cache_path() {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn select_cached(
+    preference: LinuxEncoder,
+    devices: &[Route],
+    video: &VideoConfig,
+    probe: impl FnMut(Route) -> Result<(), Refusal>,
+) -> Result<Route, String> {
+    let Some(path) = cache_path() else {
+        return negotiate(preference, devices, probe);
+    };
+    let mut key = DefaultHasher::new();
+    env!("CARGO_PKG_VERSION").hash(&mut key);
+    devices.hash(&mut key);
+    std::env::var_os("CUDA_VISIBLE_DEVICES").hash(&mut key);
+    let key = format!(
+        "v1 {:016x} {preference:?} {} {} {} {} {} {}",
+        key.finish(),
+        video.width,
+        video.height,
+        video.fps,
+        video.qp,
+        video.effort,
+        video.keyframe_secs
+    );
+    let entry = |route: Route| format!("{key} {route:?}\n");
+    let mut saved = String::new();
+    if let Ok(file) = fs::OpenOptions::new().read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)
+        && let Ok(meta) = file.metadata()
+        && meta.is_file() && meta.mode() & 0o777 == 0o600 && meta.nlink() == 1
+        // SAFETY: geteuid has no preconditions.
+        && meta.uid() == unsafe { libc::geteuid() }
+        && file.take(256).read_to_string(&mut saved).is_ok()
+        && let Some(&route) = devices.iter().find(|&&route| saved == entry(route))
+    {
+        eprintln!("recording encoder: {route:?} (session cache)");
+        return Ok(route);
+    }
+    // Invalidate before probing, even if changed settings yield no usable device.
+    let _ = fs::remove_file(&path);
+    let route = negotiate(preference, devices, probe)?;
+    if route != Route::Software
+        && let Some(dir) = path.parent()
+        && let Ok(mut file) = tempfile::NamedTempFile::new_in(dir)
+        && file.write_all(entry(route).as_bytes()).is_ok()
+    {
+        let _ = file.persist(path);
+    }
+    Ok(route)
 }
 
 fn probe(
@@ -201,7 +289,7 @@ fn probe(
         return Err(Unsupported("frame exceeds hardware probe budget"));
     }
     let file =
-        tempfile::NamedTempFile::new().map_err(|e| Fatal(format!("staging encoder probe: {e}")))?;
+        tempfile::NamedTempFile::new().map_err(|_| Unsupported("could not stage encoder probe"))?;
     let mut cmd = route.command();
     cmd.args([
         "-filter_threads",
@@ -337,7 +425,7 @@ fn run(
             io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => {
                 Unsupported("probe executable unavailable")
             }
-            _ => Fatal(format!("starting encoder probe: {e}")),
+            _ => Unsupported("could not start encoder probe"),
         })?;
     let mut stdout = child.stdout.take().expect("piped stdout");
     let mut stderr = child.stderr.take().expect("piped stderr");
@@ -354,7 +442,7 @@ fn run(
         if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
             return Err(stop(
                 &mut child,
-                Fatal(io::Error::last_os_error().to_string()),
+                Unsupported("could not configure encoder probe pipes"),
             ));
         }
     }
@@ -369,7 +457,7 @@ fn run(
             if storage_failure(&errors, path) {
                 return Err(stop(
                     &mut child,
-                    Fatal("could not access encoder probe file".into()),
+                    Unsupported("could not access encoder probe file"),
                 ));
             }
             // Keep enough overlap for diagnostics split across reads.
@@ -384,7 +472,7 @@ fn run(
                     );
                     continue;
                 }
-                Err(e) => Fatal(format!("waiting for encoder probe: {e}")),
+                Err(_) => Unsupported("could not read or wait for encoder probe"),
             }
         };
         return Err(stop(&mut child, failure));
@@ -403,7 +491,92 @@ fn run(
 }
 
 #[test]
-fn noisy_probe_cannot_hide_a_storage_error() {
+fn encoder_cache_across_processes() {
+    use LinuxEncoder::{Auto, Nvenc};
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(step) = std::env::var("GLINT_TEST_ENCODER_CACHE") else {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        for step in ["seed", "reuse", "private"] {
+            if step == "private" {
+                fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let result = Command::new(std::env::current_exe().unwrap())
+                .arg("hardware::encoder_cache_across_processes")
+                .env("GLINT_TEST_ENCODER_CACHE", step)
+                .env("XDG_RUNTIME_DIR", dir.path())
+                .env("TMPDIR", dir.path().join("missing"))
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stdout)
+            );
+        }
+        return;
+    };
+    if step == "private" {
+        assert!(cache_path().is_none());
+        return;
+    }
+    let path = cache_path().unwrap();
+    let devices = [Route::Nvenc(0), Route::Vaapi(128)];
+    let crop = super::fixture_frame(Instant::now()).full();
+    let cfg = Config {
+        linux_encoder: Nvenc,
+        ..Default::default()
+    };
+    let mut video = encode::video_config(crop, &cfg, 30).unwrap();
+    if step == "seed" {
+        assert_eq!(select(crop, &cfg, || false).unwrap(), Route::Software);
+        assert!(!path.exists());
+        let route = select_cached(Auto, &devices, &video, |route| {
+            if route == devices[0] {
+                Err(Unsupported("unavailable"))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        assert_eq!(route, devices[1]);
+        assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+        return;
+    }
+    assert_eq!(
+        select_cached(Auto, &devices, &video, |_| panic!("re-probed")).unwrap(),
+        devices[1]
+    );
+    let miss = |preference, video: &VideoConfig| {
+        let mut probed = false;
+        select_cached(preference, &devices, video, |_| {
+            probed = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(probed);
+    };
+    miss(Nvenc, &video);
+    video.width += 2;
+    miss(Nvenc, &video);
+    video.fps = 60.0;
+    miss(Nvenc, &video);
+    video.qp += 1;
+    miss(Nvenc, &video);
+    video.effort += 1;
+    miss(Nvenc, &video);
+    invalidate();
+    assert!(!path.exists());
+    miss(Nvenc, &video);
+    let target = path.with_extension("target");
+    fs::rename(&path, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    miss(Nvenc, &video);
+    assert!(target.exists());
+}
+
+#[test]
+fn noisy_probe_storage_error_is_unsupported() {
     let mut cmd = Command::new("sh");
     cmd.args(["-c", "echo 'Error opening output files: Permission denied' >&2; head -c 32768 /dev/zero >&2; exit 1"]);
     assert!(matches!(
@@ -413,7 +586,7 @@ fn noisy_probe_cannot_hide_a_storage_error() {
             Instant::now() + Duration::from_secs(2),
             &mut || false
         ),
-        Err(Fatal(_))
+        Err(Unsupported(_))
     ));
 }
 
@@ -465,8 +638,8 @@ fn inherited_probe_pipes_still_observe_timeout_and_cancel() {
 }
 
 #[test]
-fn probe_storage_failures_do_not_fall_back_like_device_refusals() {
-    for (message, fatal) in [
+fn probe_storage_and_device_failures_are_both_unsupported() {
+    for (message, storage) in [
         ("/tmp/probe: Read-only file system", true),
         ("/tmp/probe: Input/output error", true),
         (
@@ -515,7 +688,12 @@ fn probe_storage_failures_do_not_fall_back_like_device_refusals() {
             &mut || false,
         )
         .unwrap_err();
-        assert_eq!(matches!(refusal, Fatal(_)), fatal, "{message}: {refusal:?}");
+        assert!(matches!(refusal, Unsupported(_)), "{message}: {refusal:?}");
+        assert_eq!(
+            matches!(refusal, Unsupported("could not access encoder probe file")),
+            storage,
+            "{message}"
+        );
     }
 }
 
