@@ -8,9 +8,14 @@ use crate::platform::RecorderBackend;
 use control::{Owner, Request};
 use source::Source;
 
+#[cfg(test)]
+mod acceptance;
 pub(crate) mod audio;
+#[cfg(test)]
+mod bench;
 pub(crate) mod control;
 mod encode;
+mod hardware;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -248,16 +253,36 @@ fn first(
     Ok(None)
 }
 
+fn startup_route(
+    requested: impl Fn() -> bool,
+    mut connected: impl FnMut() -> Result<(), String>,
+    select: impl FnOnce(&mut dyn FnMut() -> bool) -> Result<hardware::Route, String>,
+) -> Result<Option<hardware::Route>, String> {
+    // The probe only accepts a boolean, but portal closure is not a user cancellation.
+    let mut session = Ok(());
+    let result = select(&mut || {
+        session = connected();
+        session.is_err() || requested()
+    });
+    if requested() {
+        return Ok(None);
+    }
+    session?;
+    let route = result?;
+    connected()?;
+    Ok(Some(route))
+}
+
 impl RecorderBackend for &Owner {
     type Request = Config;
     type Started = Option<control::Saved>;
 
-    fn start(self, cfg: Config) -> Result<Self::Started, String> {
+    fn start(self, mut cfg: Config) -> Result<Self::Started, String> {
         let tracks = audio::validate(&cfg)?;
         let Some(mut source) = source::open(cfg.draw_cursor, || self.request().is_some())? else {
             return Ok(None);
         };
-        let selection = if source.monitor {
+        let mut selection = if source.monitor {
             let Some((frame, _)) = first(&mut source, self, None)? else {
                 return Ok(None);
             };
@@ -270,7 +295,7 @@ impl RecorderBackend for &Owner {
             else {
                 return Ok(None);
             };
-            Some((crop, frame.width, frame.height))
+            Some((crop, frame.width, frame.height, frame.fps))
         } else {
             None
         };
@@ -278,6 +303,36 @@ impl RecorderBackend for &Owner {
             return Ok(None);
         }
         let indicator = ui::Indicator::show(self.handle())?;
+        // Resolve automatic fps from the granted stream. Never count probing time or
+        // feed pre-probe audio/video into the new recording.
+        let probe = if cfg.linux_encoder != glint_core::config::LinuxEncoder::Software {
+            let (crop, _, _, fps) = match selection {
+                Some(selected) => selected,
+                None => {
+                    let Some((frame, _)) = first(&mut source, self, None)? else {
+                        return Ok(None);
+                    };
+                    *selection.insert((frame.full(), frame.width, frame.height, frame.fps))
+                }
+            };
+            cfg.fps = encode::rate(&cfg, fps);
+            Some(crop)
+        } else {
+            None
+        };
+        let Some(route) = startup_route(
+            || self.request().is_some(),
+            || source.connected(),
+            |cancelled| match probe {
+                Some(crop) => hardware::select(crop, &cfg, cancelled),
+                None => {
+                    eprintln!("recording encoder: Software");
+                    Ok(hardware::Route::Software)
+                }
+            },
+        )? else {
+            return Ok(None);
+        };
         let mut sound = audio::Capture::open(&tracks)?;
         if selection.is_some() || tracks.system || tracks.mic.is_some() {
             source.refresh()?;
@@ -287,15 +342,15 @@ impl RecorderBackend for &Owner {
         };
         let full = frame.full();
         let crop = match selection {
-            Some((_, w, h)) if (w, h) != (frame.width, frame.height) => {
-                return Err("monitor size changed during selection".into());
+            Some((_, w, h, ..)) if (w, h) != (frame.width, frame.height) => {
+                return Err("source size changed during selection".into());
             }
             Some((crop, ..)) => crop,
             None => full,
         };
         let file = Recording::new(&cfg, source.monitor, crop != full)?;
         let at = frame.at;
-        let mut encoder = encode::Encoder::new(file.path(), crop, frame, &cfg, &tracks)?;
+        let mut encoder = encode::Encoder::with_route(file.path(), crop, frame, &cfg, &tracks, route)?;
         if !self.recording() {
             return Ok(None);
         }

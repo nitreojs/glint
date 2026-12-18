@@ -41,6 +41,7 @@ pub struct Config {
     pub file_name: String,
     pub fps: u32,
     pub codec: CodecName,
+    pub linux_encoder: LinuxEncoder,
     pub quality: u32,
     pub effort: u32,
     pub draw_cursor: bool,
@@ -93,6 +94,15 @@ pub(crate) const BAD_NAME_CHARS: &[char] = &['\\', '/', ':', '*', '?', '"', '<',
 pub enum CodecName {
     H264,
     Hevc,
+}
+
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LinuxEncoder {
+    Software,
+    Auto,
+    Nvenc,
+    Vaapi,
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,6 +241,7 @@ impl Default for Config {
             file_name: GLINT.default.into(),
             fps: 0,
             codec: CodecName::H264,
+            linux_encoder: LinuxEncoder::Software,
             quality: 22,
             effort: 50,
             draw_cursor: true,
@@ -377,6 +388,12 @@ impl Config {
             CodecName::H264 => "h264",
             CodecName::Hevc => "hevc",
         };
+        let linux_encoder = match self.linux_encoder {
+            LinuxEncoder::Software => "software",
+            LinuxEncoder::Auto => "auto",
+            LinuxEncoder::Nvenc => "nvenc",
+            LinuxEncoder::Vaapi => "vaapi",
+        };
         let format = match self.screenshot_format {
             ShotFormat::Png => "png",
             ShotFormat::Jpg => "jpg",
@@ -486,6 +503,10 @@ fps = {fps}
 # "h264" plays everywhere; "hevc" is ~30% smaller at the same quality (Telegram, Discord,
 # browsers with hardware decoding, VLC/mpv).
 codec = "{codec}"
+
+# Linux H.264 encoder preference: "software", "auto" (nvenc, then vaapi, then software),
+# or prefer one hardware family with a software fallback.
+linux_encoder = "{linux_encoder}"
 
 # Constant quality (QP, 0-51): lower = sharper and bigger. 18 is near-lossless,
 # 22 is the default, 26-28 gives small files.
@@ -609,6 +630,7 @@ update_notifications = {update_notifications}
             output_dir = q(&self.output_dir),
             file_name = q(&self.file_name),
             fps = self.fps,
+            linux_encoder = linux_encoder,
             quality = self.quality,
             effort = self.effort,
             draw_cursor = self.draw_cursor,
@@ -692,6 +714,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn linux_encoder_preferences_parse_render_and_reject_unknown_values() {
+        assert!(Config::default().render().contains("\nlinux_encoder = \"software\"\n"));
+        assert!(Config::parse("fps = 30").unwrap().render().contains("\nlinux_encoder = \"software\"\n"));
+
+        for name in ["software", "auto", "nvenc", "vaapi"] {
+            let cfg = Config::parse(&format!("linux_encoder = \"{name}\"")).unwrap();
+            assert!(cfg.render().contains(&format!("\nlinux_encoder = \"{name}\"\n")));
+            assert_eq!(Config::parse(&cfg.render()).unwrap().render(), cfg.render());
+        }
+
+        assert!(Config::parse("linux_encoder = \"vulkan\"").is_err());
+        assert!(Config::parse("linux_encoder = \"software\"\nunknown = true").is_err());
+    }
+
+    #[test]
     fn saved_file_parses_back_to_the_same_settings() {
         let cfg = Config {
             hotkey: "Shift+Pause".into(),
@@ -710,6 +747,7 @@ mod tests {
             file_name: "{app}/clip {date} at {time}".into(),
             fps: 60,
             codec: CodecName::Hevc,
+            linux_encoder: LinuxEncoder::Vaapi,
             quality: 18,
             effort: 75,
             draw_cursor: false,

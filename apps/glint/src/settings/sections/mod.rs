@@ -101,7 +101,7 @@ impl Section {
             }
             Section::Recording => {
                 #[cfg(target_os = "linux")]
-                let extra = 0;
+                let extra = n(a.linux_encoder == b.linux_encoder);
                 #[cfg(not(target_os = "linux"))]
                 let extra = n(a.codec == b.codec)
                     + n(a.effort == b.effort)
@@ -190,6 +190,10 @@ impl Section {
                 cfg.fps = d.fps;
                 cfg.quality = d.quality;
                 cfg.draw_cursor = d.draw_cursor;
+                #[cfg(target_os = "linux")]
+                {
+                    cfg.linux_encoder = d.linux_encoder;
+                }
                 #[cfg(not(target_os = "linux"))]
                 {
                     cfg.codec = d.codec;

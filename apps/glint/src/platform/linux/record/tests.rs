@@ -4,7 +4,117 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 
+use glint_core::config::LinuxEncoder::{Auto, Nvenc, Software, Vaapi};
 use glint_core::history::{self, Kind};
+use hardware::{Refusal, Route, negotiate};
+
+#[test]
+fn negotiation_respects_preference_and_stops_at_first_success() {
+    let devices = [Route::Nvenc(0), Route::Nvenc(1), Route::Vaapi(128), Route::Vaapi(129)];
+    for (preference, expected) in [
+        (Software, &devices[..0]),
+        (Auto, &devices[..3]),
+        (Nvenc, &devices[..2]),
+        (Vaapi, &devices[2..3]),
+    ] {
+        let mut tried = Vec::new();
+        let route = negotiate(preference, &devices, |route| {
+            tried.push(route);
+            if route == devices[2] {
+                Ok(())
+            } else {
+                Err(Refusal::Unsupported("denied"))
+            }
+        })
+        .unwrap();
+        assert_eq!(tried, expected);
+        assert_eq!(
+            route.family(),
+            if matches!(preference, Auto | Vaapi) {
+                Vaapi
+            } else {
+                Software
+            }
+        );
+    }
+    assert_eq!(negotiate(Auto, &devices, |_| Ok(())).unwrap(), devices[0]);
+}
+
+#[test]
+fn negotiation_never_retries_fatal_errors_or_cancellation() {
+    let mut attempts = 0;
+    let err = negotiate(Auto, &[Route::Nvenc(0), Route::Vaapi(128)], |_| {
+        attempts += 1;
+        Err(Refusal::Fatal("no space".into()))
+    })
+    .unwrap_err();
+    assert_eq!(err, "no space");
+    assert_eq!(attempts, 1);
+    let cfg = Config {
+        linux_encoder: Auto,
+        ..Default::default()
+    };
+    assert!(hardware::select(fixture_frame(Instant::now()).full(), &cfg, || true).is_err());
+}
+
+#[test]
+fn portal_revocation_interrupts_probing_and_blocks_audio_startup() {
+    for revoke_at in [2, 3] {
+        let mut polls = 0;
+        let result = startup_route(
+            || false,
+            || {
+                polls += 1;
+                if polls == revoke_at {
+                    return Err("screencast session closed".into());
+                }
+                Ok(())
+            },
+            |cancelled| {
+                assert!(!cancelled());
+                if cancelled() {
+                    return Err("recording cancelled".into());
+                }
+                assert_eq!(revoke_at, 3, "probe continued after revocation");
+                Ok(Route::Software)
+            },
+        );
+        assert_eq!(result.unwrap_err(), "screencast session closed");
+    }
+}
+
+#[test]
+fn refused_devices_fall_back_to_playable_software() {
+    let dir = tempfile::tempdir().unwrap();
+    for reason in ["permission denied", "unsupported size", "timeout", "missing driver"] {
+        let route = negotiate(Auto, &[Route::Nvenc(0), Route::Vaapi(128)], |_| {
+            Err(Refusal::Unsupported(reason))
+        })
+        .unwrap();
+        assert_eq!(route.family(), Software);
+        let path = dir.path().join(reason);
+        crate::output::staged::create_staged_file(path.clone()).unwrap();
+        let start = Instant::now();
+        let frame = solid(start, [255, 0, 0, 255]);
+        let cfg = Config {
+            linux_encoder: Auto,
+            fps: 30,
+            ..Default::default()
+        };
+        let encoder =
+            encode::Encoder::with_route(&path, frame.full(), frame, &cfg, &Default::default(), route).unwrap();
+        assert_eq!(encoder.finish(start + Duration::from_secs(1)).unwrap(), 1000);
+        let decoded = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args(["-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
+            .output()
+            .unwrap();
+        assert!(decoded.status.success());
+        assert_eq!(decoded.stdout.len(), 48 * 32 * 3 * 30);
+        assert!(decoded.stdout[2] > 220);
+    }
+}
 
 #[test]
 fn full_frame_trims_odd_edges() {
@@ -41,6 +151,51 @@ fn generated_pixels_publish_a_private_collision_safe_recording() {
         };
         fs::create_dir_all(&output).unwrap();
         fs::write(output.join("capture.mp4"), b"original").unwrap();
+
+        let owner = control::Owner::bind().unwrap();
+        assert!(owner.starting() && owner.recording());
+        let failed = Recording::new(&cfg, true, false).unwrap();
+        let start = Instant::now();
+        let frame = |i: u64| Frame {
+            at: start + Duration::from_millis(i * 34),
+            width: 256,
+            height: 256,
+            fps: 30,
+            bgra: (0..256 * 256u32)
+                .flat_map(|p| p.wrapping_mul(2_654_435_761 ^ (i as u32 * 7919)).to_le_bytes())
+                .collect(),
+        };
+        let first = frame(0);
+        let mut interrupted =
+            encode::Encoder::new(failed.path(), first.full(), first, &cfg, &selection(true, false)).unwrap();
+        // Require muxed payload, not just an MP4 header or queued input.
+        for i in 1..=90 {
+            let at = start + Duration::from_millis(i * 34);
+            interrupted
+                .audio(audio::Packet {
+                    system: true,
+                    at: at - Duration::from_millis(34),
+                    samples: vec![0.0; 34 * 48 * 2],
+                })
+                .unwrap();
+            interrupted.advance_fixture(at, || Some(frame(i)));
+            if fs::metadata(failed.path()).unwrap().len() > 4096 {
+                break;
+            }
+        }
+        assert!(fs::metadata(failed.path()).unwrap().len() > 4096);
+        interrupted.pause(start + Duration::from_secs(4)).unwrap();
+        interrupted.check_running().unwrap();
+        interrupted.kill_child();
+        assert!(interrupted.check_running().is_err());
+        assert!(interrupted.finish(start + Duration::from_secs(4)).is_err());
+        let staged = failed.path().to_owned();
+        drop(failed);
+        drop(owner);
+        assert!(!staged.exists());
+        assert_eq!(control::status(), None);
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
+        assert_eq!(history::last_recording(), None);
 
         let owner = control::Owner::bind().unwrap();
         assert!(owner.starting() && owner.recording());

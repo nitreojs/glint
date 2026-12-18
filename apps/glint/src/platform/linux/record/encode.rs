@@ -1,4 +1,4 @@
-use super::{Crop, Frame, audio};
+use super::{Crop, Frame, audio, hardware};
 #[path = "timeline.rs"]
 mod timeline;
 use glint_core::config::Config;
@@ -9,7 +9,7 @@ use glint_core::record::{
 use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
@@ -48,20 +48,58 @@ fn validate(frame: &Frame, fixed_region: Option<(u32, u32)>) -> Result<(), Strin
     Ok(())
 }
 
+pub(super) fn rate(config: &Config, source: u32) -> u32 {
+    match (config.fps, source) {
+        (0, 0) => 30,
+        (0, rate) | (rate, _) => rate,
+    }
+}
+
+pub(super) fn video_config(crop: Crop, config: &Config, fps: u32) -> Result<VideoConfig, String> {
+    if crop.width == 0 || crop.height == 0 || (crop.width | crop.height) & 1 != 0 {
+        return Err("invalid recording crop".into());
+    }
+    if fps > SECOND as u32 || config.quality > 51 {
+        return Err("invalid recording rate or quality".into());
+    }
+    Ok(VideoConfig {
+        codec: Codec::H264,
+        width: crop.width,
+        height: crop.height,
+        fps: fps.into(),
+        qp: config.quality,
+        effort: config.effort,
+        keyframe_secs: 2.0,
+        bitrate: None,
+    })
+}
+
 impl Encoder {
-    pub(super) fn check_running(&mut self) -> Result<(), String> {
-        if let Some(status) = self.child.try_wait().map_err(|e| e.to_string())? {
-            return Err(format!("ffmpeg stopped unexpectedly: {status}"));
-        }
-        Ok(())
+    #[cfg(test)]
+    pub(super) fn kill_child(&mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
     }
 
+    #[cfg(test)]
     pub(super) fn new(
         path: &Path,
         crop: Crop,
         first: Frame,
         config: &Config,
         selection: &audio::Selection,
+    ) -> Result<Self, String> {
+        let route = hardware::select_at_rate(crop, config, first.fps, || false)?;
+        Self::with_route(path, crop, first, config, selection, route)
+    }
+
+    pub(super) fn with_route(
+        path: &Path,
+        crop: Crop,
+        first: Frame,
+        config: &Config,
+        selection: &audio::Selection,
+        route: hardware::Route,
     ) -> Result<Self, String> {
         let size = (first.width, first.height);
         validate(&first, None)?;
@@ -70,31 +108,11 @@ impl Encoder {
         {
             return Err("invalid recording crop".into());
         }
-        let fps = match (config.fps, first.fps) {
-            (0, 0) => 30,
-            (0, rate) | (rate, _) => rate,
-        };
-        if fps > SECOND as u32 || config.quality > 51 {
-            return Err("invalid recording rate or quality".into());
-        }
-        let video = VideoConfig {
-            codec: Codec::H264,
-            width: crop.width,
-            height: crop.height,
-            fps: fps.into(),
-            qp: config.quality,
-            effort: config.effort,
-            keyframe_secs: 2.0,
-            bitrate: None,
-        };
+        let fps = rate(config, first.fps);
+        let video = video_config(crop, config, fps)?;
         // Recording owns this private placeholder through cancellation, publication and recovery.
-        let mut cmd = Command::new("ffmpeg");
+        let mut cmd = route.command();
         cmd.args([
-            "-nostdin",
-            "-v",
-            "error",
-            "-xerror",
-            "-y",
             "-f",
             "rawvideo",
             "-pixel_format",
@@ -160,11 +178,12 @@ impl Encoder {
                 "default",
             ]);
         }
-        let child=cmd.args(["-vf", "scale=out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=limited", "-pix_fmt", "yuv420p",
-                "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-qp", &video.qp.to_string(),
-                "-bf", "0", "-g", &(video.keyframe_secs * video.fps).to_string(), "-f", "mp4"])
-            .arg(path).stdin(Stdio::piped()).spawn().map_err(|e| format!("starting ffmpeg: {e}"))?;
+        route.output(&mut cmd, &video);
+        let child = cmd
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("starting ffmpeg: {e}"))?;
         drop(cmd);
         let (tx, rx) = mpsc::sync_channel(3);
         let progress = Arc::new(AtomicBool::new(false));
@@ -278,6 +297,13 @@ impl Encoder {
         }
     }
 
+    pub(super) fn check_running(&mut self) -> Result<(), String> {
+        if let Some(status) = self.child.try_wait().map_err(|e| e.to_string())? {
+            return Err(format!("ffmpeg stopped unexpectedly: {status}"));
+        }
+        Ok(())
+    }
+
     fn enqueue(&mut self, time: i64, frame: Option<Frame>, resume: bool) -> Result<(), String> {
         self.check_running()?;
         if let Some(tx) = &self.pcm {
@@ -355,6 +381,9 @@ impl Encoder {
             bytes = size;
             thread::sleep(Duration::from_millis(5));
         };
+        if !status.success() || self.queue.is_some() || self.pcm.is_some() {
+            return Err(format!("ffmpeg failed or stopped early: {status}"));
+        }
         if let Some(worker) = self.audio_worker.take() {
             worker.join().map_err(|_| "audio writer panicked")??;
         }
@@ -363,9 +392,6 @@ impl Encoder {
             .ok_or("missing video writer")?
             .join()
             .map_err(|_| "video writer panicked")??;
-        if !status.success() {
-            return Err(format!("ffmpeg failed: {status}"));
-        }
         if self.path.metadata().map_err(|e| e.to_string())?.len() == 0 {
             return Err("empty recording".into());
         }
@@ -484,6 +510,7 @@ mod tests {
     use super::*;
     use crate::output::staged::create_staged_file;
     use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
 
     const REGION: Crop = Crop {
         x: 8,
