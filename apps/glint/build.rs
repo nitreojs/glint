@@ -6,6 +6,22 @@ use glint_core::icon::{EXE_SIZES, ico};
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let target = std::env::var("CARGO_CFG_TARGET_OS");
+    #[cfg(target_os = "linux")]
+    if target.as_deref() == Ok("linux") {
+        let sources = ["src/platform/linux/record/pipewire.c", "src/platform/linux/record/audio.c"];
+        for source in sources {
+            println!("cargo:rerun-if-changed={source}");
+        }
+        let pipewire = pkg_config::Config::new()
+            .atleast_version("0.3.65")
+            .probe("libpipewire-0.3")
+            .expect("install the PipeWire and SPA development headers");
+        cc::Build::new()
+            .includes(pipewire.include_paths)
+            .files(sources)
+            .flag_if_supported("-Wno-unused-parameter")
+            .compile("glint_pipewire");
+    }
     if target.as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg-bin=glint=-mmacosx-version-min=15.2");
     }

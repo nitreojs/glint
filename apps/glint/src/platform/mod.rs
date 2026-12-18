@@ -6,6 +6,8 @@ pub(crate) mod capture;
 pub(crate) mod cursor;
 #[cfg(windows)]
 pub(crate) mod elements;
+#[cfg(target_os = "linux")]
+pub(crate) mod linux;
 #[cfg(windows)]
 pub(crate) mod paths;
 #[cfg(windows)]

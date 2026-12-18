@@ -6,19 +6,20 @@ pub mod clip;
 pub mod gallery;
 #[cfg(windows)]
 mod indicator;
-#[cfg(windows)]
-mod picker;
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 mod menu;
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 mod output;
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
-mod session;
+#[cfg(windows)]
+mod picker;
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub mod platform;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+mod session;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub mod settings;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod shot;
 #[cfg(any(windows, target_os = "macos"))]
 mod upload;
@@ -61,7 +62,63 @@ pub fn run() {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+pub fn run() {
+    use launch::Launch;
+    use platform::linux::clipboard_owner;
+
+    if std::env::args_os().skip(1).eq([clipboard_owner::ARG]) {
+        return clipboard_owner::run();
+    }
+
+    glint_shell::log::install("glint");
+    match Launch::from_args(std::env::args_os().skip(1)) {
+        Launch::Tray => {
+            if let Err(error) = platform::linux::tray::run() {
+                eprintln!("glint: {error}");
+                glint_core::log::log(&format!("glint: {error}"));
+                std::process::exit(1);
+            }
+        }
+        Launch::Settings => settings::run(),
+        Launch::Screenshot => {
+            if let Err(error) = platform::linux::screenshot() {
+                eprintln!("glint: {error}");
+                glint_core::log::log(&format!("glint: {error}"));
+                std::process::exit(1);
+            }
+        }
+        Launch::Record => finish_recording(platform::linux::record::run()),
+        Launch::PauseRecording => match platform::linux::record::control::toggle_current() {
+            Ok(state) => println!("{state}"),
+            Err(error) => finish_recording(Err(error)),
+        },
+        Launch::StopRecording(id) => {
+            finish_recording(platform::linux::record::control::stop(id.as_deref()))
+        }
+        Launch::Invalid(error) => {
+            eprintln!("glint: {error}");
+            std::process::exit(2);
+        }
+        _ => unreachable!("Linux launch parsing only produces Linux modes"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn finish_recording(result: Result<Option<std::path::PathBuf>, String>) {
+    use platform::linux::record::{PARTIAL, PARTIAL_EXIT};
+    match result {
+        Ok(Some(path)) => println!("saved {}", path.display()),
+        Ok(None) => println!("cancelled"),
+        Err(error) => {
+            eprintln!("{error}");
+            glint_core::log::log(&format!("glint: {error}"));
+            std::process::exit(if error.starts_with(PARTIAL) { PARTIAL_EXIT } else { 1 });
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn run() {
     eprintln!("glint has no runtime for this platform yet");
     std::process::exit(1);
