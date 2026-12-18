@@ -40,6 +40,10 @@ pub(crate) struct MenuState {
     pub update: bool,
 }
 
+pub(crate) fn pause_label(paused: bool) -> &'static str {
+    if paused { "resume" } else { "pause" }
+}
+
 pub(crate) fn items(state: MenuState) -> Vec<Item> {
     use Command::*;
     let item = |command, label, enabled| Item { command, label, enabled };
@@ -57,7 +61,7 @@ pub(crate) fn items(state: MenuState) -> Vec<Item> {
         menu.push(item(RecordWindow, "record window…", idle));
     }
     if let Some(paused) = state.paused {
-        menu.push(item(Pause, if paused { "resume" } else { "pause" }, true));
+        menu.push(item(Pause, pause_label(paused), true));
     }
     menu.push(item(Region, "screenshot", idle));
     if state.scroll {

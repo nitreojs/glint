@@ -2,6 +2,7 @@
 //! tool's strip offers the recent ones, from the clipboard history (Win+V) and glint's own
 //! screenshots, to click or drag in.
 
+#[cfg(not(target_os = "linux"))]
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -20,6 +21,7 @@ use super::{Drag, Editor, Event};
 #[cfg(windows)]
 const FROM_HISTORY: usize = 8;
 /// The largest a thumbnail gets, in pixels.
+#[cfg(not(target_os = "linux"))]
 const THUMB: (u32, u32) = (176, 112);
 
 /// A picture the strip offers.
@@ -36,6 +38,7 @@ pub(crate) struct Recent {
 pub(crate) enum Full {
     #[cfg(windows)]
     Bytes(Arc<Vec<u8>>),
+    #[cfg(not(target_os = "linux"))]
     File(PathBuf),
     #[cfg_attr(not(test), allow(dead_code))]
     Ready(Arc<Image>),
@@ -46,6 +49,7 @@ impl Recent {
         match &self.full {
             #[cfg(windows)]
             Full::Bytes(b) => Image::decode(b).map(Arc::new),
+            #[cfg(not(target_os = "linux"))]
             Full::File(p) => Image::decode(&std::fs::read(p).ok()?).map(Arc::new),
             Full::Ready(img) => Some(img.clone()),
         }
@@ -95,6 +99,7 @@ pub(super) fn shrunk(img: &Image, w: u32, h: u32) -> Image {
 /// Reads the strip's pictures: the clipboard history's, then the latest screenshots', calling
 /// `each` with the list so far after every one (the same picture only once). Blocks: run it
 /// off the UI thread, in a COM apartment.
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn load_recents(
     #[cfg(target_os = "macos")] clipboard: Option<Image>, mut each: impl FnMut(&[Recent]),
 ) {
@@ -132,12 +137,12 @@ pub(crate) trait Clip {
 }
 
 /// The system clipboard.
-#[cfg(not(test))]
+#[cfg(all(not(test), not(target_os = "linux")))]
 pub(crate) struct System;
 
 /// What a new editor pastes from: the Windows clipboard, and in tests an empty stand-in, so no
 /// test ever reads or changes the user's clipboard.
-#[cfg(not(test))]
+#[cfg(all(not(test), not(target_os = "linux")))]
 pub(super) fn default_clip() -> Box<dyn Clip> {
     Box::new(System)
 }
@@ -147,7 +152,19 @@ pub(super) fn default_clip() -> Box<dyn Clip> {
     Box::new(std::rc::Rc::new(tests::Fake::default()))
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "linux"))]
+pub(super) fn default_clip() -> Box<dyn Clip> {
+    // Keep text cut/copy/paste local to the editor without claiming the Wayland selection.
+    struct Local(std::cell::RefCell<Option<String>>);
+    impl Clip for Local {
+        fn image(&self) -> Option<Image> { None }
+        fn text(&self) -> Option<String> { self.0.borrow().clone() }
+        fn set_text(&self, text: &str) { self.0.replace(Some(text.into())); }
+    }
+    Box::new(Local(Default::default()))
+}
+
+#[cfg(all(not(test), not(target_os = "linux")))]
 impl Clip for System {
     fn image(&self) -> Option<Image> {
         super::native::read_picture()

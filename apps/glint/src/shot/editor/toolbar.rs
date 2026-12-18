@@ -17,8 +17,13 @@ pub(super) const WHITE: PaintColor = rgba(255, 255, 255, 0.96);
 /// Copying a shot's text needs a text recognizer, which only the Windows build has.
 pub(super) const READS_TEXT: bool = cfg!(windows);
 /// What sits between copy and done.
-const OUTPUTS: &[Item] =
-    if READS_TEXT { &[Item::CopyText, Item::Save, Item::Upload, Item::Pin] } else { &[Item::Save, Item::Upload, Item::Pin] };
+const OUTPUTS: &[Item] = if READS_TEXT {
+    &[Item::CopyText, Item::Save, Item::Upload, Item::Pin]
+} else if cfg!(target_os = "linux") {
+    &[Item::Save]
+} else {
+    &[Item::Save, Item::Upload, Item::Pin]
+};
 /// The toolbar the next editor opens with: what the settings say, or the default.
 static LAYOUT: Mutex<Option<(Vec<Slot>, ToolKeys)>> = Mutex::new(None);
 

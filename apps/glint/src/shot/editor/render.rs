@@ -198,6 +198,11 @@ impl Editor {
             canvas.opaque_image(&view.pixels()[ix..], view.w as usize, (part.w as u32, part.h as u32),
                 [part.x as f32, part.y as f32, part.w as f32, part.h as f32]);
         }
+        self.paint_overlay(canvas, dirty, font)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn paint_overlay(&self, canvas: &Canvas, dirty: Rect, font: &UiFont) -> Result<(), String> {
         self.draw_handles(canvas, dirty)?;
         self.draw_controls(canvas, dirty, font)
     }
@@ -438,7 +443,7 @@ impl Target for WindowTarget<'_> {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 impl Target for Canvas<'_> {
     fn solid(&self, rect: Rect, color: PaintColor) {
         if rect.w > 0 && rect.h > 0 {

@@ -15,3 +15,6 @@ toml.workspace = true
 
 [dev-dependencies]
 qrcode.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dirs = "6.0.0"

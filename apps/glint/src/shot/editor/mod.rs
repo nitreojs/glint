@@ -43,11 +43,13 @@ mod checks;
 mod effects;
 #[cfg(windows)]
 mod fonts;
-#[cfg(target_os = "macos")]
-#[path = "fonts_macos.rs"]
+#[cfg(unix)]
+#[path = "fonts_unix.rs"]
 mod fonts;
 mod marks;
 mod native;
+#[cfg(target_os = "linux")]
+pub(crate) mod linux;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 mod palette;
@@ -77,6 +79,7 @@ pub(crate) use paste::load_recents;
 use text::{Style, Typesetter};
 use textbar::{FRAME, FontPicker, Panel};
 use toolbar::{Item, nearest};
+#[cfg(not(target_os = "linux"))]
 pub(crate) use toolbar::use_toolbar;
 use typing::Typing;
 

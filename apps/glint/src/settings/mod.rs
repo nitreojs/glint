@@ -1,9 +1,11 @@
-//! Settings window, run as `glint.exe --settings` (see [`glint_ui::settings`] for the window):
-//! it edits config.toml and asks the tray app to apply it.
+//! `glint --settings` edits config.toml in the shared [`glint_ui::settings`] window.
 
-use eframe::egui::{self, Ui};
+use eframe::egui::Ui;
+#[cfg(not(target_os = "linux"))]
+use eframe::egui;
 use glint_core::config::Config;
 use glint_core::icon::icon_rgba;
+#[cfg(not(target_os = "linux"))]
 use glint_core::naming::pattern_problem;
 use glint_core::paths::app_dir;
 #[cfg(windows)]
@@ -25,6 +27,8 @@ use crate::platform::paths::{output_dir, remember_previous_output_dir};
 #[cfg(windows)]
 mod hotkey_capture;
 mod sections;
+#[cfg(target_os = "linux")]
+use crate::platform::linux::output_dir;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -40,6 +44,7 @@ use sections::found::Found;
 #[cfg(windows)]
 use sections::output::Mover;
 use sections::toolbar::ToolbarRows;
+#[cfg(not(target_os = "linux"))]
 use sections::uploads::Uploaders;
 use sections::{SECTIONS, Section};
 
@@ -74,18 +79,23 @@ struct SettingsApp {
     #[cfg(windows)]
     listen_for: HotkeyField,
     /// The licences dialog is open.
+    #[cfg(not(target_os = "linux"))]
     licences: bool,
+    #[cfg(not(target_os = "linux"))]
     uploaders: Uploaders,
     #[cfg(windows)]
     updater: Updater,
     /// The audio page's sources, devices and running apps.
     #[cfg(windows)]
     audio: AudioEditor,
+    #[cfg(target_os = "linux")]
+    audio_devices: sections::audio::Devices,
     #[cfg(windows)]
     mover: Mover,
     #[cfg(windows)]
     found: Found,
     /// What's typed in the custom accent field; `cfg.accent` follows it while it's a colour.
+    #[cfg(not(target_os = "linux"))]
     accent_text: String,
     /// The editor toolbar page's list.
     toolbar: ToolbarRows,
@@ -100,6 +110,7 @@ impl SettingsApp {
     fn new(cfg: Config, error: Option<String>, #[cfg(windows)] updater: Updater) -> SettingsApp {
         SettingsApp {
             saved: cfg.clone(),
+            #[cfg(not(target_os = "linux"))]
             accent_text: cfg.accent.clone(),
             cfg,
             error,
@@ -107,12 +118,16 @@ impl SettingsApp {
             keys: Recorder::new(release_tray_hotkeys),
             #[cfg(windows)]
             listen_for: HotkeyField::Record,
+            #[cfg(not(target_os = "linux"))]
             licences: false,
+            #[cfg(not(target_os = "linux"))]
             uploaders: Uploaders::load(),
             #[cfg(windows)]
-                    updater,
+            updater,
             #[cfg(windows)]
             audio: AudioEditor::default(),
+            #[cfg(target_os = "linux")]
+            audio_devices: sections::audio::Devices::new(crate::platform::linux::record::audio::devices),
             #[cfg(windows)]
             mover: Mover::default(),
             #[cfg(windows)]
@@ -143,7 +158,16 @@ impl Pages for SettingsApp {
     }
 
     fn resettable(&self, page: Section) -> Option<bool> {
-        (page != Section::About).then(|| page.changes(&self.cfg, &Config::default()) > 0)
+        #[cfg(target_os = "linux")]
+        if page == Section::Audio {
+            use glint_core::config::audio::SourceKind;
+            return Some(self.cfg.audio_sources.iter().any(|s| s.enabled && matches!(s.kind, SourceKind::Desktop | SourceKind::Mic)));
+        }
+        #[cfg(not(target_os = "linux"))]
+        if page == Section::About {
+            return None;
+        }
+        Some(page.changes(&self.cfg, &Config::default()) > 0)
     }
 
     fn reset(&mut self, page: Section) {
@@ -152,18 +176,20 @@ impl Pages for SettingsApp {
 
     fn show(&mut self, page: Section, ui: &mut Ui, look: &Look) {
         match page {
+            #[cfg(not(target_os = "linux"))]
             Section::General => self.general(ui, look),
             Section::Recording => self.recording(ui, look),
+            #[cfg(not(target_os = "linux"))]
             Section::Overlays => self.overlays_page(ui, look),
-            Section::Audio => {
-                #[cfg(windows)]
-                self.audio(ui, look);
-                #[cfg(target_os = "macos")]
-                macos::audio_rows(&mut self.cfg, ui, look);
-            }
+            #[cfg(target_os = "macos")]
+            Section::Audio => macos::audio_rows(&mut self.cfg, ui, look),
+            #[cfg(any(windows, target_os = "linux"))]
+            Section::Audio => self.audio(ui, look),
             Section::Screenshots => self.screenshots(ui, look),
             Section::Toolbar => self.toolbar_page(ui, look),
+            #[cfg(not(target_os = "linux"))]
             Section::Uploads => self.uploads(ui, look),
+            #[cfg(not(target_os = "linux"))]
             Section::Output => self.output(ui, look),
             #[cfg(windows)]
             Section::Updates => updates::section(
@@ -174,6 +200,7 @@ impl Pages for SettingsApp {
                 &mut self.cfg.update_beta,
                 &mut self.cfg.update_notifications,
             ),
+            #[cfg(not(target_os = "linux"))]
             Section::About => self.about(ui, look),
         }
     }
@@ -187,7 +214,11 @@ impl Pages for SettingsApp {
         let valid_hotkey = !self.keys.listening();
         #[cfg(target_os = "macos")]
         let valid_hotkey = macos::hotkey_problem(&self.cfg).is_none();
-        valid_hotkey && !self.toolbar.listening() && pattern_problem(&self.cfg.file_name).is_none()
+        #[cfg(not(target_os = "linux"))]
+        let valid = valid_hotkey && pattern_problem(&self.cfg.file_name).is_none();
+        #[cfg(target_os = "linux")]
+        let valid = self.valid_folder();
+        valid && !self.toolbar.listening()
     }
 
     /// Writes config.toml and tells the tray app; returns whether it worked.
@@ -200,7 +231,7 @@ impl Pages for SettingsApp {
         match self.cfg.save() {
             Ok(()) => {
                 #[cfg(windows)]
-                        {
+                {
                     let before = output_dir(&self.saved);
                     if before != dir {
                         remember_previous_output_dir(&before);
@@ -226,6 +257,8 @@ impl Pages for SettingsApp {
     }
 
     fn leave(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.audio_devices.leave();
         #[cfg(windows)]
         self.stop_listening();
         self.toolbar.stop();
@@ -247,6 +280,7 @@ impl Pages for SettingsApp {
         self.toolbar.busy()
     }
 
+    #[cfg(not(target_os = "linux"))]
     fn overlays(&mut self, ctx: &egui::Context, look: &Look) -> bool {
         const CRATES: &str = "egui, eframe, winit, windows-rs, serde, toml, gif, color_quant, minisign-verify";
         if self.licences {
@@ -261,16 +295,21 @@ impl Pages for SettingsApp {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests {
     use super::*;
     use eframe::App;
-    use eframe::egui::{Color32, Key, Rect, pos2, vec2};
+    #[cfg(windows)]
+    use eframe::egui::Color32;
+    use eframe::egui::{self, Key, Rect, pos2, vec2};
     use glint_ui::settings::Frame;
     use glint_ui::theme::fonts;
-    use glint_ui::widgets::{self, CONTENT_X, FOOTER_H, WINDOW};
+    #[cfg(windows)]
+    use glint_ui::widgets::{CONTENT_X, FOOTER_H};
+    use glint_ui::widgets::{self, WINDOW};
 
     /// Where the first row's label sits: below the title, the row's padding and `label_dy` 7.
+    #[cfg(windows)]
     const TOP: f32 = 114.0;
 
     struct Harness {
@@ -286,8 +325,10 @@ mod tests {
         fn new() -> Harness {
             let ctx = egui::Context::default();
             fonts(&ctx);
+            #[cfg(windows)]
             let updater = Updater::at(BUILD, MAIN_CLASS, std::env::temp_dir().join("glint-tests-no-update-status.json"));
-            let app = Frame::new(SettingsApp::new(Config::default(), None, updater), (WINDOW, WINDOW));
+            let pages = SettingsApp::new(Config::default(), None, #[cfg(windows)] updater);
+            let app = Frame::new(pages, (WINDOW, WINDOW));
             let screen = vec2(WINDOW[0], WINDOW[1]);
             Harness { ctx, app, frame: eframe::Frame::_new_kittest(), time: 0.0, screen, tree: Vec::new() }
         }
@@ -302,6 +343,7 @@ mod tests {
             };
             let (app, frame) = (&mut self.app, &mut self.frame);
             let mut out = self.ctx.run_ui(input, |ui| app.ui(ui, frame));
+            out.textures_delta.clear();
             self.tree = out.platform_output.accesskit_update.take().map(|u| u.nodes).unwrap_or_default();
             out.shapes.iter().find_map(|c| match &c.shape {
                 egui::epaint::Shape::Text(t) if t.galley.text() == label => Some(t.pos.y),
@@ -341,6 +383,248 @@ mod tests {
         egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_screenshot_controls_reset_only_visible_settings() {
+        use egui::accesskit::Role;
+        let mut h = Harness::new();
+        h.ctx.enable_accesskit();
+        h.app.pages.cfg.screenshot_upload = true;
+        h.app.pages.cfg.screenshot_copy = false;
+        h.app.pages.cfg.screenshot_save = false;
+        h.app.go(Section::Screenshots);
+        h.settle();
+        assert_eq!(SECTIONS.iter().map(|s| s.name()).collect::<Vec<_>>(), ["recording", "audio", "screenshots", "toolbar"]);
+        assert!(find(&h.tree, Role::CheckBox, "upload").is_none());
+        assert!(find(&h.tree, Role::Label, "with all off, enter still copies").is_some());
+        let format = h.control("format");
+        h.click(pos2(format.left() + 125.0, format.top() + 16.0));
+        assert!(find(&h.tree, Role::Slider, "quality").is_some());
+        let folder = h.control("folder");
+        h.click(pos2(folder.left() + 40.0, folder.top() + 16.0));
+        h.frame(vec![egui::Event::Text("relative".into())], "");
+        assert!(!h.app.pages.can_save());
+        h.app.pages.reset(Section::Screenshots);
+        assert!(h.app.pages.cfg.screenshot_upload);
+        assert!(h.app.pages.can_save());
+        assert_eq!(h.app.pages.changes(Section::Screenshots), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_audio_settings_save_the_selected_mic_and_reset_only_audio() {
+        const CHILD: &str = "GLINT_SETTINGS_AUDIO_ACCEPTANCE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let home = root.path().join("home");
+            let config = root.path().join("config");
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::create_dir_all(&config).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "settings::tests::linux_audio_settings_save_the_selected_mic_and_reset_only_audio", "--nocapture"])
+                .env(CHILD, "1")
+                .env("HOME", &home)
+                .env("XDG_CONFIG_HOME", &config)
+                .env_remove("XDG_PICTURES_DIR")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+
+        use egui::accesskit::Role;
+        use glint_core::config::audio::{AudioSource, SourceKind};
+        use glint_core::config::{AfterTrim, CodecName, IndicatorInside};
+
+        let mut h = Harness::new();
+        h.ctx.enable_accesskit();
+        let mut cfg = Config::default();
+        let output_dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("captures");
+        cfg.output_dir = output_dir.display().to_string();
+        cfg.fps = 60;
+        cfg.quality = 20;
+        cfg.draw_cursor = false;
+        cfg.codec = CodecName::Hevc;
+        cfg.effort = 77;
+        cfg.countdown = 5;
+        cfg.indicator_inside = IndicatorInside::Show;
+        cfg.open_trimmer = true;
+        cfg.after_trim = AfterTrim::KeepTrimmed;
+        cfg.audio_sources.push(AudioSource {
+            kind: SourceKind::App,
+            app: "player".into(),
+            enabled: false,
+            tracks: Vec::new(),
+            ..AudioSource::new(SourceKind::App, 2)
+        });
+        cfg.audio_track_names = ["mix", "desktop", "voice", "app", "", ""].map(str::to_owned).to_vec();
+        let hidden_app = cfg.audio_sources[2].clone();
+        let hidden_tracks = cfg.audio_track_names.clone();
+        let hidden_toolbar = cfg.toolbar.clone();
+        h.app.pages.cfg = cfg;
+        h.app.go(Section::Audio);
+        let render = std::thread::current().id();
+        let scan = std::sync::atomic::AtomicUsize::new(1);
+        h.app.pages.audio_devices = sections::audio::Devices::new(move || {
+            assert_ne!(std::thread::current().id(), render);
+            match scan.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                2 => Err("permission denied".into()),
+                3 => Ok(Vec::new()),
+                _ => Ok(vec![("usb-mic-id".into(), "usb microphone".into())]),
+            }
+        });
+        h.settle();
+
+        let system = h.control("system sound");
+        h.click(pos2(system.left() + 18.0, system.top() + 10.0));
+        let microphone = h.control("microphone");
+        h.click(pos2(microphone.left() + 18.0, microphone.top() + 10.0));
+        let input = h.control("input device");
+        h.click(input.center());
+        let device = h
+            .tree
+            .iter()
+            .find(|(_, node)| node.label() == Some("usb microphone") || node.value() == Some("usb microphone"))
+            .and_then(|(_, node)| node.bounds())
+            .expect("the fake microphone is offered");
+        h.click(pos2(((device.x0 + device.x1) / 2.0) as f32, ((device.y0 + device.y1) / 2.0) as f32));
+
+        assert!(h.app.pages.cfg.audio_sources[0].enabled);
+        assert!(h.app.pages.cfg.audio_sources[1].enabled);
+        assert_eq!(h.app.pages.cfg.audio_sources[1].device, "usb-mic-id");
+        assert!(h.app.pages.save());
+        let reloaded = Config::load().unwrap();
+        assert_eq!(reloaded.audio_sources[1].device, "usb-mic-id");
+        assert!(reloaded.audio_sources[1].enabled);
+        assert_eq!((reloaded.codec, reloaded.effort, reloaded.countdown), (CodecName::Hevc, 77, 5));
+        assert_eq!(reloaded.indicator_inside, IndicatorInside::Show);
+        assert!(reloaded.open_trimmer);
+        assert_eq!(reloaded.after_trim, AfterTrim::KeepTrimmed);
+        assert_eq!(reloaded.audio_sources[2], hidden_app);
+        assert_eq!(reloaded.audio_track_names, hidden_tracks);
+
+        h.app.pages.cfg = reloaded.clone();
+        h.app.pages.saved = reloaded;
+        let refresh = |h: &mut Harness, label: &str| {
+            h.time += 3.0;
+            for _ in 0..100 {
+                if h.frame(Vec::new(), label).is_some() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            panic!("missing microphone state: {label}");
+        };
+        refresh(&mut h, "unavailable");
+        assert!(h.frame(Vec::new(), "disconnected").is_none());
+        refresh(&mut h, "disconnected");
+        refresh(&mut h, "usb microphone");
+        h.app.go(Section::Recording);
+        h.app.go(Section::Audio);
+        assert!(h.frame(Vec::new(), "checking...").is_some());
+        h.settle();
+
+        assert_eq!(h.app.pages.resettable(Section::Audio), Some(true));
+        h.app.pages.reset(Section::Audio);
+        assert_eq!(h.app.pages.resettable(Section::Audio), Some(false));
+        assert_eq!(h.app.pages.changes(Section::Audio), 2);
+        assert!(!h.app.pages.cfg.audio_sources[0].enabled);
+        assert!(!h.app.pages.cfg.audio_sources[1].enabled);
+        assert_eq!(h.app.pages.cfg.audio_sources[1].device, "usb-mic-id");
+        assert_eq!(h.app.pages.cfg.audio_sources[2], hidden_app);
+        assert_eq!(h.app.pages.cfg.audio_track_names, hidden_tracks);
+        assert_eq!(h.app.pages.cfg.output_dir, output_dir.display().to_string());
+        assert_eq!(h.app.pages.cfg.toolbar, hidden_toolbar);
+        assert!(find(&h.tree, Role::CheckBox, "system sound").is_some());
+
+        h.app.go(Section::Recording);
+        h.settle();
+        widgets::ROWS.with_borrow_mut(Vec::clear);
+        h.frame(Vec::new(), "");
+        let rows: Vec<_> = widgets::ROWS.take().into_iter().map(|(label, ..)| label).collect();
+        assert_eq!(rows, ["frame rate", "quality", "mouse cursor"]);
+        assert!(find(&h.tree, Role::Label, "60 fps output, repeats frames when capture is slower").is_some());
+        assert!(find(&h.tree, Role::Label, "very sharp, larger files, more cpu load").is_some());
+        Section::Recording.reset(&mut h.app.pages.cfg);
+        assert_eq!((h.app.pages.cfg.fps, h.app.pages.cfg.quality, h.app.pages.cfg.draw_cursor), (0, Config::default().quality, true));
+        assert_eq!((h.app.pages.cfg.codec, h.app.pages.cfg.effort, h.app.pages.cfg.countdown), (CodecName::Hevc, 77, 5));
+        assert_eq!(h.app.pages.cfg.indicator_inside, IndicatorInside::Show);
+        assert!(h.app.pages.cfg.open_trimmer);
+        assert_eq!(h.app.pages.cfg.after_trim, AfterTrim::KeepTrimmed);
+        assert_eq!(h.app.pages.cfg.output_dir, output_dir.display().to_string());
+        assert_eq!(h.app.pages.cfg.toolbar, hidden_toolbar);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_toolbar_matches_picker_tools_without_shifting_indexes() {
+        use egui::accesskit::Role;
+        use glint_core::config::toolbar::{Keys, Slot, default_slots};
+        let mut h = Harness::new();
+        h.ctx.enable_accesskit();
+        h.screen = vec2(WINDOW[0], 1000.0);
+        h.app.go(Section::Toolbar);
+        h.settle();
+
+        let mut rows: Vec<_> = h
+            .tree
+            .iter()
+            .filter(|(_, n)| n.role() == Role::ListItem)
+            .filter_map(|(_, n)| Some((n.bounds()?.y0, n.label()?.to_owned())))
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(
+            rows.into_iter().map(|(_, label)| label).collect::<Vec<_>>(),
+            ["pen", "highlighter", "arrow", "rectangle", "blur", "pixelate", "smart eraser", "text", "step", "grab"]
+        );
+        for key in ["cursor digit", "cursor letter", "clipboard digit", "clipboard letter"] {
+            assert!(find(&h.tree, Role::Button, key).is_none(), "{key}");
+        }
+        assert!(!h.tree.iter().any(|(_, n)| n.label().is_some_and(|label| label.contains("drawing first"))));
+        assert_eq!(h.app.pages.cfg.toolbar, default_slots());
+        assert_eq!(h.app.pages.changes(Section::Toolbar), 0);
+
+        let letter = find(&h.tree, Role::Button, "pen letter").and_then(|n| n.bounds()).expect("pen keeps its letter control");
+        h.click(pos2(((letter.x0 + letter.x1) / 2.0) as f32, ((letter.y0 + letter.y1) / 2.0) as f32));
+        h.frame(vec![key(Key::Q)], "");
+        assert!(h.app.pages.toolbar.listening());
+        assert!(find(&h.tree, Role::Label, "q can't be set here · press another letter").is_some());
+        h.frame(vec![key(Key::Escape)], "");
+        h.settle();
+
+        let grab = find(&h.tree, Role::Button, "grab digit").and_then(|n| n.bounds()).expect("grab keeps its key control");
+        h.click(pos2(((grab.x0 + grab.x1) / 2.0) as f32, ((grab.y0 + grab.y1) / 2.0) as f32));
+        h.frame(vec![key(Key::Num2)], "");
+        h.settle();
+        assert_eq!(h.app.pages.cfg.toolbar_keys.0[10], Keys { digit: Some(b'2'), letter: Some(b'G') });
+        assert_eq!(h.app.pages.cfg.toolbar_keys.0[9], Keys { digit: Some(b'0'), letter: Some(b'M') });
+        assert_eq!(h.app.pages.cfg.toolbar_keys.0[11], Keys { digit: None, letter: Some(b'V') });
+
+        let at = |h: &mut Harness, name: &str| {
+            h.frame(Vec::new(), "");
+            let b = find(&h.tree, Role::ListItem, name).and_then(|n| n.bounds()).expect(name);
+            pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)
+        };
+        let (pen, grab) = (at(&mut h, "pen"), at(&mut h, "grab"));
+        let (from, to) = (pen, grab + vec2(0.0, 12.0));
+        h.frame(vec![egui::Event::PointerMoved(from), button(from, true)], "");
+        let lifted = from + vec2(0.0, 10.0);
+        h.frame(vec![egui::Event::PointerMoved(lifted)], "");
+        for t in [0.25, 0.5, 0.75, 1.0] {
+            h.frame(vec![egui::Event::PointerMoved(lifted.lerp(to, t))], "");
+        }
+        h.frame(vec![button(to, false)], "");
+        h.settle();
+        assert_eq!(
+            h.app.pages.cfg.toolbar,
+            [
+                Slot::Tool(1), Slot::Tool(2), Slot::Tool(3), Slot::Tool(4), Slot::Tool(5), Slot::Tool(6),
+                Slot::Tool(7), Slot::Tool(8), Slot::Tool(9), Slot::Tool(10), Slot::Tool(11), Slot::Tool(0)
+            ]
+        );
+    }
+
+    #[cfg(windows)]
     fn wheel() -> egui::Event {
         egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
@@ -351,6 +635,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn sections_open_at_the_top() {
         let mut h = Harness::new();
@@ -377,6 +662,7 @@ mod tests {
         assert_eq!(h.frame(Vec::new(), "record"), Some(top));
     }
 
+    #[cfg(windows)]
     #[test]
     fn recording_fits_the_window_by_default() {
         let mut h = Harness::new();
@@ -386,6 +672,7 @@ mod tests {
         assert!(last.bottom() + 9.0 <= WINDOW[1] - FOOTER_H, "{last:?}");
     }
 
+    #[cfg(windows)]
     #[test]
     fn row_labels_clear_their_controls() {
         use glint_core::config::audio::{AudioSource, SourceKind};
@@ -413,6 +700,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn accent_presets_keep_white_button_text() {
         for light in [false, true] {
@@ -422,6 +710,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn custom_accent_picker_drags_live_and_esc_only_closes_it() {
         use glint_core::config::color::rgb_to_hsv;
@@ -475,6 +764,7 @@ mod tests {
         assert_eq!(h.app.pages.cfg.accent_rgb(), picked);
     }
 
+    #[cfg(windows)]
     #[test]
     fn every_section_reports_its_controls_to_accessibility_tools() {
         use egui::accesskit::{Node, Role, Toggled};
@@ -558,6 +848,7 @@ mod tests {
         eprintln!("{}", counts.join("\n"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn output_section_names_files_after_windows_and_moves_old_captures() {
         use egui::accesskit::Role;
@@ -619,6 +910,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(windows)]
     #[test]
     fn updates_section_shows_the_tray_apps_status() {
         use glint_core::config::UpdateMode;
@@ -700,6 +992,7 @@ mod tests {
     }
 
     /// A radio group's options as (label, selected).
+    #[cfg(windows)]
     fn options(tree: &[(egui::accesskit::NodeId, egui::accesskit::Node)], group: &str) -> Vec<(String, bool)> {
         use egui::accesskit::{Role, Toggled};
         let group = find(tree, Role::RadioGroup, group).expect(group);
@@ -711,6 +1004,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(windows)]
     fn picks(items: &[(&str, bool)]) -> Vec<(String, bool)> {
         items.iter().map(|&(l, on)| (l.to_owned(), on)).collect()
     }
@@ -787,10 +1081,55 @@ mod tests {
 
         Section::Toolbar.reset(&mut h.app.pages.cfg);
         h.settle();
-        assert_eq!((tools(&h), h.app.pages.cfg.toolbar_keys), (default_slots(), ToolKeys::default()));
-        assert_eq!(h.tree.iter().filter(|(_, n)| n.role() == Role::ListItem).count(), (0..glint_core::config::toolbar::TOOLS.len()).filter(|&i| glint_core::config::toolbar::offered(i)).count(), "the separator went with the reset");
+        let expected = default_slots();
+        #[cfg(target_os = "linux")]
+        let expected_rows = 10;
+        #[cfg(not(target_os = "linux"))]
+        let expected_rows = (0..glint_core::config::toolbar::TOOLS.len()).filter(|&i| glint_core::config::toolbar::offered(i)).count();
+        assert_eq!(tools(&h), expected);
+        assert_eq!(h.app.pages.cfg.toolbar_keys, ToolKeys::default());
+        assert_eq!(h.tree.iter().filter(|(_, n)| n.role() == Role::ListItem).count(), expected_rows, "the separator went with the reset");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn toolbar_announces_only_swaps_with_visible_tools() {
+        use egui::accesskit::Role;
+
+        let mut h = Harness::new();
+        h.ctx.enable_accesskit();
+        h.screen = vec2(WINDOW[0], 1000.0);
+        h.app.go(Section::Toolbar);
+        h.settle();
+
+        let bind = |h: &mut Harness, control: &str, pressed: Key| {
+            let b = find(&h.tree, Role::Button, control).and_then(|n| n.bounds()).expect(control);
+            h.click(pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32));
+            h.frame(vec![key(pressed)], "");
+            h.settle();
+        };
+
+        bind(&mut h, "pen letter", Key::E);
+        assert!(find(&h.tree, Role::Label, "smart eraser has p now").is_some());
+        assert_eq!((h.app.pages.cfg.toolbar_keys.0[0].letter, h.app.pages.cfg.toolbar_keys.0[6].letter), (Some(b'E'), Some(b'P')));
+
+        bind(&mut h, "pen letter", Key::M);
+        assert!(find(&h.tree, Role::Label, "drag to reorder · click a key to change it").is_some());
+        assert!(find(&h.tree, Role::Label, "cursor has e now").is_none());
+        assert_eq!((h.app.pages.cfg.toolbar_keys.0[0].letter, h.app.pages.cfg.toolbar_keys.0[9].letter), (Some(b'M'), Some(b'E')));
+
+        bind(&mut h, "pen letter", Key::V);
+        assert!(find(&h.tree, Role::Label, "drag to reorder · click a key to change it").is_some());
+        assert!(find(&h.tree, Role::Label, "clipboard has m now").is_none());
+        assert_eq!((h.app.pages.cfg.toolbar_keys.0[0].letter, h.app.pages.cfg.toolbar_keys.0[11].letter), (Some(b'V'), Some(b'M')));
+
+        bind(&mut h, "arrow digit", Key::Num0);
+        assert!(find(&h.tree, Role::Label, "drag to reorder · click a key to change it").is_some());
+        assert!(find(&h.tree, Role::Label, "cursor has 3 now").is_none());
+        assert_eq!((h.app.pages.cfg.toolbar_keys.0[2].digit, h.app.pages.cfg.toolbar_keys.0[9].digit), (Some(b'0'), Some(b'3')));
+    }
+
+    #[cfg(windows)]
     #[test]
     fn digits_switch_sections_but_not_while_typing_or_binding() {
         use egui::Modifiers;
@@ -843,6 +1182,7 @@ mod tests {
         assert_eq!(at(&h), "recording", "bound, digits switch again");
     }
 
+    #[cfg(windows)]
     #[test]
     fn overlays_show_only_the_rows_that_apply_and_count_as_changes() {
         use egui::accesskit::{Role, Toggled};
@@ -901,6 +1241,7 @@ mod tests {
         assert_eq!(h.app.pages.cfg, h.app.pages.saved);
     }
 
+    #[cfg(windows)]
     #[test]
     fn quality_presets_set_both_values_and_fine_tuning_goes_custom() {
         use egui::accesskit::Role;
