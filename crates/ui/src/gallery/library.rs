@@ -44,6 +44,7 @@ pub(super) struct Library {
     /// What the text index is used for; the window sets it.
     pub finding: Arc<AtomicU8>,
     /// Bytes the window's own reading added to the text index.
+    #[cfg(windows)]
     pub appended: Arc<AtomicU64>,
 }
 
@@ -61,7 +62,14 @@ impl Library {
         if let Err(e) = spawned {
             log(&format!("gallery: can't read the captures: {e}"));
         }
-        Library { rx, reads, again, finding, appended }
+        Library {
+            rx,
+            reads,
+            again,
+            finding,
+            #[cfg(windows)]
+            appended,
+        }
     }
 
     /// The newest list, if one came since the last call.

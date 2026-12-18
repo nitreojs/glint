@@ -77,6 +77,7 @@ impl Editor {
     }
 
     /// The tool is waiting for the host to take the shot.
+    #[cfg(windows)]
     pub(crate) fn wants_redact_read(&self) -> bool {
         self.redact.read == Read::Wanted
     }
