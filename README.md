@@ -53,7 +53,7 @@ choose `record` or run `glint --record` without the tray. you need a desktop scr
 
 in settings → recording, choose an encoder. `software` (the default) uses `libx264` without testing the gpu. `auto` tries nvenc, then va-api, then software. `nvenc` and `vaapi` try only that hardware family before falling back to software. hardware needs `ffprobe`, a compatible ffmpeg encoder, driver and device access.
 
-before recording starts, allow up to 5 seconds per device for a test encode and decode. this wait isn't part of the recording. if a check fails, even because temporary storage is unavailable, glint tries the next option without changing your preference, picture size or frame rate. cancelling stops the checks. if the encoder fails during recording, glint stops rather than switching encoders mid-file.
+before recording starts, allow up to 5 seconds per device for a test encode and decode. this wait isn't part of the recording. if a check fails, even because temporary storage is unavailable, glint tries the next option without changing your preference, picture size or frame rate. cancelling stops the checks. if hardware startup fails before any output is written, glint retries once with software. once output exists, an encoder failure stops the recording rather than switching encoders mid-file.
 
 glint remembers the last successful hardware choice in a private file under `XDG_RUNTIME_DIR` for this desktop session. later recordings skip the check when the encoder preference, quality, effort, picture size, frame rate and available devices match. glint doesn't remember software fallback, so a temporary failure won't rule out hardware next time.
 

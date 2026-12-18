@@ -56,6 +56,7 @@ pub(super) struct Encoder {
     pcm: Option<SyncSender<Vec<u8>>>,
     audio_worker: Option<JoinHandle<AudioExit>>,
     startup: Option<Startup>,
+    #[cfg(test)]
     fallback: Arc<AtomicBool>,
     fixed_region: Option<(u32, u32)>,
     fps: i64,
@@ -144,6 +145,7 @@ impl Encoder {
             video,
             channels: 2 * u8::from(selection.system) + u8::from(selection.mic.is_some()),
         };
+        #[cfg(test)]
         let fallback = Arc::new(AtomicBool::new(false));
         let (child, writer, startup) = match setup.spawn(path, route) {
             Ok((child, writer)) => (
@@ -160,6 +162,8 @@ impl Encoder {
             ),
             Err(error) if route != hardware::Route::Software => {
                 eprintln!("recording encoder: {route:?} failed ({error}), retrying software");
+                hardware::invalidate();
+                #[cfg(test)]
                 fallback.store(true, Ordering::Relaxed);
                 let (child, writer) = setup.spawn(path, hardware::Route::Software)?;
                 (child, writer, None)
@@ -169,6 +173,7 @@ impl Encoder {
         let mut encoder = Self {
             child,
             startup,
+            #[cfg(test)]
             fallback,
             worker: None,
             queue: None,
@@ -425,8 +430,8 @@ impl Encoder {
         Ok(())
     }
 
-    /// Retain across finish (which consumes self) to invalidate the session route.
-    pub(super) fn fallback_flag(&self) -> Arc<AtomicBool> {
+    #[cfg(test)]
+    fn fallback_flag(&self) -> Arc<AtomicBool> {
         self.fallback.clone()
     }
 
@@ -451,6 +456,8 @@ impl Encoder {
             pcm = exit.prefix;
             pcm.extend(exit.remaining);
         }
+        hardware::invalidate();
+        #[cfg(test)]
         self.fallback.store(true, Ordering::Relaxed);
         eprintln!(
             "recording encoder: {:?} failed ({error}), retrying software",

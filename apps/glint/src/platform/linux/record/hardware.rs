@@ -502,16 +502,16 @@ fn encoder_cache_across_processes() {
                 fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
             }
             let result = Command::new(std::env::current_exe().unwrap())
-                .arg("hardware::encoder_cache_across_processes")
+                .args(["--exact", "platform::linux::record::hardware::encoder_cache_across_processes"])
                 .env("GLINT_TEST_ENCODER_CACHE", step)
                 .env("XDG_RUNTIME_DIR", dir.path())
                 .env("TMPDIR", dir.path().join("missing"))
                 .output()
                 .unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
             assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stdout)
+                result.status.success() && stdout.contains("test result: ok. 1 passed;"),
+                "{step}: {stdout}{}", String::from_utf8_lossy(&result.stderr)
             );
         }
         return;

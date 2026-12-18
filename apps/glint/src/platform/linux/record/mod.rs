@@ -353,7 +353,6 @@ impl RecorderBackend for &Owner {
         let at = frame.at;
         let mut encoder = encode::Encoder::with_route(file.path(), crop, frame, &cfg, &tracks, route)
             .inspect_err(|_| hardware::invalidate())?;
-        let fallback = encoder.fallback_flag();
         if !self.recording() {
             return Ok(None);
         }
@@ -444,11 +443,8 @@ impl RecorderBackend for &Owner {
         drop(sound);
         drop(source);
         drop(indicator);
-        let duration = encoder.finish(end);
-        if duration.is_err() || fallback.load(std::sync::atomic::Ordering::Relaxed) {
-            hardware::invalidate();
-        }
-        let path = file.publish(duration?)?;
+        let duration = encoder.finish(end).inspect_err(|_| hardware::invalidate())?;
+        let path = file.publish(duration)?;
         if let Some(error) = video_error {
             return Err(format!("{PARTIAL} at {}: {error}", path.display()));
         }
