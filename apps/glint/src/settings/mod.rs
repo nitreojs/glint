@@ -575,7 +575,7 @@ mod tests {
         rows.sort_by(|a, b| a.0.total_cmp(&b.0));
         assert_eq!(
             rows.into_iter().map(|(_, label)| label).collect::<Vec<_>>(),
-            ["pen", "highlighter", "arrow", "rectangle", "blur", "pixelate", "smart eraser", "text", "step", "grab"]
+            ["pen", "highlighter", "arrow", "rectangle", "blur", "pixelate", "smart eraser", "text", "step", "grab", "redact"]
         );
         for key in ["cursor digit", "cursor letter", "clipboard digit", "clipboard letter"] {
             assert!(find(&h.tree, Role::Button, key).is_none(), "{key}");
@@ -619,7 +619,7 @@ mod tests {
             h.app.pages.cfg.toolbar,
             [
                 Slot::Tool(1), Slot::Tool(2), Slot::Tool(3), Slot::Tool(4), Slot::Tool(5), Slot::Tool(6),
-                Slot::Tool(7), Slot::Tool(8), Slot::Tool(9), Slot::Tool(10), Slot::Tool(11), Slot::Tool(0)
+                Slot::Tool(7), Slot::Tool(8), Slot::Tool(9), Slot::Tool(10), Slot::Tool(11), Slot::Tool(0), Slot::Tool(12), Slot::Tool(13)
             ]
         );
     }
@@ -1083,7 +1083,7 @@ mod tests {
         h.settle();
         let expected = default_slots();
         #[cfg(target_os = "linux")]
-        let expected_rows = 10;
+        let expected_rows = 11;
         #[cfg(not(target_os = "linux"))]
         let expected_rows = (0..glint_core::config::toolbar::TOOLS.len()).filter(|&i| glint_core::config::toolbar::offered(i)).count();
         assert_eq!(tools(&h), expected);
