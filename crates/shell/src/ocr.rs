@@ -10,7 +10,7 @@ use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
 use windows::System::UserProfile::GlobalizationPreferences;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoIncrementMTAUsage, CoInitializeEx};
 use windows::core::HSTRING;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,9 +62,18 @@ fn engines() -> Result<Vec<OcrEngine>, Error> {
     if engines.is_empty() { Err(Error::NoLanguage) } else { Ok(engines) }
 }
 
+// windows-core caches agile factories in statics (imp/factory_cache.rs): a torn-down mta would unload them
+fn keep_mta_alive() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        let _ = CoIncrementMTAUsage();
+    });
+}
+
 /// Whether Windows can read text in one of the user's languages. Call it off the UI thread: it
 /// joins its thread to COM's multithreaded apartment.
 pub fn available() -> bool {
+    keep_mta_alive();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
@@ -75,6 +84,7 @@ pub fn available() -> bool {
 /// Reads the text in `w`×`h` opaque 0xAARRGGBB rows (alpha ignored). Slow for big pictures: call
 /// it off the UI thread.
 pub fn read(px: &[u32], w: u32, h: u32) -> Result<Page, Error> {
+    keep_mta_alive();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }

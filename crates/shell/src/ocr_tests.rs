@@ -144,3 +144,10 @@ fn ocr_parts() {
         println!("doubtful: {}", script::doubtful(&text::merge(vec![(pass, page)])));
     }
 }
+
+#[test]
+fn text_can_be_read_again_after_every_reader_thread_ended() {
+    for _ in 0..4 {
+        std::thread::spawn(available).join().unwrap();
+    }
+}
