@@ -1,14 +1,21 @@
-use eframe::egui::{Id, Ui};
-use glint_core::config::{AfterTrim, CodecName, Config, IndicatorInside, Keystrokes};
+use eframe::egui::Ui;
+#[cfg(not(target_os = "linux"))]
+use eframe::egui::Id;
+use glint_core::config::Config;
+#[cfg(not(target_os = "linux"))]
+use glint_core::config::{AfterTrim, CodecName, IndicatorInside, Keystrokes};
 #[cfg(windows)]
 use glint_core::config::ClickMode;
+#[cfg(not(target_os = "linux"))]
 use glint_core::record::keys::Position;
 use glint_ui::widgets::{self, Look, hint, row, toggle_row};
+#[cfg(not(target_os = "linux"))]
 use glint_ui::widgets::nested_row;
 
 use crate::settings::SettingsApp;
 
 const FPS_PRESETS: [u32; 6] = [0, 30, 60, 120, 144, 240];
+#[cfg(not(target_os = "linux"))]
 const COUNTDOWN_PRESETS: [u32; 3] = [0, 3, 5];
 
 /// The quality row's presets, each a (quality, encoder effort) pair; balanced is the default.
@@ -45,6 +52,7 @@ impl Preset {
         match self {
             Preset::Smaller => "smaller files, fast to encode",
             Preset::Balanced => "good for most clips",
+            Preset::Sharper if cfg!(target_os = "linux") => "very sharp, larger files, more cpu load",
             Preset::Sharper => "very sharp, larger files, more gpu load",
         }
     }
@@ -96,11 +104,14 @@ impl SettingsApp {
         row(ui, look, "frame rate", 7.0, |ui| {
             widgets::segmented(ui, look, &mut self.cfg.fps, &fps, None);
             let text = match self.cfg.fps {
+                0 if cfg!(target_os = "linux") => "uses the source rate or 30 fps if unknown, repeating frames as needed".into(),
+                n if cfg!(target_os = "linux") => format!("{n} fps output, repeats frames when capture is slower"),
                 0 => "follows each monitor's refresh rate".to_string(),
                 n => format!("{n} fps, or less on slower monitors"),
             };
             hint(ui, text, t3);
         });
+        #[cfg(not(target_os = "linux"))]
         row(ui, look, "codec", 7.0, |ui| {
             let codecs = [(CodecName::H264, "h.264"), (CodecName::Hevc, "hevc")];
             widgets::segmented(ui, look, &mut self.cfg.codec, &codecs, Some(168.0));
@@ -141,32 +152,39 @@ impl SettingsApp {
                 }
             }
 
-            widgets::subheading(ui, look, "while recording");
-            let counts = with_current(&COUNTDOWN_PRESETS, self.cfg.countdown);
-            let labels: Vec<String> = counts.iter().map(|&s| if s == 0 { "off".into() } else { format!("{s} s") }).collect();
-            let choices: Vec<(u32, &str)> = counts.iter().copied().zip(labels.iter().map(String::as_str)).collect();
-            row(ui, look, "countdown", 7.0, |ui| {
-                widgets::segmented(ui, look, &mut self.cfg.countdown, &choices, Some(200.0));
-                widgets::reveal(ui, Id::unique("countdown-cancel"), self.cfg.countdown > 0, |ui| {
-                    hint(ui, "esc or the record hotkey cancels it", t3);
+            #[cfg(not(target_os = "linux"))]
+            {
+                widgets::subheading(ui, look, "while recording");
+                let counts = with_current(&COUNTDOWN_PRESETS, self.cfg.countdown);
+                let labels: Vec<String> = counts.iter().map(|&s| if s == 0 { "off".into() } else { format!("{s} s") }).collect();
+                let choices: Vec<(u32, &str)> = counts.iter().copied().zip(labels.iter().map(String::as_str)).collect();
+                row(ui, look, "countdown", 7.0, |ui| {
+                    widgets::segmented(ui, look, &mut self.cfg.countdown, &choices, Some(200.0));
+                    widgets::reveal(ui, Id::unique("countdown-cancel"), self.cfg.countdown > 0, |ui| {
+                        hint(ui, "esc or the record hotkey cancels it", t3);
+                    });
                 });
-            });
-            row(ui, look, "frame overlay", 7.0, |ui| {
-                let choices = [(IndicatorInside::Hide, "hide"), (IndicatorInside::Show, "show")];
-                widgets::segmented(ui, look, &mut self.cfg.indicator_inside, &choices, Some(168.0));
-                let text = match self.cfg.indicator_inside {
-                    IndicatorInside::Hide => "nothing is drawn around the recorded area",
-                    IndicatorInside::Show if cfg!(target_os = "macos") => "drawn outside the recording area",
-                    IndicatorInside::Show => {
-                        "kept out of the video, but nvidia instant replay and some capture apps pause while it's visible"
-                    }
-                };
-                hint(ui, text, t3);
-            });
+                row(ui, look, "frame overlay", 7.0, |ui| {
+                    let choices = [(IndicatorInside::Hide, "hide"), (IndicatorInside::Show, "show")];
+                    widgets::segmented(ui, look, &mut self.cfg.indicator_inside, &choices, Some(168.0));
+                    let text = match self.cfg.indicator_inside {
+                        IndicatorInside::Hide => "nothing is drawn around the recorded area",
+                        IndicatorInside::Show if cfg!(target_os = "macos") => "drawn outside the recording area",
+                        IndicatorInside::Show => {
+                            "kept out of the video, but nvidia instant replay and some capture apps pause while it's visible"
+                        }
+                    };
+                    hint(ui, text, t3);
+                });
+            }
         }
         let text = if self.cfg.draw_cursor { "shown in captures" } else { "hidden" };
         toggle_row(ui, look, "mouse cursor", &mut self.cfg.draw_cursor, text);
+        #[cfg(target_os = "linux")]
+        widgets::note_row(ui, look, "h.264 software encoding uses the cpu");
+        #[cfg(not(target_os = "linux"))]
         toggle_row(ui, look, "when it stops", &mut self.cfg.open_trimmer, "open the trimmer");
+        #[cfg(not(target_os = "linux"))]
         row(ui, look, "after trimming", 7.0, |ui| {
             let choices = [
                 (AfterTrim::KeepBoth, "keep both"),
@@ -184,10 +202,10 @@ impl SettingsApp {
             };
             hint(ui, text, t3);
         });
-
     }
 
     /// Click highlights and keystrokes: what's drawn over the video rather than how it's encoded.
+    #[cfg(not(target_os = "linux"))]
     pub(in crate::settings) fn overlays_page(&mut self, ui: &mut Ui, look: &Look) {
         let t3 = look.p.t3;
         let text = if self.cfg.click_highlights { "a ripple on every click" } else { "off" };

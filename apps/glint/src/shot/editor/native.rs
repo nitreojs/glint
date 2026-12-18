@@ -11,8 +11,19 @@ pub(super) use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F as Paint
 #[cfg(windows)]
 pub(super) use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat as UiFont;
 
+#[cfg(target_os = "linux")]
+use glint_shell::linux as graphics;
 #[cfg(target_os = "macos")]
-pub(super) use glint_shell::macos::graphics::{Canvas, Image, PaintColor, Painter, Surface, UiFont, ease_out, rgba};
+use glint_shell::macos::graphics;
+#[cfg(unix)]
+pub(super) use graphics::{Canvas, Image, PaintColor, Painter, Surface, TextLayout, UiFont, ease_out, font_families, rgba};
+
+#[cfg(target_os = "linux")]
+pub(super) const UI_FONT: &str = "Sans";
+#[cfg(target_os = "linux")]
+pub(super) fn double_click_time() -> Duration {
+    Duration::from_millis(500)
+}
 
 #[cfg(windows)]
 pub(super) const UI_FONT: &str = "Segoe UI";
@@ -113,5 +124,5 @@ pub(super) fn draw_area(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-pub(super) use glint_shell::macos::graphics::{copy_area, draw_area};
+#[cfg(unix)]
+pub(super) use graphics::{copy_area, draw_area};

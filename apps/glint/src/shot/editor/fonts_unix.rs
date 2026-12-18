@@ -10,7 +10,7 @@ pub(super) fn start() {
 
 pub(super) fn names() -> Option<Arc<Vec<Arc<str>>>> {
     Some(FAMILIES.get_or_init(|| {
-        let mut fonts = glint_shell::macos::graphics::font_families();
+        let mut fonts = super::native::font_families();
         fonts.sort_by_cached_key(|name| (name != super::text::UI_FONT, name.to_lowercase()));
         fonts.dedup();
         Arc::new(fonts.into_iter().map(Arc::from).collect())

@@ -33,7 +33,8 @@ impl Editor {
     /// Lays the toolbar out under the selection, or above it, or inside it when neither fits; with
     /// no selection, docked at the top of the monitor under the mouse, or summoned to the mouse.
     pub(super) fn place_bar(&mut self) {
-        let groups = groups(self.region, self.customs.len(), &self.slots, &[Item::Upload, Item::Pin]);
+        let extra: &[Item] = if cfg!(target_os = "linux") { &[] } else { &[Item::Upload, Item::Pin] };
+        let groups = groups(self.region, self.customs.len(), &self.slots, extra);
         let margin = self.px(10.0) as i32;
         let layout = toolbar::layout(&groups, self.scale);
         let (w, h) = layout.size;
