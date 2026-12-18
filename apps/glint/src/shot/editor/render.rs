@@ -198,6 +198,11 @@ impl Editor {
             canvas.opaque_image(&view.pixels()[ix..], view.w as usize, (part.w as u32, part.h as u32),
                 [part.x as f32, part.y as f32, part.w as f32, part.h as f32]);
         }
+        self.paint_overlay(canvas, dirty, font)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn paint_overlay(&self, canvas: &Canvas, dirty: Rect, font: &UiFont) -> Result<(), String> {
         self.draw_handles(canvas, dirty)?;
         self.draw_controls(canvas, dirty, font)
     }
@@ -343,7 +348,7 @@ fn handle_box(s: Rect, e: Edges, hs: i32, inside: Sides) -> Rect {
     b
 }
 
-fn dim(p: u32) -> u32 {
+pub(super) fn dim(p: u32) -> u32 {
     let rb = (((p & 0x00FF_00FF) * DIM) >> 8) & 0x00FF_00FF;
     let g = (((p & 0x0000_FF00) * DIM) >> 8) & 0x0000_FF00;
     rb | g
@@ -407,7 +412,7 @@ impl Target for WindowTarget<'_> {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 impl Target for Canvas<'_> {
     fn solid(&self, rect: Rect, color: PaintColor) {
         if rect.w > 0 && rect.h > 0 {

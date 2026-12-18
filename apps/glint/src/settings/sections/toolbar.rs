@@ -10,6 +10,8 @@ use eframe::egui::{
     StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use glint_core::config::toolbar::{KeyKind, RESERVED, Slot, TOOLS, ToolKeys, hidden, kind, tidy};
+#[cfg(target_os = "linux")]
+use glint_core::markup::toolbar::Tool;
 use glint_ui::widgets::{self, Look, anim, ease, glide, keycaps, medium, mix, mono, mono_medium, row, sans, snap};
 
 use crate::settings::SettingsApp;
@@ -41,6 +43,23 @@ impl RowId {
 
     fn id(self) -> Id {
         Id::unique(("toolbar-row", self))
+    }
+}
+
+fn displayable(row: RowId) -> bool {
+    match row {
+        RowId::Tool(t) => {
+            #[cfg(target_os = "linux")]
+            {
+                t != Tool::Cursor as usize && t != Tool::Image as usize
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = t;
+                true
+            }
+        }
+        RowId::Separator(_) => true,
     }
 }
 
@@ -161,11 +180,19 @@ impl ToolbarRows {
         snap(ctx, id.id().with("in"), 0.0);
     }
 
-    fn reorder(&mut self, from: usize, to: usize) {
-        if from != to && to < self.rows.len() {
-            let row = self.rows.remove(from);
-            self.rows.insert(to, row);
+    fn reorder(&mut self, row: RowId, to: usize) {
+        let visible: Vec<RowId> = self.rows.iter().map(|r| r.0).filter(|&r| displayable(r)).collect();
+        let Some(from) = visible.iter().position(|&r| r == row) else { return };
+        if from == to {
+            return;
         }
+        let mut remaining = visible;
+        remaining.remove(from);
+        let before = remaining.get(to).copied();
+        let Some(from) = self.rows.iter().position(|r| r.0 == row) else { return };
+        let moved = self.rows.remove(from);
+        let to = before.and_then(|r| self.rows.iter().position(|x| x.0 == r)).unwrap_or(self.rows.len());
+        self.rows.insert(to, moved);
     }
 
     /// Keys pressed for the chip that's waiting: a letter or digit binds (taking it from the tool
@@ -222,9 +249,16 @@ impl ToolbarRows {
     fn status(&self, ui: &mut Ui, look: &Look, keys: &ToolKeys) -> bool {
         let p = look.p;
         let now = ui.input(|i| i.time);
-        let swap = self.swap.filter(|s| now - s.at < SWAP_NOTE);
+        let swap = self.swap.filter(|s| now - s.at < SWAP_NOTE && displayable(RowId::Tool(s.other)));
         let (text, color) = match (self.listening, swap) {
-            (Some(_), _) if self.refused => ("q picks the region · press another letter".to_owned(), p.warn),
+            (Some(_), _) if self.refused => {
+                let text = if cfg!(target_os = "linux") {
+                    "q can't be set here · press another letter"
+                } else {
+                    "q picks the region · press another letter"
+                };
+                (text.to_owned(), p.warn)
+            }
             (Some((_, KeyKind::Letter, _)), _) => ("press a letter · backspace clears · esc cancels".to_owned(), p.t2),
             (Some((_, KeyKind::Digit, _)), _) => ("press a digit · backspace clears · esc cancels".to_owned(), p.t2),
             (None, Some(s)) => {
@@ -263,7 +297,7 @@ impl ToolbarRows {
         let ctx = ui.ctx().clone();
         let now = ui.input(|i| i.time);
         let drag = self.drag.filter(|d| self.rows.iter().any(|r| r.0 == d.row));
-        let mut order: Vec<RowId> = self.rows.iter().map(|r| r.0).collect();
+        let mut order: Vec<RowId> = self.rows.iter().map(|r| r.0).filter(|&r| displayable(r)).collect();
         if let Some(d) = drag {
             order.retain(|&r| r != d.row);
             order.insert(d.to.min(order.len()), d.row);
@@ -334,6 +368,7 @@ impl ToolbarRows {
 
         for (r, out) in outs {
             let Some(i) = self.rows.iter().position(|x| x.0 == r) else { continue };
+            let Some(visible_i) = self.rows.iter().filter(|x| displayable(x.0)).position(|x| x.0 == r) else { continue };
             if out.remove {
                 self.rows.remove(i);
                 break;
@@ -357,15 +392,16 @@ impl ToolbarRows {
                     i.consume_key(egui::Modifiers::ALT, Key::ArrowDown) as i32
                         - i.consume_key(egui::Modifiers::ALT, Key::ArrowUp) as i32
                 });
-                let to = i as i32 + step;
-                if step != 0 && (0..self.rows.len() as i32).contains(&to) {
-                    self.reorder(i, to as usize);
+                let to = visible_i as i32 + step;
+                let visible_len = self.rows.iter().filter(|x| displayable(x.0)).count() as i32;
+                if step != 0 && (0..visible_len).contains(&to) {
+                    self.reorder(r, to as usize);
                     break;
                 }
             }
             if let Some(ptr) = pointer {
                 if head.drag_started() {
-                    self.drag = Some(Drag { row: r, grab: ptr.y - (self.top + self.tops[&r]), to: i });
+                    self.drag = Some(Drag { row: r, grab: ptr.y - (self.top + self.tops[&r]), to: visible_i });
                     self.stop();
                 }
                 if let Some(d) = self.drag.filter(|d| d.row == r)
@@ -376,7 +412,7 @@ impl ToolbarRows {
                     let h = r.height();
                     let at = (ptr.y - d.grab - self.top).clamp(0.0, (self.total - h).max(0.0));
                     let (mut y, mut to, mut above) = (0.0, 0, true);
-                    for &(other, _) in &self.rows {
+                    for &(other, _) in self.rows.iter().filter(|x| displayable(x.0)) {
                         let middle = y + other.height() / 2.0;
                         y += other.height() + GAP;
                         if other == r {
@@ -391,7 +427,8 @@ impl ToolbarRows {
             if head.drag_stopped()
                 && let Some(d) = self.drag.take().filter(|d| d.row == r)
             {
-                self.reorder(i, d.to.min(self.rows.len() - 1));
+                let visible_len = self.rows.iter().filter(|x| displayable(x.0)).count();
+                self.reorder(r, d.to.min(visible_len - 1));
                 self.dropped = Some(r);
                 break;
             }
@@ -549,6 +586,9 @@ impl SettingsApp {
             rows.list(ui, look, &mut cfg.toolbar_keys);
         });
         row(ui, look, "other keys", 1.0, |ui| {
+            #[cfg(target_os = "linux")]
+            let keys = [("shift+1-5", "colours"), ("[ ]", "size")];
+            #[cfg(not(target_os = "linux"))]
             let keys = [("q", "region, drawing first"), ("shift+1-5", "colours"), ("[ ]", "size")];
             widgets::shortcuts(ui, look, &keys);
         });

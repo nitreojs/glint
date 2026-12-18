@@ -9,7 +9,7 @@ use glint_shell::time::date_time;
 
 use crate::platform::Clipboard;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod staged;
 
 pub(crate) trait ScreenshotImage {

@@ -3,10 +3,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use glint_shell::macos::graphics::TextLayout;
-
 use super::{Align, Back, Style, UI_FONT, byte_at, draw_backdrop, utf16_len};
-use crate::shot::editor::native::{Canvas, PaintColor};
+use crate::shot::editor::native::{Canvas, PaintColor, TextLayout};
 
 #[derive(PartialEq)]
 struct Key {

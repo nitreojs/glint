@@ -28,3 +28,6 @@ glint-ui = { workspace = true, features = ["test-rows"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tempfile = "3"
