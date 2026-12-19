@@ -273,23 +273,25 @@ fn select_cached(
         ""
     };
     let entries = saved.split_inclusive('\n');
-    if let Some(&route) = devices.iter().find(|&&route| {
+    let route = if let Some(&route) = devices.iter().find(|&&route| {
         let candidate = entry(route);
         entries.clone().any(|line| line == candidate)
     }) {
         eprintln!("recording encoder: {route:?} (session cache)");
-        return Ok(route);
-    }
-    let route = negotiate(preference, devices, probe)?;
+        route
+    } else {
+        negotiate(preference, devices, probe)?
+    };
     if route == Route::Software {
         return Ok(route);
     }
-    let mut updated = entry(route);
-    if updated.len() <= ENTRY_BYTES
+    let first = entry(route);
+    if !saved.starts_with(&first) && first.len() <= ENTRY_BYTES
         && let Some(dir) = path.parent()
         && let Ok(mut file) = tempfile::NamedTempFile::new_in(dir)
     {
-        updated.extend(entries.take(CACHE_ENTRIES - 1));
+        let mut updated = first.clone();
+        updated.extend(entries.filter(|&line| line != first).take(CACHE_ENTRIES - 1));
         if file.write_all(updated.as_bytes()).is_ok() {
             let _ = file.persist(path);
         }
@@ -593,17 +595,24 @@ fn encoder_cache_across_processes() {
         .unwrap();
         assert!(probed);
     };
+    let full = encode::video_config(crop, &cfg, 30).unwrap();
+    let reuse_full = || {
+        assert_eq!(
+            select_cached(Auto, &devices, &full, |_| panic!("evicted full screen")).unwrap(),
+            devices[1]
+        );
+    };
+    reuse_full();
     miss(Nvenc, &video);
+    reuse_full();
     video.width += 2;
     miss(Nvenc, &video);
+    reuse_full();
     video.height += 2;
     miss(Nvenc, &video);
     assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), CACHE_ENTRIES);
-    assert_eq!(
-        select_cached(Auto, &devices, &region, |_| panic!("evicted region")).unwrap(),
-        devices[0]
-    );
-    miss(Auto, &encode::video_config(crop, &cfg, 30).unwrap());
+    reuse_full();
+    miss(Auto, &region);
     video.fps = 60.0;
     miss(Nvenc, &video);
     video.qp += 1;
