@@ -199,8 +199,11 @@ pub(super) fn select_at_rate(
     })
 }
 
-// The tray spawns a new --record process each time. Keep one entry per desktop,
-// not a process-local map or a permanent record of previously captured sizes.
+// The tray spawns a new --record process each time. Share a small session file
+// so full-screen and region probes can coexist without a permanent size history.
+const CACHE_ENTRIES: usize = 4;
+const ENTRY_BYTES: usize = 256;
+
 fn cache_path() -> Option<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
     let meta = dir.symlink_metadata().ok()?;
@@ -221,7 +224,7 @@ fn cache_path() -> Option<PathBuf> {
     Some(dir.join(format!("glint-encoder-{:016x}", session.finish())))
 }
 
-/// Forget the session's last successful probe after encoder startup or stream failure.
+/// Clear all session entries after encoder startup or stream failure.
 pub(super) fn invalidate() {
     if let Some(path) = cache_path() {
         let _ = fs::remove_file(path);
@@ -253,27 +256,43 @@ fn select_cached(
     );
     let entry = |route: Route| format!("{key} {route:?}\n");
     let mut saved = String::new();
-    if let Ok(file) = fs::OpenOptions::new().read(true)
+    let limit = CACHE_ENTRIES * ENTRY_BYTES;
+    let saved = if let Ok(file) = fs::OpenOptions::new().read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)
         && let Ok(meta) = file.metadata()
         && meta.is_file() && meta.mode() & 0o777 == 0o600 && meta.nlink() == 1
         // SAFETY: geteuid has no preconditions.
         && meta.uid() == unsafe { libc::geteuid() }
-        && file.take(256).read_to_string(&mut saved).is_ok()
-        && let Some(&route) = devices.iter().find(|&&route| saved == entry(route))
+        && file.take(limit as u64 + 1).read_to_string(&mut saved).is_ok()
+        && saved.len() <= limit && saved.ends_with('\n')
+        && saved.lines().count() <= CACHE_ENTRIES
+        && saved.split_inclusive('\n').all(|line| line.len() <= ENTRY_BYTES)
     {
+        saved.as_str()
+    } else {
+        ""
+    };
+    let entries = saved.split_inclusive('\n');
+    if let Some(&route) = devices.iter().find(|&&route| {
+        let candidate = entry(route);
+        entries.clone().any(|line| line == candidate)
+    }) {
         eprintln!("recording encoder: {route:?} (session cache)");
         return Ok(route);
     }
-    // Invalidate before probing, even if changed settings yield no usable device.
-    let _ = fs::remove_file(&path);
     let route = negotiate(preference, devices, probe)?;
-    if route != Route::Software
+    if route == Route::Software {
+        return Ok(route);
+    }
+    let mut updated = entry(route);
+    if updated.len() <= ENTRY_BYTES
         && let Some(dir) = path.parent()
         && let Ok(mut file) = tempfile::NamedTempFile::new_in(dir)
-        && file.write_all(entry(route).as_bytes()).is_ok()
     {
-        let _ = file.persist(path);
+        updated.extend(entries.take(CACHE_ENTRIES - 1));
+        if file.write_all(updated.as_bytes()).is_ok() {
+            let _ = file.persist(path);
+        }
     }
     Ok(route)
 }
@@ -497,7 +516,7 @@ fn encoder_cache_across_processes() {
     let Ok(step) = std::env::var("GLINT_TEST_ENCODER_CACHE") else {
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        for step in ["seed", "reuse", "private"] {
+        for step in ["seed", "region", "reuse", "private"] {
             if step == "private" {
                 fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
             }
@@ -543,9 +562,27 @@ fn encoder_cache_across_processes() {
         assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
         return;
     }
+    let mut region = encode::video_config(crop, &cfg, 30).unwrap();
+    region.width /= 2;
+    if step == "region" {
+        let route = select_cached(Auto, &devices, &region, |_| Ok(())).unwrap();
+        assert_eq!(route, devices[0]);
+        return;
+    }
+    let saved = fs::read(&path).unwrap();
+    let changed = &devices[1..];
+    let fallback = select_cached(Auto, changed, &video, |_| Err(Unsupported("busy"))).unwrap();
+    assert_eq!(fallback, Route::Software);
+    let cancelled = select_cached(Auto, changed, &video, |_| Err(Fatal("cancelled".into())));
+    assert_eq!(cancelled.unwrap_err(), "cancelled");
+    assert_eq!(fs::read(&path).unwrap(), saved);
     assert_eq!(
-        select_cached(Auto, &devices, &video, |_| panic!("re-probed")).unwrap(),
+        select_cached(Auto, &devices, &video, |_| panic!("re-probed full screen")).unwrap(),
         devices[1]
+    );
+    assert_eq!(
+        select_cached(Auto, &devices, &region, |_| panic!("re-probed region")).unwrap(),
+        devices[0]
     );
     let miss = |preference, video: &VideoConfig| {
         let mut probed = false;
@@ -559,6 +596,14 @@ fn encoder_cache_across_processes() {
     miss(Nvenc, &video);
     video.width += 2;
     miss(Nvenc, &video);
+    video.height += 2;
+    miss(Nvenc, &video);
+    assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), CACHE_ENTRIES);
+    assert_eq!(
+        select_cached(Auto, &devices, &region, |_| panic!("evicted region")).unwrap(),
+        devices[0]
+    );
+    miss(Auto, &encode::video_config(crop, &cfg, 30).unwrap());
     video.fps = 60.0;
     miss(Nvenc, &video);
     video.qp += 1;
@@ -568,6 +613,11 @@ fn encoder_cache_across_processes() {
     invalidate();
     assert!(!path.exists());
     miss(Nvenc, &video);
+    let mut oversized = fs::read(&path).unwrap();
+    oversized.resize(CACHE_ENTRIES * ENTRY_BYTES + 1, b'\n');
+    fs::write(&path, oversized).unwrap();
+    miss(Nvenc, &video);
+    assert!(path.metadata().unwrap().len() <= ENTRY_BYTES as u64);
     let target = path.with_extension("target");
     fs::rename(&path, &target).unwrap();
     std::os::unix::fs::symlink(&target, &path).unwrap();
