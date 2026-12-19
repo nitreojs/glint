@@ -4,6 +4,8 @@ use eframe::egui::Id;
 use glint_core::config::Config;
 #[cfg(not(target_os = "linux"))]
 use glint_core::config::{AfterTrim, CodecName, IndicatorInside, Keystrokes};
+#[cfg(target_os = "linux")]
+use glint_core::config::LinuxEncoder;
 #[cfg(windows)]
 use glint_core::config::ClickMode;
 #[cfg(not(target_os = "linux"))]
@@ -178,10 +180,25 @@ impl SettingsApp {
                 });
             }
         }
+        #[cfg(target_os = "linux")]
+        row(ui, look, "encoder", 7.0, |ui| {
+            let encoders = [
+                (LinuxEncoder::Software, "software"),
+                (LinuxEncoder::Auto, "auto"),
+                (LinuxEncoder::Nvenc, "nvenc"),
+                (LinuxEncoder::Vaapi, "va-api"),
+            ];
+            widgets::segmented(ui, look, &mut self.cfg.linux_encoder, &encoders, None);
+            let text = match self.cfg.linux_encoder {
+                LinuxEncoder::Software => "uses the cpu",
+                LinuxEncoder::Auto => "tries nvenc, va-api, then software",
+                LinuxEncoder::Nvenc => "prefers nvenc, then software",
+                LinuxEncoder::Vaapi => "prefers va-api, then software",
+            };
+            hint(ui, text, t3);
+        });
         let text = if self.cfg.draw_cursor { "shown in captures" } else { "hidden" };
         toggle_row(ui, look, "mouse cursor", &mut self.cfg.draw_cursor, text);
-        #[cfg(target_os = "linux")]
-        widgets::note_row(ui, look, "h.264 software encoding uses the cpu");
         #[cfg(not(target_os = "linux"))]
         toggle_row(ui, look, "when it stops", &mut self.cfg.open_trimmer, "open the trimmer");
         #[cfg(not(target_os = "linux"))]

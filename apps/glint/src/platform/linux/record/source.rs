@@ -227,7 +227,7 @@ fn check(error: *const c_char) -> Result<(), String> {
 }
 
 impl Source {
-    fn connected(&mut self) -> Result<(), String> {
+    pub(super) fn connected(&mut self) -> Result<(), String> {
         if block_on(poll_once(self.closed.next())).is_some() {
             Err("screencast session closed".into())
         } else {

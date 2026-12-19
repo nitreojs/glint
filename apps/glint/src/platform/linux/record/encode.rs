@@ -1,4 +1,4 @@
-use super::{Crop, Frame, audio};
+use super::{Crop, Frame, audio, hardware};
 #[path = "timeline.rs"]
 mod timeline;
 use glint_core::config::Config;
@@ -9,7 +9,7 @@ use glint_core::record::{
 use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
@@ -18,17 +18,46 @@ use std::time::{Duration, Instant};
 
 use glint_core::record::mix::HNS as SECOND;
 
+struct Setup {
+    crop: Crop,
+    size: (u32, u32),
+    video: VideoConfig,
+    channels: u8,
+}
+
+type Image = (Option<Arc<Frame>>, i64);
+
+struct Startup {
+    route: hardware::Route,
+    setup: Setup,
+    images: Vec<Image>,
+    mandatory: usize,
+    through: i64,
+    committed: Arc<AtomicBool>,
+}
+
+// Keep the receiver alive even on EPIPE: the timeline may concurrently advance
+// its sent cursor. Everything it accepted must precede new PCM on retry.
+struct AudioExit {
+    result: Result<(), String>,
+    prefix: Vec<Vec<u8>>,
+    remaining: mpsc::Receiver<Vec<u8>>,
+}
+
 // Only the writer can block on rawvideo. The owner retains the child so cancellation
 // can interrupt even a full pipe, without waiting behind queued frames.
 pub(super) struct Encoder {
     child: Child,
     worker: Option<JoinHandle<Result<(), String>>>,
-    queue: Option<SyncSender<(Option<Frame>, i64)>>,
-    pending: VecDeque<(Frame, i64, bool)>,
+    queue: Option<SyncSender<Image>>,
+    pending: VecDeque<(Arc<Frame>, i64, bool)>,
     path: PathBuf,
     timeline: timeline::Timeline,
     pcm: Option<SyncSender<Vec<u8>>>,
-    audio_worker: Option<JoinHandle<Result<(), String>>>,
+    audio_worker: Option<JoinHandle<AudioExit>>,
+    startup: Option<Startup>,
+    #[cfg(test)]
+    fallback: Arc<AtomicBool>,
     fixed_region: Option<(u32, u32)>,
     fps: i64,
     through: i64,
@@ -48,20 +77,58 @@ fn validate(frame: &Frame, fixed_region: Option<(u32, u32)>) -> Result<(), Strin
     Ok(())
 }
 
+pub(super) fn rate(config: &Config, source: u32) -> u32 {
+    match (config.fps, source) {
+        (0, 0) => 30,
+        (0, rate) | (rate, _) => rate,
+    }
+}
+
+pub(super) fn video_config(crop: Crop, config: &Config, fps: u32) -> Result<VideoConfig, String> {
+    if crop.width == 0 || crop.height == 0 || (crop.width | crop.height) & 1 != 0 {
+        return Err("invalid recording crop".into());
+    }
+    if fps > SECOND as u32 || config.quality > 51 {
+        return Err("invalid recording rate or quality".into());
+    }
+    Ok(VideoConfig {
+        codec: Codec::H264,
+        width: crop.width,
+        height: crop.height,
+        fps: fps.into(),
+        qp: config.quality,
+        effort: config.effort,
+        keyframe_secs: 2.0,
+        bitrate: None,
+    })
+}
+
 impl Encoder {
-    pub(super) fn check_running(&mut self) -> Result<(), String> {
-        if let Some(status) = self.child.try_wait().map_err(|e| e.to_string())? {
-            return Err(format!("ffmpeg stopped unexpectedly: {status}"));
-        }
-        Ok(())
+    #[cfg(test)]
+    pub(super) fn kill_child(&mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
     }
 
+    #[cfg(test)]
     pub(super) fn new(
         path: &Path,
         crop: Crop,
         first: Frame,
         config: &Config,
         selection: &audio::Selection,
+    ) -> Result<Self, String> {
+        let route = hardware::select_at_rate(crop, config, first.fps, || false)?;
+        Self::with_route(path, crop, first, config, selection, route)
+    }
+
+    pub(super) fn with_route(
+        path: &Path,
+        crop: Crop,
+        first: Frame,
+        config: &Config,
+        selection: &audio::Selection,
+        route: hardware::Route,
     ) -> Result<Self, String> {
         let size = (first.width, first.height);
         validate(&first, None)?;
@@ -70,31 +137,75 @@ impl Encoder {
         {
             return Err("invalid recording crop".into());
         }
-        let fps = match (config.fps, first.fps) {
-            (0, 0) => 30,
-            (0, rate) | (rate, _) => rate,
+        let fps = rate(config, first.fps);
+        let video = video_config(crop, config, fps)?;
+        let setup = Setup {
+            crop,
+            size,
+            video,
+            channels: 2 * u8::from(selection.system) + u8::from(selection.mic.is_some()),
         };
-        if fps > SECOND as u32 || config.quality > 51 {
-            return Err("invalid recording rate or quality".into());
-        }
-        let video = VideoConfig {
-            codec: Codec::H264,
-            width: crop.width,
-            height: crop.height,
+        #[cfg(test)]
+        let fallback = Arc::new(AtomicBool::new(false));
+        let (child, writer, startup) = match setup.spawn(path, route) {
+            Ok((child, writer)) => (
+                child,
+                writer,
+                (route != hardware::Route::Software).then(|| Startup {
+                    route,
+                    setup,
+                    images: Vec::new(),
+                    mandatory: 1,
+                    through: 0,
+                    committed: Arc::default(),
+                }),
+            ),
+            Err(error) if route != hardware::Route::Software => {
+                eprintln!("recording encoder: {route:?} failed ({error}), retrying software");
+                hardware::invalidate();
+                #[cfg(test)]
+                fallback.store(true, Ordering::Relaxed);
+                let (child, writer) = setup.spawn(path, hardware::Route::Software)?;
+                (child, writer, None)
+            }
+            Err(error) => return Err(error),
+        };
+        let mut encoder = Self {
+            child,
+            startup,
+            #[cfg(test)]
+            fallback,
+            worker: None,
+            queue: None,
+            pending: VecDeque::new(),
+            path: path.to_owned(),
+            timeline: timeline::Timeline::new(first.at, selection),
+            pcm: None,
+            audio_worker: None,
+            fixed_region: (crop != first.full()).then_some(size),
             fps: fps.into(),
-            qp: config.quality,
-            effort: config.effort,
-            keyframe_secs: 2.0,
-            bitrate: None,
+            through: 0,
+            latest_image: None,
+            progress: Arc::default(),
+            dropped: 0,
         };
+        encoder.writers(crop, size, writer, Vec::new(), Vec::new())?;
+        encoder.push(first)?;
+        Ok(encoder)
+    }
+}
+
+impl Setup {
+    fn spawn(
+        &self,
+        path: &Path,
+        route: hardware::Route,
+    ) -> Result<(Child, Option<std::io::PipeWriter>), String> {
+        let video = &self.video;
+        let channels = self.channels;
         // Recording owns this private placeholder through cancellation, publication and recovery.
-        let mut cmd = Command::new("ffmpeg");
+        let mut cmd = route.command();
         cmd.args([
-            "-nostdin",
-            "-v",
-            "error",
-            "-xerror",
-            "-y",
             "-f",
             "rawvideo",
             "-pixel_format",
@@ -106,7 +217,6 @@ impl Encoder {
             "-i",
             "pipe:0",
         ]);
-        let channels = 2 * u8::from(selection.system) + u8::from(selection.mic.is_some());
         let writer = if channels > 0 {
             // MP4 goes directly to the staging file. Use the otherwise idle fd 1
             // as a second anonymous input pipe; stderr remains diagnostic only.
@@ -151,7 +261,7 @@ impl Encoder {
                 "-profile:a",
                 "aac_low",
                 "-metadata:s:a:0",
-                if selection.system {
+                if channels >= 2 {
                     "handler_name=system sound"
                 } else {
                     "handler_name=microphone"
@@ -160,51 +270,71 @@ impl Encoder {
                 "default",
             ]);
         }
-        let child=cmd.args(["-vf", "scale=out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=limited", "-pix_fmt", "yuv420p",
-                "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-qp", &video.qp.to_string(),
-                "-bf", "0", "-g", &(video.keyframe_secs * video.fps).to_string(), "-f", "mp4"])
-            .arg(path).stdin(Stdio::piped()).spawn().map_err(|e| format!("starting ffmpeg: {e}"))?;
-        drop(cmd);
+        route.output(&mut cmd, video);
+        let child = cmd
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("starting ffmpeg: {e}"))?;
+        Ok((child, writer))
+    }
+}
+
+impl Encoder {
+    fn writers(
+        &mut self,
+        crop: Crop,
+        size: (u32, u32),
+        writer: Option<std::io::PipeWriter>,
+        images: Vec<Image>,
+        pcm: Vec<Vec<u8>>,
+    ) -> Result<(), String> {
         let (tx, rx) = mpsc::sync_channel(3);
-        let progress = Arc::new(AtomicBool::new(false));
-        let mut encoder = Self {
-            child,
-            worker: None,
-            queue: Some(tx),
-            pending: VecDeque::new(),
-            path: path.to_owned(),
-            timeline: timeline::Timeline::new(first.at, selection),
-            pcm: None,
-            audio_worker: None,
-            fixed_region: (crop != first.full()).then_some(size),
-            fps: fps.into(),
-            through: 0,
-            latest_image: None,
-            progress: progress.clone(),
-            dropped: 0,
-        };
+        self.queue = Some(tx);
+        let progress = self.progress.clone();
+        let fps = self.fps;
         if let Some(mut writer) = writer {
             let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(32);
-            encoder.pcm = Some(tx);
+            self.pcm = Some(tx);
             let progress = progress.clone();
-            encoder.audio_worker = Some(
+            let committed = self.startup.as_ref().map(|s| s.committed.clone());
+            self.audio_worker = Some(
                 thread::Builder::new()
                     .name("record-audio".into())
                     .spawn(move || {
-                        for block in rx {
-                            writer
+                        let mut prefix = Vec::new();
+                        let mut result = Ok(());
+                        for block in pcm.into_iter().chain(&rx) {
+                            result = writer
                                 .write_all(&block)
-                                .map_err(|e| format!("writing audio to ffmpeg: {e}"))?;
+                                .map_err(|e| format!("writing audio to ffmpeg: {e}"));
+                            if committed
+                                .as_ref()
+                                .is_some_and(|c| !c.load(Ordering::Relaxed))
+                            {
+                                prefix.push(block);
+                                if prefix.len() >= 1024 {
+                                    result = Err("ffmpeg audio startup backlog".into());
+                                }
+                            } else {
+                                prefix.clear();
+                            }
+                            if result.is_err() {
+                                break;
+                            }
                             progress.store(true, Ordering::Relaxed);
                         }
-                        Ok(())
+                        AudioExit {
+                            result,
+                            prefix,
+                            remaining: rx,
+                        }
                     })
                     .map_err(|e| format!("starting audio writer: {e}"))?,
             );
         }
-        let input = encoder.child.stdin.take().ok_or("missing ffmpeg pipe")?;
-        encoder.worker = Some(
+        let input = self.child.stdin.take().ok_or("missing ffmpeg pipe")?;
+        self.worker = Some(
             thread::Builder::new()
                 .name("record-video".into())
                 .spawn(move || {
@@ -213,19 +343,19 @@ impl Encoder {
                         crop,
                         size,
                         pixels: Vec::new(),
-                        fps: fps.into(),
+                        full: None,
+                        fps,
                         written: 0,
                         progress,
                     };
-                    for (frame, time) in rx {
-                        output.video(frame, time, SECOND / i64::from(fps))?;
+                    for (frame, time) in images.into_iter().chain(rx) {
+                        output.video(frame, time, SECOND / fps)?;
                     }
                     output.finish()
                 })
                 .map_err(|e| format!("starting video writer: {e}"))?,
         );
-        encoder.push(first)?;
-        Ok(encoder)
+        Ok(())
     }
 
     pub(super) fn push(&mut self, frame: Frame) -> Result<(), String> {
@@ -278,6 +408,73 @@ impl Encoder {
         }
     }
 
+    pub(super) fn check_running(&mut self) -> Result<(), String> {
+        if self.startup.is_some()
+            && self.path.metadata().map_err(|e| e.to_string())?.len() > 0
+            && let Some(startup) = self.startup.take()
+        {
+            startup.committed.store(true, Ordering::Relaxed);
+        }
+        if let Some(status) = self.child.try_wait().map_err(|e| e.to_string())? {
+            return self.retry(format!("ffmpeg stopped unexpectedly: {status}"));
+        }
+        if self.worker.as_ref().is_some_and(JoinHandle::is_finished)
+            || (self.pcm.is_some()
+                && self
+                    .audio_worker
+                    .as_ref()
+                    .is_some_and(JoinHandle::is_finished))
+        {
+            return self.retry("ffmpeg writer stopped unexpectedly".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn fallback_flag(&self) -> Arc<AtomicBool> {
+        self.fallback.clone()
+    }
+
+    fn retry(&mut self, error: String) -> Result<(), String> {
+        let Some(mut startup) = self.startup.take() else {
+            return Err(error);
+        };
+        self.queue.take();
+        self.pcm.take();
+        let _ = self.child.kill();
+        self.child.wait().map_err(|e| e.to_string())?;
+        // Check *after* reaping: even an EPIPE can race the first MP4 write.
+        if self.path.metadata().map_err(|e| e.to_string())?.len() != 0 {
+            return Err(error);
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join().map_err(|_| "video writer panicked")?;
+        }
+        let mut pcm = Vec::new();
+        if let Some(worker) = self.audio_worker.take() {
+            let exit = worker.join().map_err(|_| "audio writer panicked")?;
+            pcm = exit.prefix;
+            pcm.extend(exit.remaining);
+        }
+        hardware::invalidate();
+        #[cfg(test)]
+        self.fallback.store(true, Ordering::Relaxed);
+        eprintln!(
+            "recording encoder: {:?} failed ({error}), retrying software",
+            startup.route
+        );
+        let (child, writer) = startup.setup.spawn(&self.path, hardware::Route::Software)?;
+        self.child = child;
+        startup.images.push((None, startup.through));
+        self.writers(
+            startup.setup.crop,
+            startup.setup.size,
+            writer,
+            startup.images,
+            pcm,
+        )
+    }
+
     fn enqueue(&mut self, time: i64, frame: Option<Frame>, resume: bool) -> Result<(), String> {
         self.check_running()?;
         if let Some(tx) = &self.pcm {
@@ -285,7 +482,6 @@ impl Encoder {
         }
         // FFmpeg may be waiting for audio. Never block its producer or let a
         // later video tick extend the pre-pause image past the resume boundary.
-        let queue = self.queue.as_ref().ok_or("video writer closed")?;
         let tick = frame.is_none();
         if let Some(frame) = frame
             && (resume || self.latest_image.is_none_or(|last| frame.at > last))
@@ -296,18 +492,34 @@ impl Encoder {
                 self.dropped += 1;
             }
             self.latest_image = Some(frame.at);
-            self.pending.push_back((frame, time, resume));
+            self.pending.push_back((Arc::new(frame), time, resume));
         }
         while let Some((pending, at, boundary)) = self.pending.pop_front() {
-            match queue.try_send((Some(pending), at)) {
+            let queue = self.queue.as_ref().ok_or("video writer closed")?;
+            match queue.try_send((Some(pending.clone()), at)) {
                 Ok(()) => {
+                    if let Some(s) = &mut self.startup {
+                        // Bound startup memory like pending damage: preserve the first
+                        // frame and each resume, then coalesce ordinary updates.
+                        if !boundary && s.images.len() >= s.mandatory + 2 {
+                            s.images.pop();
+                        }
+                        s.through = s.through.max(at);
+                        s.images.push((Some(pending), s.through));
+                        if boundary {
+                            s.mandatory = s.images.len();
+                        }
+                    }
                     self.through = self.through.max(slot(at, self.fps));
                 }
                 Err(TrySendError::Full((Some(pending), _))) => {
                     self.pending.push_front((pending, at, boundary));
                     return Ok(());
                 }
-                Err(_) => return Err("ffmpeg video writer failed".into()),
+                Err(_) => {
+                    self.pending.push_front((pending, at, boundary));
+                    self.retry("ffmpeg video writer failed".into())?;
+                }
             }
         }
         // An idle tick can overtake damage. RawVideo only repeats forward, so a
@@ -316,15 +528,34 @@ impl Encoder {
         if !tick || end <= self.through {
             return Ok(());
         }
+        let queue = self.queue.as_ref().ok_or("video writer closed")?;
         match queue.try_send((None, time)) {
-            Ok(()) => self.through = end,
+            Ok(()) => {
+                self.through = end;
+                if let Some(s) = &mut self.startup {
+                    s.through = time;
+                }
+            }
             Err(TrySendError::Full(_)) => (),
-            Err(TrySendError::Disconnected(_)) => return Err("ffmpeg video writer failed".into()),
+            Err(TrySendError::Disconnected(_)) => {
+                self.retry("ffmpeg video writer failed".into())?;
+                return self.enqueue(time, None, false);
+            }
         }
         Ok(())
     }
 
     pub(super) fn finish(mut self, now: Instant) -> Result<u64, String> {
+        match self.drain(now) {
+            Err(error) if self.startup.is_some() => {
+                self.retry(error)?;
+                self.drain(now)
+            }
+            result => result,
+        }
+    }
+
+    fn drain(&mut self, now: Instant) -> Result<u64, String> {
         let mut last_progress = Instant::now();
         let mut bytes = 0;
         let elapsed = self.timeline.elapsed(now);
@@ -345,6 +576,11 @@ impl Encoder {
                 break status;
             }
             let size = self.path.metadata().map_err(|e| e.to_string())?.len();
+            if size > 0
+                && let Some(startup) = self.startup.take()
+            {
+                startup.committed.store(true, Ordering::Relaxed);
+            }
             if stalled(
                 &mut last_progress,
                 Instant::now(),
@@ -355,20 +591,20 @@ impl Encoder {
             bytes = size;
             thread::sleep(Duration::from_millis(5));
         };
+        if !status.success() || self.queue.is_some() || self.pcm.is_some() {
+            return Err(format!("ffmpeg failed or stopped early: {status}"));
+        }
+        if self.path.metadata().map_err(|e| e.to_string())?.len() == 0 {
+            return Err("empty recording".into());
+        }
         if let Some(worker) = self.audio_worker.take() {
-            worker.join().map_err(|_| "audio writer panicked")??;
+            worker.join().map_err(|_| "audio writer panicked")?.result?;
         }
         self.worker
             .take()
             .ok_or("missing video writer")?
             .join()
             .map_err(|_| "video writer panicked")??;
-        if !status.success() {
-            return Err(format!("ffmpeg failed: {status}"));
-        }
-        if self.path.metadata().map_err(|e| e.to_string())?.len() == 0 {
-            return Err("empty recording".into());
-        }
         if self.dropped != 0 {
             eprintln!("recording dropped {} frames", self.dropped);
         }
@@ -407,6 +643,7 @@ struct RawVideo {
     crop: Crop,
     size: (u32, u32),
     pixels: Vec<u8>,
+    full: Option<Arc<Frame>>,
     fps: i64,
     written: i64,
     progress: Arc<AtomicBool>,
@@ -416,7 +653,7 @@ impl RawVideo {
     fn repeat_until(&mut self, end: i64) -> Result<(), String> {
         while self.written < end {
             self.input
-                .write_all(&self.pixels)
+                .write_all(self.full.as_ref().map_or(&self.pixels, |frame| &frame.bgra))
                 .map_err(|e| format!("writing to ffmpeg: {e}"))?;
             self.written += 1;
             self.progress.store(true, Ordering::Relaxed);
@@ -426,14 +663,15 @@ impl RawVideo {
 }
 
 impl Output for RawVideo {
-    type Frame = Option<Frame>;
+    type Frame = Option<Arc<Frame>>;
 
-    fn video(&mut self, frame: Option<Frame>, time: i64, _: i64) -> Result<(), String> {
+    fn video(&mut self, frame: Option<Arc<Frame>>, time: i64, _: i64) -> Result<(), String> {
         self.repeat_until(slot(time, self.fps))?;
         if let Some(frame) = frame {
             let c = self.crop;
+            self.full = None;
             if c.width == frame.width && c.height == frame.height {
-                self.pixels = frame.bgra;
+                self.full = Some(frame);
             } else if (frame.width, frame.height) != self.size {
                 let (w, h) = (c.width as usize, c.height as usize);
                 let (sw, sh) = (frame.width as usize, frame.height as usize);
@@ -484,6 +722,7 @@ mod tests {
     use super::*;
     use crate::output::staged::create_staged_file;
     use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
 
     const REGION: Crop = Crop {
         x: 8,
@@ -504,6 +743,125 @@ mod tests {
             fps: 60,
             at,
         }
+    }
+
+    #[test]
+    fn hardware_startup_failure_replays_video_and_pcm_at_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("retry.mp4");
+        create_staged_file(path.clone()).unwrap();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut encoder = Encoder::with_route(
+            &path,
+            REGION,
+            image(start, [0, 0, 255, 255]),
+            &Config::default(),
+            &audio::Selection {
+                system: true,
+                mic: None,
+            },
+            hardware::Route::Nvenc(u32::MAX),
+        )
+        .unwrap();
+        encoder
+            .audio(audio::Packet {
+                system: true,
+                at: start,
+                samples: vec![0.5; 9600],
+            })
+            .unwrap();
+        encoder.pause(at(100)).unwrap();
+        encoder.resume(image(at(300), [255, 0, 0, 255])).unwrap();
+        let fallback = encoder.fallback_flag();
+        assert_eq!(encoder.finish(at(400)).unwrap(), 200);
+        assert!(fallback.load(Ordering::Relaxed));
+        let decode = |args: &[&str]| {
+            let result = Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&path)
+                .args(args)
+                .arg("pipe:1")
+                .output()
+                .unwrap();
+            assert!(result.status.success());
+            result.stdout
+        };
+        let video = decode(&["-pix_fmt", "rgb24", "-f", "rawvideo"]);
+        assert_eq!(video.len(), 12 * 32 * 24 * 3);
+        for (i, frame) in video.chunks_exact(32 * 24 * 3).enumerate() {
+            assert!(frame[if i < 6 { 0 } else { 2 }] > 220);
+        }
+        let pcm = decode(&["-f", "s16le"]);
+        assert!(
+            pcm[..9600]
+                .chunks_exact(2)
+                .any(|s| i16::from_le_bytes([s[0], s[1]]) > 8000)
+        );
+    }
+
+    #[test]
+    fn polling_retries_failed_hardware_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("retry.mp4");
+        create_staged_file(path.clone()).unwrap();
+        let start = Instant::now();
+        let mut encoder = Encoder::with_route(
+            &path,
+            REGION,
+            image(start, [255; 4]),
+            &Config::default(),
+            &Default::default(),
+            hardware::Route::Vaapi(u32::MAX),
+        )
+        .unwrap();
+        let fallback = encoder.fallback_flag();
+        if !fallback.load(Ordering::Relaxed) {
+            encoder.kill_child();
+            encoder.check_running().unwrap();
+        }
+        assert!(fallback.load(Ordering::Relaxed));
+        encoder.kill_child();
+        assert!(encoder.check_running().is_err());
+        assert!(encoder.finish(start).is_err());
+    }
+
+    #[test]
+    fn output_before_next_poll_forbids_finish_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("started.mp4");
+        let mut staged = create_staged_file(path.clone()).unwrap();
+        let start = Instant::now();
+        let cfg = Config::default();
+        let mut encoder = Encoder::with_route(
+            &path,
+            REGION,
+            image(start, [255; 4]),
+            &cfg,
+            &Default::default(),
+            hardware::Route::Software,
+        )
+        .unwrap();
+        // Model a hardware child that wrote its header and exited between polls.
+        encoder.startup = Some(Startup {
+            route: hardware::Route::Nvenc(0),
+            setup: Setup {
+                crop: REGION,
+                size: (48, 32),
+                video: video_config(REGION, &cfg, 60).unwrap(),
+                channels: 0,
+            },
+            images: Vec::new(),
+            mandatory: 1,
+            through: 0,
+            committed: Arc::default(),
+        });
+        let fallback = encoder.fallback_flag();
+        encoder.kill_child();
+        staged.write_all(b"header").unwrap();
+        assert!(encoder.finish(start).is_err());
+        assert!(!fallback.load(Ordering::Relaxed));
+        assert_eq!(std::fs::read(path).unwrap(), b"header");
     }
 
     #[test]

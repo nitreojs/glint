@@ -412,6 +412,56 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn linux_recording_encoder_preference_is_editable_and_resettable() {
+        use egui::accesskit::{Role, Toggled};
+
+        let mut h = Harness::new();
+        h.ctx.enable_accesskit();
+        h.app.pages.cfg.output_dir = "/keep/unrelated/folder".into();
+        h.app.go(Section::Recording);
+        h.settle();
+        assert_eq!(h.app.pages.resettable(Section::Recording), Some(false));
+
+        widgets::ROWS.with_borrow_mut(Vec::clear);
+        h.frame(Vec::new(), "");
+        let rows: Vec<_> = widgets::ROWS.take().into_iter().map(|(label, ..)| label).collect();
+        assert_eq!(rows, ["frame rate", "quality", "encoder", "mouse cursor"]);
+
+        let choices = ["software", "auto", "nvenc", "va-api"];
+        for choice in choices {
+            assert!(find(&h.tree, Role::RadioButton, choice).is_some(), "missing {choice}");
+        }
+        assert_eq!(find(&h.tree, Role::RadioButton, "software").unwrap().toggled(), Some(Toggled::True));
+        assert_eq!(find(&h.tree, Role::RadioButton, "auto").unwrap().toggled(), Some(Toggled::False));
+
+        for (choice, hint) in [
+            ("auto", "tries nvenc, va-api, then software"),
+            ("nvenc", "prefers nvenc, then software"),
+            ("va-api", "prefers va-api, then software"),
+            ("software", "uses the cpu"),
+        ] {
+            let bounds = find(&h.tree, Role::RadioButton, choice).unwrap().bounds().unwrap();
+            h.click(pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32));
+            assert_eq!(find(&h.tree, Role::RadioButton, choice).unwrap().toggled(), Some(Toggled::True), "{choice}");
+            assert!(find(&h.tree, Role::Label, hint).is_some(), "{choice}: {hint}");
+            assert_eq!(Section::Recording.changes(&h.app.pages.cfg, &h.app.pages.saved), usize::from(choice != "software"));
+            assert_eq!(h.app.pages.resettable(Section::Recording), Some(choice != "software"));
+        }
+        assert_eq!(h.app.pages.cfg.output_dir, "/keep/unrelated/folder");
+
+        let bounds = find(&h.tree, Role::RadioButton, "va-api").unwrap().bounds().unwrap();
+        h.click(pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32));
+        assert_eq!(Section::Recording.changes(&h.app.pages.cfg, &h.app.pages.saved), 1);
+        h.app.pages.reset(Section::Recording);
+        h.settle();
+        assert_eq!(find(&h.tree, Role::RadioButton, "software").unwrap().toggled(), Some(Toggled::True));
+        assert_eq!(Section::Recording.changes(&h.app.pages.cfg, &h.app.pages.saved), 0);
+        assert_eq!(h.app.pages.resettable(Section::Recording), Some(false));
+        assert_eq!(h.app.pages.cfg.output_dir, "/keep/unrelated/folder");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn linux_audio_settings_save_the_selected_mic_and_reset_only_audio() {
         const CHILD: &str = "GLINT_SETTINGS_AUDIO_ACCEPTANCE_CHILD";
         if std::env::var_os(CHILD).is_none() {
@@ -542,7 +592,7 @@ mod tests {
         widgets::ROWS.with_borrow_mut(Vec::clear);
         h.frame(Vec::new(), "");
         let rows: Vec<_> = widgets::ROWS.take().into_iter().map(|(label, ..)| label).collect();
-        assert_eq!(rows, ["frame rate", "quality", "mouse cursor"]);
+        assert_eq!(rows, ["frame rate", "quality", "encoder", "mouse cursor"]);
         assert!(find(&h.tree, Role::Label, "60 fps output, repeats frames when capture is slower").is_some());
         assert!(find(&h.tree, Role::Label, "very sharp, larger files, more cpu load").is_some());
         Section::Recording.reset(&mut h.app.pages.cfg);

@@ -69,9 +69,30 @@ run `./target/release/glint` to add glint to your status notifier tray. click th
 
 choose `record` or run `glint --record` without the tray. you need a desktop screencast portal, pipewire, a private `XDG_RUNTIME_DIR` and `ffmpeg` with `libx264` on your path. choose one window or monitor in the portal. for a monitor, press `enter` for the whole screen or drag over a region. `esc` or right-click cancels the picker. the elapsed-time indicator may appear in a monitor recording.
 
+in settings → recording, choose an encoder. `software` (the default) uses `libx264` without testing the gpu. `auto` tries nvenc, then va-api, then software. `nvenc` and `vaapi` try only that hardware family before falling back to software. hardware needs `ffprobe`, a compatible ffmpeg encoder, driver and device access.
+
+before recording starts, allow up to 5 seconds per device for a test encode and decode. this wait isn't part of the recording. if a check fails, even because temporary storage is unavailable, glint tries the next option without changing your preference, picture size or frame rate. cancelling stops the checks. if hardware startup fails before any output is written, glint retries once with software. once output exists, an encoder failure stops the recording rather than switching encoders mid-file.
+
+glint remembers the last successful hardware choice in a private file under `XDG_RUNTIME_DIR` for this desktop session. later recordings skip the check when the encoder preference, quality, effort, picture size, frame rate and available devices match. glint doesn't remember software fallback, so a temporary failure won't rule out hardware next time.
+
 in settings → audio, turn on system sound or microphone (both off by default). glint uses the default output monitor and your selected or default microphone through pipewire, separately from the screen portal. requested devices must be available. if one disconnects, recording ends instead of switching devices. enable ffmpeg's aac encoder for audio. the h.264 mp4 keeps separate 48 khz tracks: system sound (stereo), then microphone (mono). linux ignores custom track names and grouping.
 
 use pause or resume in the indicator or tray, or run `glint --pause-recording` to toggle. elapsed time stays frozen until a fresh frame arrives. click stop or run `glint --stop-recording` from another terminal to save in your output folder, even while paused. stopping before recording starts cancels. quitting the tray leaves the recorder running. if stop times out, saving can continue: use the printed `glint --stop-recording <session-id>` command to check that recording without stopping a newer one. only the most recent result is kept.
+
+#### benchmark linux recording
+
+from the checkout root, run the quick check or the full release matrix. the ignored test needs `ffmpeg`, `ffprobe`, `timeout` and readable process statistics in `/proc`. it records a synthetic moving grid, text, color bars and frame counter to temporary mp4s, never your desktop or audio.
+
+```sh
+GLINT_BENCH_SMOKE=1 cargo test --locked -p glint --lib encoder_matrix -- --ignored --nocapture --test-threads=1
+cargo test --release --locked -p glint --lib encoder_matrix -- --ignored --nocapture --test-threads=1
+```
+
+the quick check runs 640x360 at 30 fps (1 second warmup, one 3-second trial). the full run tests software, nvenc and va-api at 1920x1080, 3840x2160 and 5120x2160, each at 30 and 60 fps, quality 22, effort 50. each available combination gets a 5-second warmup and three paced 30-second trials. allow at least 95 seconds per combination plus probing, decoding and finalization. hardware falling back to software is marked `skipped`.
+
+output starts with the revision, build, ffmpeg and available adapter/driver details. each settings block shows the requested and actual route, then `key=value` results per run. decoding checks frame numbers, colors, timestamps, keyframe spacing, seeking and duration. `unique_fps` counts distinct source frames per video second. each missing source frame (`drops`) must be replaced by a repeat (`duplicates`). `cpu_pct` counts the test and encoder together (100 per core), `peak_rss_kib` is their sampled combined peak, `bytes` is the mp4 size and `finalize_ms` measures stopping through file close.
+
+`p95_ms` estimates the 95th percentile from scheduled frame time to observed ffmpeg input consumption, not gpu completion. `lag_frames` compares median backlog in the second and last quarters. both sample ffmpeg's process read bytes once per frame, so other reads can skew the estimate. the summary excludes warmup and reports `median_unique_fps` and `realtime=true` only if every trial misses under 1% of frames, shows no backlog growth and finishes feeding within one frame of schedule.
 
 ### take screenshots on linux
 
