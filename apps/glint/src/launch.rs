@@ -2,7 +2,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 #[cfg(not(target_os = "linux"))]
-use glint_ui::launch::{DIAGNOSTICS_ARG, GALLERY_ARG};
+use glint_ui::launch::DIAGNOSTICS_ARG;
+use glint_ui::launch::GALLERY_ARG;
 
 pub const SETTINGS_ARG: &str = "--settings";
 pub const SETTINGS_TITLE: &str = "glint settings";
@@ -51,6 +52,13 @@ impl Launch {
         }
         #[cfg(target_os = "linux")]
         match args.as_slice() {
+            [arg] if arg == GALLERY_ARG => Self::Gallery(None),
+            [flag, path] if flag == GALLERY_ARG && !path.as_encoded_bytes().starts_with(b"-") => {
+                Self::Gallery(Some(PathBuf::from(path)))
+            }
+            [flag, _, extra, ..] | [flag, extra] if flag == GALLERY_ARG => {
+                Self::Invalid(format!("unexpected argument: {}", extra.to_string_lossy()))
+            }
             [arg] if arg == SCREENSHOT_ARG => Self::Screenshot,
             [arg] if arg == RECORD_ARG => Self::Record,
             [arg] if arg == PAUSE_RECORDING_ARG => Self::PauseRecording,
@@ -112,6 +120,47 @@ mod tests {
         assert!(matches!(
             Launch::from_args([OsString::from("--settings")]),
             Launch::Settings
+        ));
+    }
+
+    #[test]
+    fn gallery_dispatch_preserves_the_optional_native_path() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let native = std::ffi::OsStr::from_bytes(b"captures/\xff.png");
+        for path in [None, Some(native), Some("my shot.png".as_ref())] {
+            let args = [OsString::from("--gallery")]
+                .into_iter()
+                .chain(path.map(OsString::from));
+            let Launch::Gallery(select) = Launch::from_args(args) else {
+                panic!("expected gallery for {path:?}");
+            };
+            assert_eq!(select.as_deref(), path.map(std::path::Path::new));
+        }
+    }
+
+    #[test]
+    fn gallery_rejects_mixed_flags_and_extra_arguments() {
+        for args in [
+            &["--gallery", "--settings"][..],
+            &["--record", "--gallery"],
+            &["--gallery", "--diagnostics"],
+            &["--gallery", "-x"],
+            &["--gallery", "one.png", "two.png"],
+            &["--gallery", "one.png", "--record"],
+        ] {
+            assert!(
+                matches!(Launch::from_args(args.iter().map(OsString::from)), Launch::Invalid(_)),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn diagnostics_is_still_unsupported() {
+        assert!(matches!(
+            Launch::from_args([OsString::from("--diagnostics")]),
+            Launch::Invalid(error) if error == "unsupported argument: --diagnostics"
         ));
     }
 

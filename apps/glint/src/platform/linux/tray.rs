@@ -18,6 +18,7 @@ const EVENT_POLL: Duration = Duration::from_millis(100);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChildAction {
     Screenshot,
+    Gallery,
     Settings,
     Record,
 }
@@ -26,6 +27,7 @@ impl ChildAction {
     fn argument(self) -> &'static str {
         match self {
             Self::Screenshot => "--screenshot",
+            Self::Gallery => glint_ui::launch::GALLERY_ARG,
             Self::Settings => "--settings",
             Self::Record => "--record",
         }
@@ -34,6 +36,7 @@ impl ChildAction {
     fn label(self) -> &'static str {
         match self {
             Self::Screenshot => "screenshot",
+            Self::Gallery => "gallery",
             Self::Settings => "settings",
             Self::Record => "record",
         }
@@ -154,7 +157,7 @@ impl ksni::Tray for LinuxTray {
             copy_text: false,
             scroll: false,
             trim: None,
-            gallery: false,
+            gallery: true,
             recent: false,
             update: false,
         };
@@ -195,6 +198,7 @@ impl ksni::Tray for LinuxTray {
                     }
                 }
                 Region => Event::Launch(ChildAction::Screenshot),
+                Gallery => Event::Launch(ChildAction::Gallery),
                 Settings => Event::Launch(ChildAction::Settings),
                 Quit => Event::Quit,
                 Separator => {
@@ -514,7 +518,15 @@ mod tests {
             .collect();
         assert_eq!(
             labels,
-            ["record region", "screenshot", "|", "settings", "|", "quit"]
+            [
+                "record region",
+                "screenshot",
+                "|",
+                "gallery",
+                "settings",
+                "|",
+                "quit"
+            ]
         );
         for (phase, expected) in [
             (Phase::Selecting, "screenshot"),
@@ -535,6 +547,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn gallery_launches_a_child_during_recording() {
+        use ksni::Tray;
+        let (events, rx) = mpsc::channel();
+        let mut tray = LinuxTray {
+            events,
+            status: None,
+            recording: Some(("owner".into(), Phase::Recording)),
+            stopping: None,
+        };
+        let gallery = tray
+            .menu()
+            .into_iter()
+            .find_map(|item| match item {
+                MenuItem::Standard(item) if item.label == "gallery" => Some(item),
+                _ => None,
+            })
+            .expect("gallery menu item");
+        assert!(gallery.enabled);
+        (gallery.activate)(&mut tray);
+        let Event::Launch(action) = rx.try_recv().unwrap() else {
+            panic!("expected a child launch");
+        };
+        assert_eq!(action.argument(), "--gallery");
     }
 
     #[test]

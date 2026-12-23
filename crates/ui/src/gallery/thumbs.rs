@@ -11,6 +11,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::sync::OnceLock;
 
 use eframe::egui::{self, ColorImage};
+#[cfg(not(target_os = "linux"))]
 use glint_core::clip::math::SECOND;
 use glint_core::gallery::Kind;
 use glint_core::gallery::thumb::{self, Meta};
@@ -23,6 +24,7 @@ use glint_media::image::{ImageFormat, encode};
 use super::decode::{Decoder, Pixels};
 #[cfg(all(test, windows))]
 use super::decode::Decoder as Wic;
+#[cfg(not(target_os = "linux"))]
 use super::play;
 
 /// A thumbnail's shorter side and the most its longer side gets, in pixels.
@@ -40,12 +42,13 @@ pub(super) struct Job {
 
 pub(super) enum Done {
     /// `image` is `None` when it couldn't be read.
-    Thumb { id: u64, image: Option<ColorImage>, meta: Meta },
-    Full { id: u64, image: Option<ColorImage> },
+    Thumb { id: u64, key: u64, image: Option<ColorImage>, meta: Meta },
+    Full { id: u64, key: u64, image: Option<ColorImage> },
 }
 
 struct Full {
     id: u64,
+    key: u64,
     path: PathBuf,
     /// The box it's shown in, in pixels.
     size: (u32, u32),
@@ -72,7 +75,28 @@ pub(super) fn cache_dir(app: &str) -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     #[cfg(target_os = "macos")]
     let base = std::env::home_dir().map(|home| home.join("Library/Caches")).unwrap_or_else(std::env::temp_dir);
+    #[cfg(target_os = "linux")]
+    let base = linux_cache_base(std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from), std::env::home_dir(), std::env::temp_dir());
     base.join(app).join("thumbs")
+}
+
+#[cfg(target_os = "linux")]
+fn linux_cache_base(xdg: Option<PathBuf>, home: Option<PathBuf>, temp: PathBuf) -> PathBuf {
+    xdg.filter(|path| path.is_absolute())
+        .or_else(|| home.filter(|path| path.is_absolute()).map(|home| home.join(".cache")))
+        .unwrap_or_else(|| if temp.is_absolute() { temp } else { PathBuf::from("/tmp") })
+}
+
+#[test]
+fn replacement_at_same_path_is_queued_while_old_version_decodes() {
+    let mut pool = Pool { shared: Arc::default(), rx: mpsc::channel().1, asked: Vec::new() };
+    let job = Job { id: 1, key: 2, path: "shot.png".into(), kind: Kind::Shot };
+    pool.want(vec![job.clone()]);
+    let _old = next(&pool.shared).unwrap();
+    pool.want(vec![Job { key: 3, ..job }]);
+    let q = pool.shared.0.lock().unwrap();
+    assert_eq!(q.wanted.front().map(|j| j.key), Some(3));
+    assert!(q.busy.contains(&2));
 }
 
 impl Pool {
@@ -94,11 +118,11 @@ impl Pool {
 
     /// What's missing in view, nearest first; whatever was asked before and isn't started is dropped.
     pub fn want(&mut self, jobs: Vec<Job>) {
-        let ids: Vec<u64> = jobs.iter().map(|j| j.id).collect();
-        if ids == self.asked {
+        let keys: Vec<u64> = jobs.iter().map(|j| j.key).collect();
+        if keys == self.asked {
             return;
         }
-        self.asked = ids;
+        self.asked = keys;
         let (lock, cv) = &*self.shared;
         if let Ok(mut q) = lock.lock() {
             q.wanted = jobs.into();
@@ -107,10 +131,10 @@ impl Pool {
     }
 
     /// A picture at `size` pixels for the preview, before any thumbnail.
-    pub fn full(&self, id: u64, path: PathBuf, size: (u32, u32)) {
+    pub fn full(&self, id: u64, key: u64, path: PathBuf, size: (u32, u32)) {
         let (lock, cv) = &*self.shared;
         if let Ok(mut q) = lock.lock() {
-            q.full = Some(Full { id, path, size });
+            q.full = Some(Full { id, key, path, size });
             cv.notify_one();
         }
     }
@@ -147,7 +171,7 @@ fn next(shared: &(Mutex<Queue>, Condvar)) -> Option<Task> {
             return Some(Task::Full(f));
         }
         while let Some(j) = q.wanted.pop_front() {
-            if q.busy.insert(j.id) {
+            if q.busy.insert(j.key) {
                 return Some(Task::Thumb(j));
             }
         }
@@ -155,9 +179,9 @@ fn next(shared: &(Mutex<Queue>, Condvar)) -> Option<Task> {
     }
 }
 
-fn finished(shared: &(Mutex<Queue>, Condvar), id: u64) {
+fn finished(shared: &(Mutex<Queue>, Condvar), key: u64) {
     if let Ok(mut q) = shared.0.lock() {
-        q.busy.remove(&id);
+        q.busy.remove(&key);
     }
 }
 
@@ -176,16 +200,16 @@ fn work(shared: &(Mutex<Queue>, Condvar), dir: &Path, tx: &Sender<Done>, ctx: &e
                 if let Err(e) = &image {
                     log(&format!("gallery: {e}"));
                 }
-                Done::Full { id: f.id, image: image.ok() }
+                Done::Full { id: f.id, key: f.key, image: image.ok() }
             }
             Task::Thumb(job) => {
-                let made = cached(&decoder, dir, job.key).map(Ok).unwrap_or_else(|| make(&decoder, dir, &job));
-                finished(shared, job.id);
+                let made = make(&decoder, dir, &job);
+                finished(shared, job.key);
                 match made {
-                    Ok((pixels, meta)) => Done::Thumb { id: job.id, image: Some(pixels.image()), meta },
+                    Ok((pixels, meta)) => Done::Thumb { id: job.id, key: job.key, image: Some(pixels.image()), meta },
                     Err(e) => {
                         log(&format!("gallery: no thumbnail for {}: {e}", job.path.display()));
-                        Done::Thumb { id: job.id, image: None, meta: Meta::default() }
+                        Done::Thumb { id: job.id, key: job.key, image: None, meta: Meta::default() }
                     }
                 }
             }
@@ -228,12 +252,20 @@ fn fit_into(w: u32, h: u32, size: (u32, u32)) -> (u32, u32) {
 pub(super) fn one(dir: &Path, job: &Job) -> Result<(ColorImage, Meta), String> {
     let decoder = Decoder::new()?;
     let _ = std::fs::create_dir_all(dir);
-    let (pixels, meta) = cached(&decoder, dir, job.key).map(Ok).unwrap_or_else(|| make(&decoder, dir, job))?;
+    let (pixels, meta) = make(&decoder, dir, job)?;
     Ok((pixels.image(), meta))
 }
 
 fn cached(decoder: &Decoder, dir: &Path, key: u64) -> Option<(Pixels, Meta)> {
-    let bytes = std::fs::read(dir.join(thumb::file_name(key))).ok()?;
+    use std::io::Read;
+    let file = std::fs::File::open(dir.join(thumb::file_name(key))).ok()?;
+    // Even an uncompressed RGBA thumbnail fits comfortably below this.
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
     let (meta, image) = thumb::unpack(&bytes)?;
     Some((decoder.memory(image).ok()?, meta))
 }
@@ -307,6 +339,9 @@ fn recording(
 }
 
 fn make(decoder: &Decoder, dir: &Path, job: &Job) -> Result<(Pixels, Meta), String> {
+    if (!cfg!(target_os = "linux") || job.kind == Kind::Shot) && let Some(hit) = cached(decoder, dir, job.key) {
+        return Ok(hit);
+    }
     let fit = |w, h| thumb::size_for(w, h, SHORT, LONG);
     let (pixels, meta) = match job.kind {
         Kind::Shot => {
@@ -314,11 +349,15 @@ fn make(decoder: &Decoder, dir: &Path, job: &Job) -> Result<(Pixels, Meta), Stri
             let alpha = p.alpha();
             (p, Meta { width, height, duration_ms: 0, alpha })
         }
+        #[cfg(target_os = "linux")]
+        Kind::Gif | Kind::Recording => return Err("only still images are supported".into()),
+        #[cfg(not(target_os = "linux"))]
         Kind::Gif => {
             let (p, (width, height)) = decoder.file(&job.path, fit)?;
             let alpha = p.alpha();
             (p, Meta { width, height, duration_ms: play::gif_length(&job.path), alpha })
         }
+        #[cfg(not(target_os = "linux"))]
         Kind::Recording => {
             // a second in, or a tenth of a short one: past the first frame's fade, before the first seek point
             let at = |len: i64| (len / 10).min(SECOND);
@@ -339,7 +378,7 @@ fn store(dir: &Path, key: u64, pixels: &Pixels, meta: Meta) {
             Err(e) => return log(&format!("gallery: can't encode a thumbnail: {e}")),
         }
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let encoded = {
         let mut rgba = pixels.bgra.clone();
         for px in rgba.chunks_exact_mut(4) {
@@ -373,6 +412,38 @@ pub(super) fn sweep(dir: &Path, live: HashSet<u64>) {
     }
     if !stale.is_empty() {
         log(&format!("gallery: swept {} old thumbnails", stale.len()));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_cache_paths_never_target_the_working_directory() {
+        let base = |xdg: &str, home: &str, temp: &str| linux_cache_base(Some(xdg.into()), Some(home.into()), temp.into());
+        assert_eq!(base("cache", "home", "/scratch"), Path::new("/scratch"));
+        assert_eq!(base("cache", ".", "tmp"), Path::new("/tmp"));
+        assert_eq!(base("cache", "/home/me", "/scratch"), Path::new("/home/me/.cache"));
+        assert_eq!(base("/cache", "/home/me", "/scratch"), Path::new("/cache"));
+    }
+
+    #[test]
+    fn cached_png_preserves_alpha_and_cannot_mask_unsupported_media() {
+        let dir = std::env::temp_dir().join(format!("glint-stills-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut job = Job { id: 1, key: 42, path: dir.join("shot.png"), kind: Kind::Shot };
+        image::RgbaImage::from_pixel(2, 1, image::Rgba([255, 0, 0, 128])).save(&job.path).unwrap();
+        let (first, meta) = one(&dir, &job).unwrap();
+        assert_eq!(meta, Meta { width: 2, height: 1, duration_ms: 0, alpha: true });
+        assert_eq!(first.pixels[0], egui::Color32::from_rgba_unmultiplied(255, 0, 0, 128));
+        std::fs::remove_file(&job.path).unwrap();
+        assert_eq!(one(&dir, &job).unwrap(), (first, meta));
+        for kind in [Kind::Recording, Kind::Gif] {
+            job.kind = kind;
+            assert!(one(&dir, &job).is_err());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 

@@ -14,7 +14,7 @@ const ITEM_H: f32 = 32.0;
 const SEPARATOR_H: f32 = 9.0;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Entry {
+pub(super) enum Entry {
     Open,
     Copy,
     CopyFile,
@@ -26,21 +26,29 @@ enum Entry {
     Delete,
 }
 
+impl Entry {
+    pub(super) fn available(self) -> bool {
+        !super::STILLS_ONLY || self == Entry::Open
+    }
+}
+
 fn danger(light: bool) -> Color32 {
     if light { Color32::from_rgb(0xB4, 0x3A, 0x2C) } else { Color32::from_rgb(0xE7, 0x77, 0x6C) }
 }
 
 impl Gallery {
-    fn entries(&self, id: u64) -> Vec<Option<(Entry, &'static str, &'static str)>> {
-        let Some(item) = self.item(id) else { return Vec::new() };
-        let extras = self.host.extras(item, self.is_busy(id));
+    fn entries(host: &dyn super::Host, item: &super::Item, busy: bool) -> Vec<Option<(Entry, &'static str, &'static str)>> {
+        let mut out = vec![Some((Entry::Open, host.open_label(item), "enter"))];
+        if super::STILLS_ONLY {
+            return out;
+        }
+        let extras = host.extras(item, busy);
         let extra = |top: bool| extras.iter().filter(move |e| e.top == top).map(|e| Some((Entry::Extra(e.key), e.name, "")));
-        let mut out = vec![Some((Entry::Open, self.host.open_label(item), "enter"))];
         out.extend(extra(true));
         if item.kind == Kind::Shot {
             out.push(Some((Entry::Copy, "copy image", "ctrl+c")));
             out.push(Some((Entry::CopyFile, "copy file", "")));
-            if self.host.reads_text(item) && !self.is_busy(id) {
+            if host.reads_text(item) && !busy {
                 out.push(Some((Entry::CopyText, "copy text", "ctrl+shift+c")));
             }
         } else {
@@ -65,7 +73,8 @@ impl Gallery {
             return;
         }
         let (id, at) = (menu.id, menu.at);
-        let entries = self.entries(id);
+        let Some(item) = self.item(id) else { self.menu = None; return };
+        let entries = Self::entries(&*self.host, item, self.is_busy(id));
         let h = entries.iter().map(|e| if e.is_some() { ITEM_H } else { SEPARATOR_H }).sum::<f32>() + 8.0;
         // opens down and right of the pointer, or wherever it fits
         let screen = ctx.content_rect();
@@ -123,21 +132,31 @@ impl Gallery {
         }
         let Some(entry) = picked else { return };
         self.menu = None;
-        let url = self.item(id).and_then(|i| i.url.clone());
-        let path = self.item(id).map(|i| i.path.clone());
+        self.dispatch(entry, id);
+    }
+
+    pub(super) fn dispatch(&mut self, entry: Entry, id: u64) {
+        if !entry.available() {
+            return;
+        }
         match entry {
             Entry::Open => self.open_item(id, false),
+            #[cfg(target_os = "linux")]
+            Entry::Copy | Entry::CopyFile | Entry::CopyLink => (),
+            #[cfg(not(target_os = "linux"))]
             Entry::Copy => self.copy(id, false),
+            #[cfg(not(target_os = "linux"))]
             Entry::CopyFile => self.copy(id, true),
             Entry::CopyText => self.read_text(id),
+            #[cfg(not(target_os = "linux"))]
             Entry::CopyLink => {
-                if let Some(u) = url {
+                if let Some(u) = self.item(id).and_then(|i| i.url.clone()) {
                     self.copy_link(&u);
                 }
             }
             Entry::Folder => {
-                if let Some(p) = path
-                    && let Err(error) = glint_shell::files::reveal(&p)
+                if let Some(item) = self.item(id)
+                    && let Err(error) = glint_shell::files::reveal(&item.path)
                 {
                     self.say(&format!("couldn't open the folder: {error}"), None, true);
                 }
@@ -210,4 +229,32 @@ impl Gallery {
             }
         }
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_dispatch_rejects_file_and_host_actions() {
+    assert!(Entry::Open.available());
+    for action in [Entry::Delete, Entry::Copy, Entry::CopyFile, Entry::CopyText, Entry::CopyLink, Entry::Folder, Entry::Extra(1)] {
+        assert!(!action.available());
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_menu_only_offers_open_even_with_links_and_host_actions() {
+    use glint_core::gallery::{self, Item, Maker};
+    struct App;
+    impl super::Host for App {
+        fn open(&mut self, _: &Item, _: bool) -> Result<super::Work, String> { unreachable!() }
+        fn reads_text(&self, _: &Item) -> bool { true }
+        fn extras(&self, _: &Item, _: bool) -> Vec<super::Extra> {
+            vec![super::Extra { key: 1, name: "upload", top: true }]
+        }
+    }
+    let source = gallery::Source { maker: Maker::Glint, history: Default::default(), root: "/caps".into(), depth: 1, app_folder: None, accent: [0; 3] };
+    let found = vec![gallery::OnDisk { path: "/caps/a.png".into(), size: 1, modified: 0 }];
+    let mut items = gallery::collect(vec![gallery::Shelf { source: &source, history: Vec::new(), found }], |_| None);
+    items[0].url = Some("https://example.com".into());
+    assert!(matches!(Gallery::entries(&App, &items[0], false).as_slice(), [Some((Entry::Open, "open", "enter"))]));
 }

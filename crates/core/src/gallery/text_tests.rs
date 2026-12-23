@@ -244,6 +244,7 @@ fn clearing_forgets_everything_and_is_fine_twice() {
 fn the_key_follows_the_file_and_not_the_thumbnails() {
     let p = Path::new(r"C:\caps\a.png");
     let k = key(p, 1000, 55);
+    #[cfg(not(target_os = "linux"))]
     assert_eq!(k, key(Path::new("c:/CAPS/A.png"), 1000, 55));
     assert_ne!(k, key(p, 1001, 55));
     assert_ne!(k, key(p, 1000, 56));

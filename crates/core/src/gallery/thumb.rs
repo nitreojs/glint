@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use super::{fnv, normalized};
+use super::{fnv, path_bytes};
 
 /// Bumped when thumbnails are made differently, so old ones are remade.
 const VERSION: u8 = 1;
@@ -26,8 +26,7 @@ pub struct Meta {
 }
 
 pub fn key(path: &Path, size: u64, modified: u64) -> u64 {
-    let bytes = normalized(path).into_bytes();
-    fnv(bytes.into_iter().chain(size.to_le_bytes()).chain(modified.to_le_bytes()).chain([VERSION]))
+    fnv(path_bytes(path).chain(size.to_le_bytes()).chain(modified.to_le_bytes()).chain([VERSION]))
 }
 
 pub fn file_name(key: u64) -> String {
@@ -82,6 +81,7 @@ mod tests {
     fn the_key_changes_with_the_file_and_nothing_else() {
         let p = Path::new(r"C:\caps\a.png");
         let k = key(p, 1000, 55);
+        #[cfg(not(target_os = "linux"))]
         assert_eq!(k, key(Path::new("c:/CAPS/A.png"), 1000, 55));
         assert_ne!(k, key(p, 1001, 55)); // rewritten
         assert_ne!(k, key(p, 1000, 56)); // touched

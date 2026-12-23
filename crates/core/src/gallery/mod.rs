@@ -78,9 +78,16 @@ pub struct Item {
     haystack: String,
 }
 
-/// A path as Windows compares them: `\` separators, case-insensitive.
-fn normalized(path: &Path) -> String {
-    path.to_string_lossy().replace('/', "\\").to_lowercase()
+/// Selection and cache keys must distinguish even non-UTF-8 Linux filenames.
+#[cfg(target_os = "linux")]
+fn path_bytes(path: &Path) -> impl Iterator<Item = u8> {
+    use std::os::unix::ffi::OsStrExt;
+    path.as_os_str().as_bytes().iter().copied()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn path_bytes(path: &Path) -> impl Iterator<Item = u8> {
+    path.to_string_lossy().replace('/', "\\").to_lowercase().into_bytes().into_iter()
 }
 
 /// FNV-1a, stable across runs and builds (unlike `std`'s hasher).
@@ -89,7 +96,7 @@ pub(crate) fn fnv(bytes: impl IntoIterator<Item = u8>) -> u64 {
 }
 
 pub fn path_id(path: &Path) -> u64 {
-    fnv(normalized(path).into_bytes())
+    fnv(path_bytes(path))
 }
 
 /// What a history line adds to a file on disk.
@@ -397,6 +404,24 @@ mod tests {
         collect(vec![Shelf { source: &glint, history: history.to_vec(), found }], stat)
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_selection_and_thumbnails_keep_native_paths_distinct() {
+        use std::os::unix::ffi::OsStrExt;
+
+        for (a, b) in [
+            (&b"A.png"[..], &b"a.png"[..]),
+            (b"sub/a.png", b"sub\\a.png"),
+            (b"\xfe.png", b"\xff.png"),
+        ] {
+            let a = Path::new(std::ffi::OsStr::from_bytes(a));
+            let b = Path::new(std::ffi::OsStr::from_bytes(b));
+            assert_ne!(path_id(a), path_id(b));
+            assert_ne!(thumb::key(a, 1, 2), thumb::key(b, 1, 2));
+            assert_ne!(text::key(a, 1, 2), text::key(b, 1, 2));
+        }
+    }
+
     #[test]
     fn history_and_found_files_merge_newest_first_without_doubles() {
         let history = [
@@ -405,7 +430,8 @@ mod tests {
             entry(&at("b.mp4"), 200, None),
             entry(&at("notes.txt"), 250, None),
         ];
-        let found = vec![disk(&at("A.PNG"), 999), disk(&at("old/c.gif"), 50), disk(&at("d.jpeg"), 300)];
+        let duplicate = at(if cfg!(target_os = "linux") { "a.png" } else { "A.PNG" });
+        let found = vec![disk(&duplicate, 999), disk(&at("old/c.gif"), 50), disk(&at("d.jpeg"), 300)];
         let stat = |p: &Path| (!p.ends_with("gone.png")).then_some((42, 9));
         let items = alone(&history, found, stat);
         let names: Vec<String> = items.iter().map(Item::name).collect();
@@ -415,7 +441,7 @@ mod tests {
         // the history's own time and size from disk; found files by their last write
         assert_eq!((items[2].time, items[2].size, items[2].modified), (100, 42, 9));
         assert_eq!((items[0].time, items[0].size), (300, 7));
-        assert_eq!(items[2].id, path_id(Path::new(&at("A.PNG"))));
+        assert_eq!(items[2].id, path_id(Path::new(&duplicate)));
         assert!(items.iter().all(|i| i.maker == Maker::Glint));
         #[cfg(windows)]
         assert_eq!(items[2].id, path_id(Path::new(r"c:/CAPS/a.png")), "either slash, any case");
@@ -440,6 +466,7 @@ mod tests {
             entry(&a("cs_trimmed.mp4"), 950, None).with_duration(Some(12_000)),
         ];
         let afterglow_history = vec![measured, entry(&a("gone.mp4"), 310, None)];
+        let replay = if cfg!(target_os = "linux") { "r1.mp4" } else { "R1.MP4" };
         let shelves = vec![
             Shelf {
                 source: &glint,
@@ -447,7 +474,7 @@ mod tests {
                 found: vec![disk(&g("shot.png"), 100), disk(&g("Discord/old.png"), 50), disk(&under(&inner, "r1.mp4"), 60)],
             },
             Shelf { source: &afterglow, history: afterglow_history, found: vec![disk(&a("cs.mp4"), 300), disk(&a("other/clip.mp4"), 40)] },
-            Shelf { source: &afterglow_inner, history: Vec::new(), found: vec![disk(&under(&inner, "R1.MP4"), 60)] },
+            Shelf { source: &afterglow_inner, history: Vec::new(), found: vec![disk(&under(&inner, replay), 60)] },
         ];
         let items = collect(shelves, |p| (!p.ends_with("gone.mp4")).then_some((10, 20)));
         let got: Vec<(String, Maker)> = items.iter().map(|i| (i.name(), i.maker)).collect();
