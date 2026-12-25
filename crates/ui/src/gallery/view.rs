@@ -383,7 +383,8 @@ impl Gallery {
         let ctx = painter.ctx();
         let h = ease(widgets::anim_ctx(ctx, Id::unique(("tile-hover", id)), hovered, LIFT));
         let tex = self.tex.get_mut(&id);
-        let arrived = tex.as_ref().map_or(0.0, |t| {
+        let recording = cfg!(target_os = "linux") && kind == Kind::Recording;
+        let arrived = tex.as_ref().map_or(if recording { 1.0 } else { 0.0 }, |t| {
             let t = if motion() { ((self.now - t.at) as f32 / FADE_IN).clamp(0.0, 1.0) } else { 1.0 };
             ease(t)
         });
@@ -407,6 +408,13 @@ impl Gallery {
                 image(painter, inner, radius, t.tex.id(), uv, arrived * shown);
             }
             Some(t) => t.used = self.frame,
+            None if recording => {
+                let name = item.path.file_name().unwrap_or_default().to_string_lossy();
+                let color = p.t2.gamma_multiply(shown);
+                let clipped = painter.with_clip_rect(r.shrink(8.0).intersect(painter.clip_rect()));
+                clipped.text(r.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, "mp4", mono(11.0), p.t4.gamma_multiply(shown));
+                clipped.text(r.center() + vec2(0.0, 9.0), Align2::CENTER_CENTER, name, medium(13.0), color);
+            }
             None if self.failed.contains(&id) => {
                 let ext = item.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
                 painter.text(r.center(), Align2::CENTER_CENTER, ext, mono(11.0), p.t4.gamma_multiply(shown));

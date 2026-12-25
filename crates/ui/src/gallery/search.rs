@@ -13,7 +13,6 @@ use glint_core::format::human_size;
 use glint_core::gallery::filter::{self, Facet, Filters, Length, MONTHS, Narrow, Suggestion, Token, Vocabulary, When, kind_word};
 use glint_core::gallery::text::Needle;
 use glint_core::gallery::{Date, Filter, Kind, Maker};
-use super::STILLS_ONLY;
 
 use super::Gallery;
 use crate::widgets::{self, Look, anim, anim_ctx, ease, glide, medium, mix, mono, sans, snap};
@@ -141,11 +140,32 @@ fn glyph_of(token: &Token) -> Glyph<'_> {
     }
 }
 
-/// A duration in a screenshot's filename is search text, not a length filter.
+const LINUX_KINDS: &[Kind] = &[Kind::Shot, Kind::Recording];
+
+fn visible_kinds(index: &filter::Index, active: Filter) -> &[Kind] {
+    if cfg!(target_os = "linux") && active != Filter::All {
+        // Keep the selected segment and its reset control through refreshes.
+        return LINUX_KINDS;
+    }
+    &index.kinds
+}
+
+// Limit the vocabulary before parsing so unsupported filter names remain filename text.
+fn linux_vocabulary(index: &filter::Index) -> filter::Index {
+    let kinds = if index.kinds.contains(&Kind::Recording) { LINUX_KINDS.to_vec() } else { Vec::new() };
+    filter::Index { kinds, ..Default::default() }
+}
+
 pub(super) fn read(query: &str, vocab: &Vocabulary) -> (Vec<Token>, Vec<String>) {
-    if !STILLS_ONLY {
+    if !cfg!(target_os = "linux") {
         return filter::read(query, vocab);
     }
+    if vocab.index.kinds.contains(&Kind::Recording) {
+        // Keep kind words meaningful when a refresh removes the last screenshot.
+        let index = linux_vocabulary(vocab.index);
+        return filter::read(query, &Vocabulary { index: &index, today: vocab.today });
+    }
+    // In a screenshot-only library a duration is filename text, not a length filter.
     let lower = query.to_lowercase();
     let mut words = lower.split_whitespace().peekable();
     let (mut tokens, mut rest) = (Vec::new(), Vec::new());
@@ -163,9 +183,15 @@ pub(super) fn read(query: &str, vocab: &Vocabulary) -> (Vec<Token>, Vec<String>)
 }
 
 fn suggest(query: &str, vocab: &Vocabulary, filters: &Filters) -> Vec<Suggestion> {
-    let mut offers = filter::suggest(query, vocab, filters);
-    if STILLS_ONLY {
+    if !cfg!(target_os = "linux") {
+        return filter::suggest(query, vocab, filters);
+    }
+    let index = linux_vocabulary(vocab.index);
+    let mut offers = filter::suggest(query, &Vocabulary { index: &index, today: vocab.today }, filters);
+    if index.kinds.is_empty() {
         offers.retain(|s| matches!(s.token, Token::When(_)));
+    } else if !vocab.index.kinds.contains(&Kind::Shot) {
+        offers.retain(|s| s.token != Token::Kind(Filter::Shots));
     }
     offers
 }
@@ -282,15 +308,15 @@ impl Gallery {
         let button = Rect::from_center_size(pos2(gear_rect.left() - 24.0, cy), vec2(32.0, 32.0));
         self.filter_button(ui, look, button);
         let mut left = inner.left();
-        let kinds = self.index.kinds.len();
-        if !STILLS_ONLY && kinds > 1 {
+        let kinds = visible_kinds(&self.index, self.search.filters.kind);
+        if kinds.len() > 1 {
             let before = self.search.filters.kind;
             // "all", then each kind there is: at most four, so no allocation a frame
             let mut options = [(Filter::All, "all"); 4];
-            for (slot, &k) in options[1..].iter_mut().zip(&self.index.kinds) {
+            for (slot, &k) in options[1..].iter_mut().zip(kinds) {
                 *slot = (filter_of(k), kind_word(filter_of(k)));
             }
-            let options = &options[..(kinds + 1).min(4)];
+            let options = &options[..(kinds.len() + 1).min(4)];
             let width = (96.0 * options.len() as f32).min(inner.width() * 0.36);
             let at = Rect::from_min_size(pos2(left, cy - 16.0), vec2(width, 32.0));
             let mut row = ui.new_child(UiBuilder::new().max_rect(at));
@@ -650,7 +676,7 @@ impl Gallery {
             pills.push(Pill::new(Act::Calendar, "pick days".into(), None, self.search.calendar.open, Some(Glyph::When)));
             y = self.pills(ui, look, "when", &pills, x0, y, inner_w, &mut action);
             y = self.calendar(ui, look, x0, y, inner_w, &mut action);
-            if !STILLS_ONLY {
+            if !cfg!(target_os = "linux") || self.index.kinds.contains(&Kind::Recording) {
                 y = section(&painter, look, "length", x0, y + 6.0);
                 let mut pills: Vec<Pill> = Length::PRESETS
                     .iter()
@@ -662,7 +688,7 @@ impl Gallery {
                 }
                 y = self.pills(ui, look, "length", &pills, x0, y, inner_w, &mut action);
             }
-            if !STILLS_ONLY && self.index.kinds.contains(&Kind::Recording) {
+            if !cfg!(target_os = "linux") && self.index.kinds.contains(&Kind::Recording) {
                 y = section(&painter, look, "video edits", x0, y + 6.0);
                 let pills = [false, true].map(|trimmed| {
                     let token = Token::Trimmed(trimmed);
@@ -673,7 +699,7 @@ impl Gallery {
                 y = self.pills(ui, look, "video edits", &pills, x0, y, inner_w, &mut action);
             }
             // app: as many rows as the window leaves room for under it, and it scrolls
-            if !STILLS_ONLY && !self.index.apps.is_empty() {
+            if !cfg!(target_os = "linux") && !self.index.apps.is_empty() {
                 y = section(&painter, look, "app", x0, y + 6.0);
                 let made_by = if self.index.makers.len() > 1 { 6.0 + 20.0 + PILL_H + 4.0 } else { 0.0 };
                 let clear = if self.search.filters != Filters::default() { 28.0 } else { 0.0 };
@@ -682,7 +708,7 @@ impl Gallery {
                 y = self.app_list(ui, look, x0, y, inner_w, rows, &mut action);
             }
             // made by
-            if !STILLS_ONLY && self.index.makers.len() > 1 {
+            if !cfg!(target_os = "linux") && self.index.makers.len() > 1 {
                 y = section(&painter, look, "made by", x0, y + 6.0);
                 let pills: Vec<Pill> = Maker::ALL
                     .iter()
@@ -961,6 +987,56 @@ fn cross(painter: &Painter, c: Pos2, r: f32, color: Color32) {
     let s = Stroke::new(1.4, color);
     painter.line_segment([c + vec2(-r, -r), c + vec2(r, r)], s);
     painter.line_segment([c + vec2(-r, r), c + vec2(r, -r)], s);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_search_filters_recordings_and_matches_names_case_insensitively() {
+    use glint_core::gallery::{OnDisk, Shelf, Source, collect};
+
+    let source = Source { maker: Maker::Glint, history: Default::default(), root: "/captures".into(), depth: 1, app_folder: None, accent: [0; 3] };
+    let found = ["Demo.png", "demo.mp4", "Other.mp4"].map(|name| OnDisk { path: source.root.join(name), size: 1, modified: 1 });
+    let mut items = collect(vec![Shelf { source: &source, history: vec![], found: found.into() }], |_| None);
+    for item in &mut items {
+        if item.kind == Kind::Recording {
+            item.duration_ms = Some(90_000);
+        }
+    }
+    let index = filter::Index::new(&items, |_| None);
+    let vocab = Vocabulary { index: &index, today: Date { year: 2026, month: 1, day: 1 } };
+    let matches = |query| {
+        let (tokens, words) = read(query, &vocab);
+        let narrow = Narrow::new(&Filters::default().with(&tokens), &index, vocab.today);
+        let needles = Needle::all(&words);
+        let mut shown = Vec::new();
+        filter::apply(&index, &narrow, |i| items[i].holds_with(&needles, None), &mut shown, &mut Default::default());
+        shown.into_iter().map(|i| items[i].name()).collect::<Vec<_>>()
+    };
+    assert_eq!(matches("ReCoRdInGs DeMo"), ["demo.mp4"]);
+    assert_eq!(matches("shots DEMO"), ["Demo.png"]);
+    assert_eq!(matches("1-2 MIN dEMo"), ["demo.mp4"]);
+    assert!(matches("<30s").is_empty());
+
+    items.retain(|item| item.kind == Kind::Recording);
+    let index = filter::Index::new(&items, |_| None);
+    let refreshed = Vocabulary { index: &index, today: vocab.today };
+    assert_eq!(read("recordings demo", &refreshed), read("recordings demo", &vocab));
+    assert_eq!(suggest("rec", &refreshed, &Filters::default()), [Suggestion { token: Token::Kind(Filter::Recordings), from: 0 }]);
+    assert!(suggest("shots", &refreshed, &Filters::default()).is_empty());
+    assert_eq!(visible_kinds(&index, Filter::Shots), &[Kind::Shot, Kind::Recording]);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_search_offers_only_supported_kinds_and_lengths() {
+    let index = filter::Index { kinds: vec![Kind::Shot, Kind::Recording, Kind::Gif], makers: Maker::ALL.into(), ..Default::default() };
+    let vocab = Vocabulary { index: &index, today: Date { year: 2026, month: 1, day: 1 } };
+    let offers = |query| suggest(query, &vocab, &Filters::default());
+    assert_eq!(offers("REC"), [Suggestion { token: Token::Kind(Filter::Recordings), from: 0 }]);
+    assert_eq!(offers("Short"), [Suggestion { token: Token::Length(Length::SHORT), from: 0 }]);
+    assert!(offers("gif").is_empty());
+    assert!(offers("glint").is_empty());
+    assert_eq!(read("GIF glint", &vocab), (vec![], vec!["gif".into(), "glint".into()]));
 }
 
 #[cfg(all(test, target_os = "linux"))]

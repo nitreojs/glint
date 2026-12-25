@@ -28,7 +28,7 @@ pub(super) enum Entry {
 
 impl Entry {
     pub(super) fn available(self) -> bool {
-        !super::STILLS_ONLY || self == Entry::Open
+        !cfg!(target_os = "linux") || self == Entry::Open
     }
 }
 
@@ -39,7 +39,7 @@ fn danger(light: bool) -> Color32 {
 impl Gallery {
     fn entries(host: &dyn super::Host, item: &super::Item, busy: bool) -> Vec<Option<(Entry, &'static str, &'static str)>> {
         let mut out = vec![Some((Entry::Open, host.open_label(item), "enter"))];
-        if super::STILLS_ONLY {
+        if cfg!(target_os = "linux") {
             return out;
         }
         let extras = host.extras(item, busy);

@@ -32,7 +32,7 @@ impl Finding {
     }
 
     pub(super) fn store(self, shared: &AtomicU8) {
-        let mode = if super::STILLS_ONLY { Finding::Off } else { self };
+        let mode = if cfg!(target_os = "linux") { Finding::Off } else { self };
         shared.store(mode as u8, Ordering::Relaxed);
     }
 }
@@ -80,7 +80,7 @@ impl Texts {
 
     /// The list was read again: what was deleted since is dropped from the index.
     pub fn listed(&mut self, items: &[Item]) {
-        if super::STILLS_ONLY {
+        if cfg!(target_os = "linux") {
             return;
         }
         let live: HashSet<(u64, u64)> = items.iter().filter(|i| i.kind == Kind::Shot).map(|i| (i.id, i.key())).collect();
@@ -94,7 +94,7 @@ impl Texts {
     /// reading. Any gallery that finds the setting off deletes the index.
     pub fn poll(&mut self) -> Option<Found> {
         // An unsupported index must not even be cleared when the setting is off.
-        if super::STILLS_ONLY {
+        if cfg!(target_os = "linux") {
             return None;
         }
         let wanted = text::enabled();
