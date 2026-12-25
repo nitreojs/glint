@@ -67,7 +67,7 @@ run `./target/release/glint` to add glint to your status notifier tray. click th
 
 ### gallery on linux
 
-choose **gallery** in the tray or run `glint --gallery` to browse png and jpeg screenshots in your output folder and history. `glint --gallery /path/to/shot.png` selects a listed screenshot. press space to preview, or click a screenshot or press enter to open it in your default viewer (requires `gio` from glib). recordings aren't listed yet.
+choose **gallery** in the tray or run `glint --gallery` to browse png and jpeg screenshots and mp4 recordings in your output folder and history. `glint --gallery /path/to/clip.mp4` selects a listed capture. filter by kind, date or recording length. press space to preview a screenshot, or click a capture or press enter to open it in your default viewer or player (requires `gio` from glib). recordings show their filename and available duration instead of a video preview.
 
 ### record on linux
 

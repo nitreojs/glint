@@ -2,13 +2,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use glint_core::config::Config;
-use glint_core::gallery::Item;
+use glint_core::gallery::{Item, Kind};
 use glint_ui::gallery::{self, Finding, Host, Note, Setup, Work};
 
 pub fn run(select: Option<PathBuf>) {
     let config = Config::load().unwrap_or_default();
     let accent = config.accent_rgb();
-    let setup = Setup { app: "glint", accent, settings: crate::launch::SETTINGS_TITLE, empty: "no screenshots yet" };
+    let setup = Setup { app: "glint", accent, settings: crate::launch::SETTINGS_TITLE, empty: "no screenshots or recordings yet" };
     let select = select.and_then(|path| selection(path, &crate::platform::linux::output_dir(&config)));
     if let Err(error) = gallery::try_run(setup, Glint, select) {
         let message = format!("glint: can't open the gallery: {error}");
@@ -105,28 +105,73 @@ impl Host for Glint {
     fn open(&mut self, item: &Item, _: bool) -> Result<Work, String> {
         let path = item.path.clone();
         std::thread::Builder::new().spawn(move || {
-            open(&path, Command::new("gio"))?;
-            Ok(Note { text: "opened screenshot".into(), link: None, copy: None })
+            let media = open(&path, Command::new("gio"))?;
+            Ok(Note { text: format!("opened {media}"), link: None, copy: None })
         }).map_err(|error| error.to_string())
     }
 }
 
-fn open(path: &Path, mut command: Command) -> Result<(), String> {
+fn open(path: &Path, mut command: Command) -> Result<&'static str, String> {
     let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+    let recording = Kind::of(&path) == Some(Kind::Recording);
+    let media = if recording { "recording" } else { "screenshot" };
     if !path.is_file() {
-        return Err("screenshot no longer available".into());
+        return Err(format!("{media} no longer available"));
     }
-    let reader = std::fs::File::open(&path)
-        .and_then(|file| image::ImageReader::new(std::io::BufReader::new(file)).with_guessed_format())
-        .map_err(|error| format!("can't read screenshot: {error}"))?;
-    if !matches!(reader.format(), Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)) {
-        return Err("expected a png or jpeg".into());
+    if recording {
+        if !glint_core::record::mp4::has_media(&path) {
+            return Err("expected an mp4 recording".into());
+        }
+    } else {
+        let reader = std::fs::File::open(&path)
+            .and_then(|file| image::ImageReader::new(std::io::BufReader::new(file)).with_guessed_format())
+            .map_err(|error| format!("can't read screenshot: {error}"))?;
+        if !matches!(reader.format(), Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)) {
+            return Err("expected a png or jpeg".into());
+        }
     }
     let status = command.arg("open").arg(path).status().map_err(|error| format!("can't run gio: {error}"))?;
     if !status.success() {
-        return Err(format!("can't open screenshot: {status}"));
+        return Err(format!("can't open {media}: {status}"));
     }
-    Ok(())
+    Ok(media)
+}
+
+#[test]
+fn opens_recordings_and_reports_opener_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my clip.MP4");
+    // Movie header with a 1000 Hz timescale and a two-second duration.
+    let movie = b"\0\0\0\x14ftypisom\0\0\0\0mp42\
+                  \0\0\0\x24moov\0\0\0\x1cmvhd\
+                  \0\0\0\0\0\0\0\0\0\0\0\0\0\0\x03\xe8\0\0\x07\xd0";
+    std::fs::write(&path, movie).unwrap();
+    assert!(open(&path, Command::new("true")).is_err());
+    let mut data = movie.to_vec();
+    data.extend_from_slice(b"\0\0\0\x08mdat");
+    std::fs::write(&path, &data).unwrap();
+    assert!(open(&path, Command::new("true")).is_err());
+    data.extend_from_slice(b"\0\0\0\x09mdatx");
+    std::fs::write(&path, &data).unwrap();
+    let mut check = Command::new("sh");
+    check.args(["-c", r#"test "$#" = 2 && test "$1" = open && test "$2" = "$0""#]).arg(&path);
+    assert_eq!(open(&path, check).unwrap(), "recording");
+    assert!(open(&path, Command::new("false")).unwrap_err().starts_with("can't open recording:"));
+    // Fragmented files can have zero duration in the movie header.
+    data[movie.len() - 4..movie.len()].fill(0);
+    std::fs::write(&path, data).unwrap();
+    assert_eq!(open(&path, Command::new("true")).unwrap(), "recording");
+}
+
+#[test]
+fn rejects_missing_and_disguised_recordings_before_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clip.mp4");
+    assert_eq!(open(&path, Command::new("true")).unwrap_err(), "recording no longer available");
+    image::RgbImage::new(1, 1).save_with_format(&path, image::ImageFormat::Png).unwrap();
+    assert_eq!(open(&path, Command::new("true")).unwrap_err(), "expected an mp4 recording");
+    std::fs::write(&path, b"\0\0\0\x14ftypisom").unwrap();
+    assert_eq!(open(&path, Command::new("true")).unwrap_err(), "expected an mp4 recording");
 }
 
 #[test]

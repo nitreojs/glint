@@ -248,7 +248,7 @@ fn listed(path: &Path, _root: &Path) -> bool {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
-        if Kind::of(path) != Some(Kind::Shot) {
+        if !matches!(Kind::of(path), Some(Kind::Shot | Kind::Recording)) {
             return false;
         }
         match path.strip_prefix(_root) {
@@ -300,16 +300,17 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_lists_only_published_stills_and_selects_the_exact_path() {
-        let dir = std::env::temp_dir().join(format!("glint-stills-{}-{}", std::process::id(), nanos(SystemTime::now())));
+    fn linux_merges_published_captures_and_refreshes_after_removal() {
+        let dir = std::env::temp_dir().join(format!("glint-library-{}-{}", std::process::id(), nanos(SystemTime::now())));
         let root = dir.join(".local/share/custom output");
         file(dir.join("glint/config.toml"), 0, format!("output_dir = '{}'", root.display()).as_bytes());
         let source = Source::read(Maker::Glint, &dir, || dir.join("unused"));
-        let still = |path: PathBuf, time| {
-            let path = file(path, 0, b"image");
+        let capture = |path: PathBuf, time, bytes: &[u8]| {
+            let path = file(path, 0, bytes);
             std::fs::File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(time)).unwrap();
             path
         };
+        let still = |path, time| capture(path, time, b"image");
         let lower = still(root.join("a.png"), 500);
         let upper = still(root.join("A.png"), 400);
         let jpg = still(root.join("sub/b.JPG"), 300);
@@ -318,19 +319,45 @@ mod tests {
         let old_stage = still(dir.join("previous/.glint-123/tmp.png"), 600);
         let staged = still(root.join(".glint-stage/tmp.png"), 600);
         let hidden = still(root.join(".hidden.png"), 600);
-        let movie = still(root.join("demo.mp4"), 600);
+        let demo = capture(root.join("demo.mp4"), 600, &movie(9_500));
+        let external = capture(dir.join(".previous/clip.MP4"), 100, &movie(3_000));
+        let staging = capture(root.join(".glint-stage/tmp.mp4"), 700, &movie(1));
+        let poster = still(root.join("demo.png"), 500);
         still(root.join("animation.gif"), 600);
-        for path in [&lower, &old, &old_stage, &staged, &hidden, &movie, &root.join("gone.png")] {
+        for path in [&lower, &old, &old_stage, &staged, &hidden, &root.join("gone.png")] {
             history::add_to(&source.history, Entry { time: 200, ..Entry::new(HistoryKind::Shot, Some(path), 5) });
         }
-        let items = list(&[source]);
+        for (path, time, duration) in [
+            (&external, 350, None),
+            (&external, 800, Some(3_000)),
+            (&staging, 700, None),
+            (&root.join("gone.mp4"), 900, None),
+        ] {
+            let entry = Entry::new(HistoryKind::Recording, Some(path), 9).with_duration(duration);
+            history::add_to(&source.history, Entry { time, ..entry });
+        }
+        let sources = [source];
+        let mut items = list(&sources);
+        let mut lengths = Lengths::load(&dir.join("thumbs"));
+        let missing = lengths.fill(&mut items);
+        lengths.measure(&mut items, &missing, |i| length(&i.path));
+        std::fs::remove_file(&external).unwrap();
+        std::fs::remove_file(&demo).unwrap();
+        let refreshed = list(&sources);
         std::fs::remove_dir_all(dir).unwrap();
         let selected = items.iter().find(|i| i.id == path_id(&upper)).unwrap();
         assert_eq!(selected.path, upper);
-        assert_eq!(items.into_iter().map(|i| i.path).collect::<Vec<_>>(), [upper, jpeg, jpg, old, lower]);
+        let paths = items.iter().map(|i| &i.path).collect::<Vec<_>>();
+        assert_eq!(paths, [&demo, &poster, &upper, &external, &jpeg, &jpg, &old, &lower]);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(items[0].duration_ms, Some(9_500));
+        assert_eq!(items[3].duration_ms, Some(3_000));
+        let words = gallery::words("DeMo");
+        let matches = items.iter().filter(|i| gallery::Filter::Recordings.admits(i.kind) && i.holds(&words));
+        assert_eq!(matches.map(|i| i.id).collect::<Vec<_>>(), [path_id(&demo)]);
+        assert_eq!(refreshed.into_iter().map(|i| i.path).collect::<Vec<_>>(), [poster, upper, jpeg, jpg, old, lower]);
     }
 
-    #[cfg(not(target_os = "linux"))]
     /// The smallest mp4 this reads a length from: a movie header saying `ms` at 1 kHz.
     fn movie(ms: u32) -> Vec<u8> {
         let atom = |kind: &[u8; 4], body: &[u8]| [&((body.len() + 8) as u32).to_be_bytes(), kind.as_slice(), body].concat();

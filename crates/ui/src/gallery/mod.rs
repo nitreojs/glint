@@ -75,7 +75,6 @@ pub use crate::launch::GALLERY_ARG;
 pub const BACKGROUND_EDITOR: &str = "GLINT_BACKGROUND_EDITOR";
 /// What starts an app's settings window.
 const SETTINGS_ARG: &str = "--settings";
-const STILLS_ONLY: bool = cfg!(target_os = "linux");
 const WINDOW: [f32; 2] = [1120.0, 760.0];
 const MIN_WINDOW: [f32; 2] = [640.0, 480.0];
 /// The toolbar under the title bar: the filter, the search box and the gear.
@@ -842,10 +841,7 @@ impl Gallery {
         self.why.entry(id).or_insert_with(|| read_of.get(&id)?.excerpt(needles, EXCERPT)).as_ref()
     }
 
-    fn set_items(&mut self, mut loaded: library::Loaded) {
-        if STILLS_ONLY {
-            loaded.items.retain(|i| i.kind == Kind::Shot);
-        }
+    fn set_items(&mut self, loaded: library::Loaded) {
         let first = !self.loaded;
         self.loaded = true;
         self.accents = loaded.accents;
@@ -950,7 +946,7 @@ impl Gallery {
             self.refilter();
         }
         self.poll_busy(ctx);
-        if STILLS_ONLY {
+        if cfg!(target_os = "linux") {
             return;
         }
         if let Some(t) = self.copying.take_if(|t| t.is_finished()) {
@@ -1000,7 +996,7 @@ impl Gallery {
     }
 
     fn say(&mut self, text: &str, action: Option<(&'static str, Action)>, warn: bool) {
-        let action = action.filter(|_| !STILLS_ONLY);
+        let action = action.filter(|_| !cfg!(target_os = "linux"));
         self.toast = Some(Toast { text: text.to_string(), action, at: self.now, warn });
     }
 
@@ -1290,11 +1286,12 @@ impl Gallery {
     /// Grows `id`'s tile into its preview.
     fn open_preview(&mut self, ctx: &egui::Context, id: u64, pinned: bool) {
         self.close_preview();
+        let Some(item) = self.item(id).cloned() else { return };
+        if cfg!(target_os = "linux") && item.kind.moves() { return; }
         let Some(tile) = self.drawn.get(&id).copied() else { return };
         let grow = (self.now, 0.0, 1.0);
         let pv = Preview { id, pinned, tile, rect: tile, full: None, full_at: 0.0, play: None, grow, closing: false };
         self.preview = Some(pv);
-        let Some(item) = self.item(id).cloned() else { return };
         let meta = self.meta.get(&id).copied().unwrap_or_default();
         let target = view::preview_rect(tile, meta, self.panel, ctx.pixels_per_point());
         let ppp = ctx.pixels_per_point();
@@ -1327,7 +1324,7 @@ impl Gallery {
             }
             return;
         }
-        if STILLS_ONLY && self.keyboard {
+        if cfg!(target_os = "linux") && self.keyboard {
             self.hover = None;
             return;
         }
@@ -1490,6 +1487,7 @@ impl Gallery {
     fn want(&mut self, order: impl Iterator<Item = usize>) {
         let jobs = order
             .filter_map(|i| self.shown_item(i))
+            .filter(|it| !cfg!(target_os = "linux") || !it.kind.moves())
             .filter(|it| !self.tex.contains_key(&it.id) && !self.failed.contains(&it.id))
             .map(|it| Job { id: it.id, key: self.versions[&it.id], path: it.path.clone(), kind: it.kind })
             .collect();
@@ -1539,9 +1537,9 @@ impl eframe::App for Gallery {
             crate::theme::visuals(&ctx, &p, light);
         }
         ctx.input(|i| {
-            if i.pointer.any_pressed() || (STILLS_ONLY && i.pointer.delta() != egui::Vec2::ZERO) {
+            if i.pointer.any_pressed() || (cfg!(target_os = "linux") && i.pointer.delta() != egui::Vec2::ZERO) {
                 self.keyboard = false;
-            } else if (STILLS_ONLY && i.key_pressed(Key::Escape))
+            } else if (cfg!(target_os = "linux") && i.key_pressed(Key::Escape))
                 || [Key::Tab, Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown].into_iter().any(|k| i.key_pressed(k))
             {
                 self.keyboard = true;
@@ -1584,7 +1582,7 @@ impl eframe::App for Gallery {
         }
         if self.menu.is_none() {
             self.keys(&ctx);
-        } else if STILLS_ONLY {
+        } else if cfg!(target_os = "linux") {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.menu = None;
             } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))

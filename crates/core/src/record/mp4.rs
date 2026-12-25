@@ -153,7 +153,7 @@ fn find_box(f: &mut std::fs::File, mut at: u64, end: u64, kind: &[u8; 4]) -> Res
             1 if n == 16 => (u64::from_be_bytes(header[8..16].try_into().unwrap()), 16),
             s => (s as u64, 8),
         };
-        if size < head || at + size > end {
+        if size < head || size > end - at {
             return Err("broken box".into());
         }
         if &header[4..8] == kind {
@@ -172,6 +172,25 @@ fn read_moov(f: &mut std::fs::File) -> Result<(u64, u64, Vec<u8>), String> {
     f.seek(SeekFrom::Start(at)).map_err(err)?;
     f.read_exact(&mut data).map_err(err)?;
     Ok((at, len, data))
+}
+
+/// A movie header and media payload, even when a fragmented recording has no known duration.
+pub fn has_media(path: &Path) -> bool {
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let Ok(meta) = f.metadata() else { return false };
+    let len = meta.len();
+    let Ok((at, size, head)) = find_top(&mut f, len, b"moov") else { return false };
+    if body_of(&mut f, at + head, at + size, b"mvhd", 20).is_none_or(|body| body.len() != 20) {
+        return false;
+    }
+    let mut start = 0;
+    while let Ok(Some((at, size, head))) = find_box(&mut f, start, len, b"mdat") {
+        if size > head {
+            return true;
+        }
+        start = at + size;
+    }
+    false
 }
 
 /// How long the movie at `path` plays, in milliseconds, from its movie header (or a fragmented
