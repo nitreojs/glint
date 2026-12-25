@@ -32,7 +32,18 @@ impl Finding {
     }
 
     pub(super) fn store(self, shared: &AtomicU8) {
-        shared.store(self as u8, Ordering::Relaxed);
+        let mode = if super::STILLS_ONLY { Finding::Off } else { self };
+        shared.store(mode as u8, Ordering::Relaxed);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_never_enables_the_text_index() {
+    let shared = AtomicU8::new(0);
+    for mode in [Finding::Read, Finding::Fill] {
+        mode.store(&shared);
+        assert_eq!(Finding::load(&shared), Finding::Off);
     }
 }
 
@@ -69,6 +80,9 @@ impl Texts {
 
     /// The list was read again: what was deleted since is dropped from the index.
     pub fn listed(&mut self, items: &[Item]) {
+        if super::STILLS_ONLY {
+            return;
+        }
         let live: HashSet<(u64, u64)> = items.iter().filter(|i| i.kind == Kind::Shot).map(|i| (i.id, i.key())).collect();
         if live != self.live {
             self.live = live;
@@ -79,6 +93,10 @@ impl Texts {
     /// What the index holds now, if it changed since the last call other than by this window's own
     /// reading. Any gallery that finds the setting off deletes the index.
     pub fn poll(&mut self) -> Option<Found> {
+        // An unsupported index must not even be cleared when the setting is off.
+        if super::STILLS_ONLY {
+            return None;
+        }
         let wanted = text::enabled();
         if !wanted && self.store.stamp().is_some() {
             self.store.clear();

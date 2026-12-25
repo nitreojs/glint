@@ -32,6 +32,7 @@ use glint_core::paths::app_dir_for;
 #[cfg(windows)]
 use glint_shell::{clipboard, drag};
 use glint_shell::time::local_time;
+#[cfg(not(target_os = "linux"))]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
@@ -59,6 +60,7 @@ pub use library::{length, list, sources};
 #[cfg(windows)]
 pub use thumbs::drag_preview;
 use library::Library;
+use overlay::Entry;
 use play::Playback;
 #[cfg(windows)]
 use reading::{Done as Read, Filler};
@@ -73,6 +75,7 @@ pub use crate::launch::GALLERY_ARG;
 pub const BACKGROUND_EDITOR: &str = "GLINT_BACKGROUND_EDITOR";
 /// What starts an app's settings window.
 const SETTINGS_ARG: &str = "--settings";
+const STILLS_ONLY: bool = cfg!(target_os = "linux");
 const WINDOW: [f32; 2] = [1120.0, 760.0];
 const MIN_WINDOW: [f32; 2] = [640.0, 480.0];
 /// The toolbar under the title bar: the filter, the search box and the gear.
@@ -156,7 +159,10 @@ pub trait Host {
         "open"
     }
 
+    #[cfg(not(target_os = "linux"))]
     fn open(&mut self, item: &Item, background: bool) -> Result<(), String>;
+    #[cfg(target_os = "linux")]
+    fn open(&mut self, item: &Item, background: bool) -> Result<Work, String>;
 
     /// The app's own lines in `item`'s menu; `busy` while work on it runs.
     fn extras(&self, _item: &Item, _busy: bool) -> Vec<Extra> {
@@ -196,6 +202,8 @@ pub trait Host {
 #[serde(default)]
 struct Saved {
     rect: Option<[i32; 4]>,
+    #[cfg(target_os = "linux")]
+    size: Option<[f32; 2]>,
     tile: Option<f32>,
 }
 
@@ -292,13 +300,18 @@ pub fn open(app: &str, select: Option<&Path>) {
 }
 
 pub fn run(setup: Setup, host: impl Host + 'static, select: Option<PathBuf>) {
+    let _ = try_run(setup, host, select);
+}
+
+pub fn try_run(setup: Setup, host: impl Host + 'static, select: Option<PathBuf>) -> eframe::Result {
     let title = title(setup.app);
     // a test run's gallery is its own, beside the user's
     #[cfg(windows)]
     if !window::quiet()
         && let Some(h) = window::find(&title)
     {
-        return window::bring_forward(h);
+        window::bring_forward(h);
+        return Ok(());
     }
     let started = Instant::now();
     let ctx_cell = Arc::new(OnceLock::new());
@@ -313,7 +326,9 @@ pub fn run(setup: Setup, host: impl Host + 'static, select: Option<PathBuf>) {
         .with_icon(egui::IconData { rgba: icon_rgba(64, setup.accent), width: 64, height: 64 });
     #[cfg(windows)]
     let viewport = viewport.with_decorations(false).with_transparent(window::transparent()).with_active(!window::quiet());
-    #[cfg(target_os = "macos")]
+    #[cfg(target_os = "linux")]
+    let viewport = viewport.with_inner_size(saved.size.unwrap_or(WINDOW));
+    #[cfg(not(windows))]
     let viewport = if let Some([x, y, w, h]) = saved.rect {
         viewport.with_position(pos2(x as f32, y as f32)).with_inner_size([w as f32, h as f32])
     } else {
@@ -324,7 +339,7 @@ pub fn run(setup: Setup, host: impl Host + 'static, select: Option<PathBuf>) {
         centered: saved.rect.is_none(),
         ..Default::default()
     };
-    let _ = eframe::run_native(
+    eframe::run_native(
         &title,
         options,
         Box::new(move |cc| {
@@ -356,7 +371,7 @@ pub fn run(setup: Setup, host: impl Host + 'static, select: Option<PathBuf>) {
             app.select = select.as_deref().map(path_id);
             Ok(Box::new(app))
         }),
-    );
+    )
 }
 
 /// A thumbnail on the GPU.
@@ -402,6 +417,7 @@ struct Menu {
 }
 
 /// The left button went down on a tile; moved far enough, it drags the file out.
+#[cfg(not(target_os = "linux"))]
 #[derive(Clone, Copy)]
 struct Press {
     id: u64,
@@ -550,6 +566,7 @@ struct Gallery {
     pool: Pool,
     textures: Textures,
     tex: HashMap<u64, Tex>,
+    versions: HashMap<u64, u64>,
     meta: HashMap<u64, Meta>,
     failed: HashSet<u64>,
     /// Apps' icons by their key, those asked for, and where they come in.
@@ -578,9 +595,11 @@ struct Gallery {
     pending: Deletions,
     busy: Vec<Busy>,
     copying: Option<JoinHandle<Result<(), String>>>,
+    #[cfg(not(target_os = "linux"))]
     press: Option<Press>,
     /// A press that just became a drag: it starts at the next frame's beginning, once a frame
     /// without the preview is on screen (the window doesn't paint while it lasts).
+    #[cfg(not(target_os = "linux"))]
     drag: Option<Press>,
 }
 
@@ -647,6 +666,7 @@ impl Gallery {
             dirty: true,
             flip: Flip::default(),
             tex: HashMap::new(),
+            versions: HashMap::new(),
             meta: HashMap::new(),
             failed: HashSet::new(),
             icons: HashMap::new(),
@@ -667,7 +687,9 @@ impl Gallery {
             pending: Deletions::default(),
             busy: Vec::new(),
             copying: None,
+            #[cfg(not(target_os = "linux"))]
             press: None,
+            #[cfg(not(target_os = "linux"))]
             drag: None,
         })
     }
@@ -699,12 +721,17 @@ impl Gallery {
     fn refilter(&mut self) {
         let vocab = Vocabulary { index: &self.index, today: self.today };
         // the search box's whole phrases narrow as they're typed, the rest is searched for
-        let (tokens, words) = filter::read(&self.search.query, &vocab);
+        let (tokens, words) = search::read(&self.search.query, &vocab);
         let narrow = Narrow::new(&self.search.filters.with(&tokens), &self.index, self.today);
         let needles = Needle::all(&words);
         let (items, pending, read_of) = (&self.items, &self.pending, &self.read_of);
         let visible = |i: usize| !pending.holds(items[i].id) && items[i].holds_with(&needles, read_of.get(&items[i].id).map(|t| &**t));
         filter::apply(&self.index, &narrow, visible, &mut self.shown, &mut self.counts);
+        let shown = |id| self.shown.iter().any(|&i| items[i].id == id);
+        self.preview = self.preview.take().filter(|pv| shown(pv.id));
+        self.fading = self.fading.take().filter(|pv| shown(pv.id));
+        self.follow = self.follow.filter(|&id| shown(id));
+        self.hover = self.hover.filter(|&(id, _)| shown(id));
         self.only_text = if words.is_empty() {
             HashSet::new()
         } else {
@@ -815,21 +842,23 @@ impl Gallery {
         self.why.entry(id).or_insert_with(|| read_of.get(&id)?.excerpt(needles, EXCERPT)).as_ref()
     }
 
-    fn set_items(&mut self, loaded: library::Loaded) {
+    fn set_items(&mut self, mut loaded: library::Loaded) {
+        if STILLS_ONLY {
+            loaded.items.retain(|i| i.kind == Kind::Shot);
+        }
         let first = !self.loaded;
         self.loaded = true;
         self.accents = loaded.accents;
         self.locals = loaded.items.iter().map(|i| local_time(i.time)).collect();
-        // a file that changed gets a new thumbnail
-        let before: HashMap<u64, (u64, u64)> = self.items.iter().map(|o| (o.id, (o.size, o.modified))).collect();
-        for it in &loaded.items {
-            if before.get(&it.id).is_some_and(|was| *was != (it.size, it.modified)) {
-                self.tex.remove(&it.id);
-                self.meta.remove(&it.id);
-                self.failed.remove(&it.id);
-            }
-        }
-        let fresh = loaded.items.first().map(|i| i.id).filter(|id| !first && !before.contains_key(id));
+        let fresh = loaded.items.first().map(|i| i.id).filter(|id| !first && !self.versions.contains_key(id));
+        let versions: HashMap<_, _> = loaded.items.iter().map(|i| (i.id, thumb::key(&i.path, i.size, i.modified))).collect();
+        let unchanged = |id: &u64| versions.get(id).is_some_and(|key| self.versions.get(id) == Some(key));
+        self.tex.retain(|id, _| unchanged(id));
+        self.meta.retain(|id, _| unchanged(id));
+        self.failed.retain(unchanged);
+        self.preview = self.preview.take().filter(|pv| unchanged(&pv.id));
+        self.fading = self.fading.take().filter(|pv| unchanged(&pv.id));
+        self.versions = versions;
         self.items = loaded.items;
         let keys: HashMap<u64, u64> = self.items.iter().map(|i| (i.id, i.key())).collect();
         self.filled.retain(|(id, key, _)| keys.get(id) == Some(key));
@@ -846,7 +875,7 @@ impl Gallery {
                 self.started.elapsed().as_millis(),
                 loaded.took.as_millis()
             ));
-            let live = self.items.iter().map(|i| thumb::key(&i.path, i.size, i.modified)).collect();
+            let live = self.versions.values().copied().collect();
             let cache = self.cache.clone();
             let _ = std::thread::Builder::new().name("sweep".into()).spawn(move || thumbs::sweep(&cache, live));
         }
@@ -878,7 +907,8 @@ impl Gallery {
         while uploaded < UPLOADS_PER_FRAME {
             let Some(done) = self.pool.poll() else { break };
             match done {
-                Done::Thumb { id, image, meta } => {
+                Done::Thumb { id, key, image, meta } => {
+                    if self.versions.get(&id) != Some(&key) { continue; }
                     self.meta.insert(id, meta);
                     match image {
                         Some(image) => {
@@ -892,9 +922,10 @@ impl Gallery {
                         }
                     }
                 }
-                Done::Full { id, image } => {
+                Done::Full { id, key, image } => {
                     if let (Some(pv), Some(image)) = (&mut self.preview, image)
                         && pv.id == id
+                        && self.versions.get(&id) == Some(&key)
                     {
                         pv.full = self.textures.upload(&image, false);
                         pv.full_at = self.now;
@@ -919,6 +950,9 @@ impl Gallery {
             self.refilter();
         }
         self.poll_busy(ctx);
+        if STILLS_ONLY {
+            return;
+        }
         if let Some(t) = self.copying.take_if(|t| t.is_finished()) {
             match t.join().unwrap_or_else(|_| Err("the copy crashed".into())) {
                 Ok(()) => self.say("copied, paste it anywhere", None, false),
@@ -966,6 +1000,7 @@ impl Gallery {
     }
 
     fn say(&mut self, text: &str, action: Option<(&'static str, Action)>, warn: bool) {
+        let action = action.filter(|_| !STILLS_ONLY);
         self.toast = Some(Toast { text: text.to_string(), action, at: self.now, warn });
     }
 
@@ -973,8 +1008,14 @@ impl Gallery {
 
     fn open_item(&mut self, id: u64, background: bool) {
         let Some(item) = self.item(id).cloned() else { return };
-        if let Err(e) = self.host.open(&item, background && item.kind == Kind::Recording) {
-            self.say(&e, None, true);
+        #[cfg(target_os = "linux")]
+        if self.is_busy(id) { return; }
+        match self.host.open(&item, background && item.kind == Kind::Recording) {
+            #[cfg(target_os = "linux")]
+            Ok(work) => self.busy.push(Busy { id, work: Some(work) }),
+            #[cfg(not(target_os = "linux"))]
+            Ok(()) => {}
+            Err(e) => self.say(&e, None, true),
         }
     }
 
@@ -1041,6 +1082,7 @@ impl Gallery {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     fn copy_link(&mut self, url: &str) {
         #[cfg(windows)]
         let result = clipboard::copy_text(self.hwnd, url);
@@ -1055,6 +1097,7 @@ impl Gallery {
     /// Follows a press on a tile (`over`, under the pointer): moved past the system's drag
     /// distance, it becomes a drag that starts with the next frame. True while it's a drag, so the
     /// button going up isn't a click.
+    #[cfg(not(target_os = "linux"))]
     fn track_press(&mut self, ctx: &egui::Context, over: Option<u64>) -> bool {
         let (pressed, down, at) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.interact_pos()));
         if pressed {
@@ -1096,6 +1139,7 @@ impl Gallery {
 
     /// Drags `press`'s file out of the window (into a chat, a browser, a folder) as a copy, its
     /// thumbnail under the pointer.
+    #[cfg(not(target_os = "linux"))]
     fn drag_out(&mut self, ctx: &egui::Context, press: Press) {
         let Some(item) = self.item(press.id).cloned() else { return };
         if !ctx.input(|i| i.pointer.primary_down()) {
@@ -1201,6 +1245,9 @@ impl Gallery {
 
     /// Sends the deletions to the recycle bin once their undo ran out (or all of them, now).
     fn commit(&mut self, all: bool) {
+        if !Entry::Delete.available() {
+            return;
+        }
         let gone = self.pending.due(self.now, all);
         if gone.is_empty() {
             return;
@@ -1255,7 +1302,7 @@ impl Gallery {
         // without the thumbnail's size yet, the preview's box is all there is to go by
         let px = if meta.width > 0 { (px.0.min(meta.width), px.1.min(meta.height)) } else { px };
         match item.kind {
-            Kind::Shot => self.pool.full(id, item.path, px),
+            Kind::Shot => self.pool.full(id, self.versions[&id], item.path, px),
             Kind::Recording | Kind::Gif => {
                 let size = ((px.0 & !1).max(2), (px.1 & !1).max(2));
                 let gif = item.kind == Kind::Gif;
@@ -1280,6 +1327,10 @@ impl Gallery {
             }
             return;
         }
+        if STILLS_ONLY && self.keyboard {
+            self.hover = None;
+            return;
+        }
         match (over, self.hover) {
             (None, _) => self.hover = None,
             (Some(id), Some((h, _))) if h != id || scrolling => self.hover = Some((id, self.now)),
@@ -1301,7 +1352,7 @@ impl Gallery {
         let none = Modifiers::NONE;
         let cmd = Modifiers::COMMAND;
         let (esc, find, undo) = ctx.input_mut(|i| {
-            (i.consume_key(none, Key::Escape), i.consume_key(cmd, Key::F), !typing && i.consume_key(cmd, Key::Z))
+            (i.consume_key(none, Key::Escape), i.consume_key(cmd, Key::F), !typing && Entry::Delete.available() && i.consume_key(cmd, Key::Z))
         });
         if find {
             ctx.memory_mut(|m| m.request_focus(field));
@@ -1361,7 +1412,7 @@ impl Gallery {
         if widget_focused || self.shown.is_empty() {
             return;
         }
-        let copy_text = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::C));
+        let copy_text = Entry::CopyText.available() && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::C));
         let (step, home, end, enter, space, delete, copy) = ctx.input_mut(|i| {
             let step = [(Key::ArrowLeft, Step::Left), (Key::ArrowRight, Step::Right), (Key::ArrowUp, Step::Up), (Key::ArrowDown, Step::Down)]
                 .into_iter()
@@ -1373,8 +1424,8 @@ impl Gallery {
                 i.consume_key(none, Key::End),
                 i.consume_key(none, Key::Enter),
                 i.consume_key(none, Key::Space),
-                i.consume_key(none, Key::Delete),
-                i.events.iter().any(|e| matches!(e, Event::Copy)),
+                Entry::Delete.available() && i.consume_key(none, Key::Delete),
+                Entry::Copy.available() && i.events.iter().any(|e| matches!(e, Event::Copy)),
             )
         });
         let current = self.focus.and_then(|id| self.index(id));
@@ -1410,12 +1461,12 @@ impl Gallery {
             }
         }
         if delete {
-            self.delete(id);
+            self.dispatch(Entry::Delete, id);
         }
         if copy_text {
-            self.read_text(id);
+            self.dispatch(Entry::CopyText, id);
         } else if copy {
-            self.copy(id, false);
+            self.dispatch(Entry::Copy, id);
         }
     }
 
@@ -1440,7 +1491,7 @@ impl Gallery {
         let jobs = order
             .filter_map(|i| self.shown_item(i))
             .filter(|it| !self.tex.contains_key(&it.id) && !self.failed.contains(&it.id))
-            .map(|it| Job { id: it.id, key: thumb::key(&it.path, it.size, it.modified), path: it.path.clone(), kind: it.kind })
+            .map(|it| Job { id: it.id, key: self.versions[&it.id], path: it.path.clone(), kind: it.kind })
             .collect();
         self.pool.want(jobs);
     }
@@ -1488,9 +1539,11 @@ impl eframe::App for Gallery {
             crate::theme::visuals(&ctx, &p, light);
         }
         ctx.input(|i| {
-            if i.pointer.any_pressed() {
+            if i.pointer.any_pressed() || (STILLS_ONLY && i.pointer.delta() != egui::Vec2::ZERO) {
                 self.keyboard = false;
-            } else if [Key::Tab, Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown].into_iter().any(|k| i.key_pressed(k)) {
+            } else if (STILLS_ONLY && i.key_pressed(Key::Escape))
+                || [Key::Tab, Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown].into_iter().any(|k| i.key_pressed(k))
+            {
                 self.keyboard = true;
             }
         });
@@ -1498,6 +1551,17 @@ impl eframe::App for Gallery {
         if let Some(r) = self.hwnd.and_then(window::placement) {
             self.saved.rect = Some(r);
         }
+        #[cfg(target_os = "linux")]
+        ctx.input(|i| {
+            let viewport = i.viewport();
+            if viewport.maximized == Some(true) || viewport.minimized == Some(true) || viewport.fullscreen == Some(true) {
+                return;
+            }
+            let size = i.viewport_rect().size();
+            // Wayland exposes the client size but not the window position.
+            self.saved.size = Some(size.into());
+            self.saved.rect = viewport.outer_rect.map(|r| [r.left() as i32, r.top() as i32, size.x as i32, size.y as i32]);
+        });
         #[cfg(target_os = "macos")]
         if let Some(rect) = ctx.input(|i| i.viewport().inner_rect) {
             self.saved.rect = Some([rect.left() as i32, rect.top() as i32, rect.width() as i32, rect.height() as i32]);
@@ -1514,11 +1578,20 @@ impl eframe::App for Gallery {
         }
         self.focused = focused;
         self.poll(&ctx, frame);
+        #[cfg(not(target_os = "linux"))]
         if let Some(press) = self.drag.take() {
             self.drag_out(&ctx, press);
         }
         if self.menu.is_none() {
             self.keys(&ctx);
+        } else if STILLS_ONLY {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.menu = None;
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+                && let Some(menu) = self.menu.take()
+            {
+                self.dispatch(Entry::Open, menu.id);
+            }
         }
 
         let look = Look { p, keyboard: self.keyboard };
@@ -1536,7 +1609,7 @@ impl eframe::App for Gallery {
             }
             bar.bottom()
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(not(windows))]
         let top = full.top();
         let tools = Rect::from_min_size(pos2(full.left(), top), vec2(full.width(), TOOL_H));
         self.toolbar(ui, &look, tools);
@@ -1564,7 +1637,7 @@ pub(super) fn panel_corners(ctx: &egui::Context) -> egui::CornerRadius {
 fn window_radius(_ctx: &egui::Context) -> u8 {
     #[cfg(windows)]
     return window::radius(_ctx);
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     return 0;
 }
 
@@ -1575,7 +1648,7 @@ mod tests {
     #[test]
     fn saved_state_tolerates_missing_fields() {
         let s: Saved = serde_json::from_str(r#"{"rect":[1,2,3,4]}"#).unwrap();
-        assert_eq!(s, Saved { rect: Some([1, 2, 3, 4]), tile: None });
+        assert_eq!(s, Saved { rect: Some([1, 2, 3, 4]), ..Default::default() });
         let s: Saved = serde_json::from_str(r#"{"tile":300,"old":true}"#).unwrap();
         assert_eq!(s.tile, Some(300.0));
     }

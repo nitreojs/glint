@@ -245,7 +245,7 @@ impl Gallery {
         let shift = ctx.input(|i| i.modifiers.shift);
         let mut hit = None;
         let mut pointer = None;
-        let mut clicked = None;
+        let mut clicked = false;
         let mut menu_at = None;
         let mut rows_in_view = 0..0;
         let (mut before, mut after) = (0..0, 0..0);
@@ -295,11 +295,9 @@ impl Gallery {
                 if over.is_some() {
                     resp.clone().on_hover_cursor(CursorIcon::PointingHand);
                 }
-                if resp.clicked_by(egui::PointerButton::Primary) {
-                    clicked = over;
-                }
+                clicked = resp.clicked_by(egui::PointerButton::Primary);
                 if resp.secondary_clicked() {
-                    menu_at = over.zip(resp.interact_pointer_pos());
+                    menu_at = resp.interact_pointer_pos();
                 }
             });
         if self.flip.busy() {
@@ -311,11 +309,14 @@ impl Gallery {
             .map(|pv| pv.id);
         let over = in_preview.or(hit);
         // a press that went on into a drag isn't a click
+        #[cfg(not(target_os = "linux"))]
         let dragging = self.track_press(&ctx, over);
-        if let Some(id) = clicked
+        #[cfg(target_os = "linux")]
+        let dragging = false;
+        if clicked && let Some(id) = over
             && !dragging
+            && self.menu.is_none()
         {
-            let id = in_preview.unwrap_or(id);
             self.focus = Some(id);
             if let Some(f) = ctx.memory(|m| m.focused()) {
                 ctx.memory_mut(|m| m.surrender_focus(f));
@@ -326,8 +327,7 @@ impl Gallery {
                 self.hover = None;
             }
         }
-        if let Some((id, at)) = menu_at {
-            let id = in_preview.unwrap_or(id);
+        if let Some((id, at)) = over.zip(menu_at) {
             self.focus = Some(id);
             self.menu = Some(Menu { id, at });
         }

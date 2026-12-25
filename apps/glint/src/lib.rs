@@ -2,7 +2,8 @@
 pub mod app;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod clip;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[cfg_attr(target_os = "linux", path = "platform/linux/gallery.rs")]
 pub mod gallery;
 #[cfg(windows)]
 mod indicator;
@@ -83,6 +84,7 @@ pub fn run() {
             }
         }
         Launch::Settings => settings::run(),
+        Launch::Gallery(path) => gallery::run(path),
         Launch::Screenshot => {
             if let Err(error) = platform::linux::screenshot() {
                 eprintln!("glint: {error}");

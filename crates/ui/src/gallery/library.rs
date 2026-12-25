@@ -96,8 +96,11 @@ impl Library {
 /// Where each app's captures are: `own`'s always, the other's once it ran here.
 pub fn sources(own: Maker) -> Vec<Source> {
     let appdata = appdata();
+    #[cfg(target_os = "linux")]
+    return vec![Source::read(own, &appdata, || glint_core::paths::pictures_dir().join(own.name()))];
     #[cfg(windows)]
     let user = |name: &str| std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join(name);
+    #[cfg(not(target_os = "linux"))]
     Maker::ALL
         .into_iter()
         .filter(|&m| m == own || m.installed(&appdata))
@@ -208,8 +211,27 @@ pub fn list(sources: &[Source]) -> Vec<Item> {
         .iter()
         .map(|s| {
             let mut found = Vec::new();
-            walk(&s.root, s.depth, &mut found);
-            Shelf { source: s, history: history::all_in(&s.history), found }
+            #[cfg(target_os = "linux")]
+            let root = std::path::absolute(&s.root).unwrap_or_else(|_| s.root.clone());
+            #[cfg(not(target_os = "linux"))]
+            let root = &s.root;
+            walk(root.as_path(), s.depth, &mut found);
+            let history = history::all_in(&s.history);
+            #[cfg(target_os = "linux")]
+            let history = {
+                // read_dir has no fixed order. Keep history ties in their recorded order.
+                found.sort_unstable_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
+                // Match --gallery's absolute path IDs without resolving the configured alias.
+                history.into_iter().filter_map(|mut e| {
+                    let path = std::path::absolute(e.path.as_ref()?).ok()?;
+                    if !listed(&path, &root) {
+                        return None;
+                    }
+                    e.path = Some(path);
+                    Some(e)
+                }).collect()
+            };
+            Shelf { source: s, history, found }
         })
         .collect();
     let on_disk: HashMap<u64, (u64, u64)> =
@@ -220,6 +242,24 @@ pub fn list(sources: &[Source]) -> Vec<Item> {
         None => std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| (m.len(), m.modified().map(nanos).unwrap_or(0))),
     };
     gallery::collect(shelves, stat)
+}
+
+fn listed(path: &Path, _root: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        if Kind::of(path) != Some(Kind::Shot) {
+            return false;
+        }
+        match path.strip_prefix(_root) {
+            Ok(relative) => !relative.iter().any(|name| name.as_bytes().starts_with(b".")),
+            // History can include captures from a previous, possibly hidden, output folder.
+            Err(_) => path.file_name().is_some_and(|name| !name.as_bytes().starts_with(b"."))
+                && !path.iter().any(|name| name.as_bytes().starts_with(b".glint-")),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    Kind::of(path).is_some()
 }
 
 fn walk(dir: &Path, depth: usize, out: &mut Vec<OnDisk>) {
@@ -236,7 +276,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<OnDisk>) {
                 walk(&path, depth - 1, out);
             }
         } else if kind.is_file()
-            && Kind::of(&path).is_some()
+            && listed(&path, dir)
             && let Ok(m) = e.metadata()
         {
             out.push(OnDisk { path, size: m.len(), modified: m.modified().map(nanos).unwrap_or(0) });
@@ -258,6 +298,39 @@ mod tests {
         p
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_lists_only_published_stills_and_selects_the_exact_path() {
+        let dir = std::env::temp_dir().join(format!("glint-stills-{}-{}", std::process::id(), nanos(SystemTime::now())));
+        let root = dir.join(".local/share/custom output");
+        file(dir.join("glint/config.toml"), 0, format!("output_dir = '{}'", root.display()).as_bytes());
+        let source = Source::read(Maker::Glint, &dir, || dir.join("unused"));
+        let still = |path: PathBuf, time| {
+            let path = file(path, 0, b"image");
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(time)).unwrap();
+            path
+        };
+        let lower = still(root.join("a.png"), 500);
+        let upper = still(root.join("A.png"), 400);
+        let jpg = still(root.join("sub/b.JPG"), 300);
+        let jpeg = still(root.join("sub/a.JPEG"), 300);
+        let old = still(dir.join(".previous/old.png"), 100);
+        let old_stage = still(dir.join("previous/.glint-123/tmp.png"), 600);
+        let staged = still(root.join(".glint-stage/tmp.png"), 600);
+        let hidden = still(root.join(".hidden.png"), 600);
+        let movie = still(root.join("demo.mp4"), 600);
+        still(root.join("animation.gif"), 600);
+        for path in [&lower, &old, &old_stage, &staged, &hidden, &movie, &root.join("gone.png")] {
+            history::add_to(&source.history, Entry { time: 200, ..Entry::new(HistoryKind::Shot, Some(path), 5) });
+        }
+        let items = list(&[source]);
+        std::fs::remove_dir_all(dir).unwrap();
+        let selected = items.iter().find(|i| i.id == path_id(&upper)).unwrap();
+        assert_eq!(selected.path, upper);
+        assert_eq!(items.into_iter().map(|i| i.path).collect::<Vec<_>>(), [upper, jpeg, jpg, old, lower]);
+    }
+
+    #[cfg(not(target_os = "linux"))]
     /// The smallest mp4 this reads a length from: a movie header saying `ms` at 1 kHz.
     fn movie(ms: u32) -> Vec<u8> {
         let atom = |kind: &[u8; 4], body: &[u8]| [&((body.len() + 8) as u32).to_be_bytes(), kind.as_slice(), body].concat();
@@ -265,6 +338,7 @@ mod tests {
         [atom(b"ftyp", b"isom"), atom(b"mdat", &[0; 64]), atom(b"moov", &atom(b"mvhd", &mvhd))].concat()
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn both_apps_histories_and_folders_make_one_library() {
         let dir = std::env::temp_dir().join(format!("glint-library-{}", std::process::id()));

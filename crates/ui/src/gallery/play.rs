@@ -62,6 +62,10 @@ static PLAYER: OnceLock<Option<Sender<Job>>> = OnceLock::new();
 
 /// Hands `job` to the player thread, started on the first one.
 fn send(job: Job) {
+    // Dropping the job disconnects the receiver, just like a failed player startup.
+    if cfg!(target_os = "linux") {
+        return log("gallery: playback is unavailable on linux");
+    }
     let player = PLAYER.get_or_init(|| {
         let (tx, rx) = mpsc::channel();
         match std::thread::Builder::new().name("preview".into()).spawn(move || serve(&rx)) {
@@ -85,7 +89,14 @@ fn serve(jobs: &Receiver<Job>) {
         if out.gone() {
             continue;
         }
-        let res = if gif { play_gif(&path, size, &out) } else { play_video(&path, size, &out) };
+        let res = if gif {
+            play_gif(&path, size, &out)
+        } else {
+            #[cfg(not(target_os = "linux"))]
+            { play_video(&path, size, &out) }
+            #[cfg(target_os = "linux")]
+            { Err("video playback is unavailable".into()) }
+        };
         if let Err(e) = res {
             log(&format!("gallery: can't play {}: {e}", path.display()));
         }
@@ -278,6 +289,16 @@ fn shrink(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> ColorImage 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unsupported_previews_never_start_the_player() {
+        for gif in [false, true] {
+            let play = Playback::start(PathBuf::new(), gif, (2, 2), 0, &egui::Context::default());
+            assert!(PLAYER.get().is_none());
+            assert!(matches!(play.rx.try_recv(), Err(TryRecvError::Disconnected)));
+        }
+    }
 
     #[test]
     fn gifs_shrink_by_averaging_and_never_grow() {

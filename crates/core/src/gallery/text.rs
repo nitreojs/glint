@@ -12,7 +12,7 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
-use super::{fnv, normalized};
+use super::{fnv, path_bytes};
 use crate::config::Config;
 use crate::log::log;
 use crate::paths::local_dir_for;
@@ -35,7 +35,7 @@ struct Line {
 /// What a picture's file is, for the index: its path, size and last write in nanoseconds, so a
 /// changed file is read again.
 pub fn key(path: &Path, size: u64, modified: u64) -> u64 {
-    fnv(normalized(path).into_bytes().into_iter().chain(size.to_le_bytes()).chain(modified.to_le_bytes()))
+    fnv(path_bytes(path).chain(size.to_le_bytes()).chain(modified.to_le_bytes()))
 }
 
 /// Whether finding text is on in glint's settings (it is until they say otherwise).

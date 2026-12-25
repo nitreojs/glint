@@ -1,7 +1,6 @@
-//! Pictures off the UI thread: WIC reads screenshots and gifs' first frames, scaled while it
-//! decodes, and the thumbnail cache's files. The calling thread needs COM.
+//! Off-thread picture and thumbnail decoding. Only Windows (WIC) needs COM.
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::path::Path;
 
 use eframe::egui::{Color32, ColorImage};
@@ -43,21 +42,46 @@ impl Pixels {
 #[path = "wic.rs"]
 mod windows_decode;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) struct Decoder;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Decoder {
     pub fn new() -> Result<Self, String> {
         Ok(Self)
     }
 
     pub fn file(&self, path: &Path, fit: impl FnOnce(u32, u32) -> (u32, u32)) -> Result<(Pixels, (u32, u32)), String> {
-        image::open(path).map(|image| Self::scaled(image, fit)).map_err(|error| error.to_string())
+        // The JPEG decoder buffers the compressed input before applying its allocation limit.
+        #[cfg(target_os = "linux")]
+        if std::fs::metadata(path).map_err(|error| error.to_string())?.len() > 128 * 1024 * 1024 {
+            return Err("image file exceeds 128 MiB".into());
+        }
+        let reader = image::ImageReader::open(path).map_err(|error| error.to_string())?;
+        Self::decode(reader).map(|image| Self::scaled(image, fit))
     }
 
     pub fn memory(&self, bytes: &[u8]) -> Result<Pixels, String> {
-        image::load_from_memory(bytes).map(|image| Self::scaled(image, |w, h| (w, h)).0).map_err(|error| error.to_string())
+        let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|error| error.to_string())?;
+        Self::decode(reader).map(|image| Self::scaled(image, |w, h| (w, h)).0)
+    }
+
+    fn decode(reader: image::ImageReader<impl std::io::BufRead + std::io::Seek>) -> Result<image::DynamicImage, String> {
+        #[cfg(target_os = "linux")]
+        let reader = {
+            if !matches!(reader.format(), Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)) {
+                return Err("expected a png or jpeg".into());
+            }
+            // Each thumbnail worker decodes the original before shrinking it.
+            let mut reader = reader;
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(16_384);
+            limits.max_image_height = Some(16_384);
+            limits.max_alloc = Some(128 * 1024 * 1024);
+            reader.limits(limits);
+            reader
+        };
+        reader.decode().map_err(|error| error.to_string())
     }
 
     fn scaled(image: image::DynamicImage, fit: impl FnOnce(u32, u32) -> (u32, u32)) -> (Pixels, (u32, u32)) {
@@ -69,5 +93,44 @@ impl Decoder {
             p.swap(0, 2);
         }
         (Pixels { w, h, bgra }, size)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_png_is_rejected_before_scaling() {
+        let path = std::env::temp_dir().join(format!("glint-wide-{}.png", std::process::id()));
+        image::GrayImage::new(16_385, 1).save(&path).unwrap();
+        let decoder = Decoder::new().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let result = decoder.file(&path, |_, _| (1, 1));
+        std::fs::remove_file(path).unwrap();
+        assert!(result.is_err());
+        assert!(decoder.memory(&bytes).is_err());
+    }
+
+    #[test]
+    fn oversized_input_is_rejected_even_for_a_tiny_image() {
+        let path = std::env::temp_dir().join(format!("glint-large-{}.png", std::process::id()));
+        image::GrayImage::new(1, 1).save(&path).unwrap();
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(128 * 1024 * 1024 + 1).unwrap();
+        let result = Decoder::new().unwrap().file(&path, |w, h| (w, h));
+        std::fs::remove_file(path).unwrap();
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn jpeg_preview_keeps_native_size_and_bgra_order() {
+        let path = std::env::temp_dir().join(format!("glint-preview-{}.jpg", std::process::id()));
+        image::RgbImage::from_pixel(8, 4, image::Rgb([255, 0, 0])).save(&path).unwrap();
+        let (pixels, native) = Decoder::new().unwrap().file(&path, |_, _| (2, 1)).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(native, (8, 4));
+        assert_eq!((pixels.w, pixels.h), (2, 1));
+        assert!(pixels.bgra[0] < 5 && pixels.bgra[2] > 250);
+        assert!(!pixels.alpha());
     }
 }
